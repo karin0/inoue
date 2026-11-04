@@ -57,8 +57,9 @@ class DataStore:
                 );
 
                 CREATE TABLE IF NOT EXISTS AiSession (
-                    chat_id    INTEGER PRIMARY KEY NOT NULL,
-                    session_id TEXT    NOT NULL
+                    chat_id         INTEGER PRIMARY KEY NOT NULL,
+                    session_id      TEXT    NOT NULL,
+                    last_message_id INTEGER
                 );
                 ''')
         log.debug('Connected to db: %s', DB_FILE)
@@ -242,18 +243,24 @@ class DataStore:
                 self.conn.execute('DELETE FROM Media WHERE id = ?;', (id,))
         return row
 
-    def get_ai_session(self, chat_id: int) -> str | None:
+    def get_ai_session(self, chat_id: int) -> tuple[str, int | None] | None:
+        '''The session id and the message its last turn answered.'''
         cursor = self.conn.execute(
-            'SELECT session_id FROM AiSession WHERE chat_id = ?;', (chat_id,)
+            'SELECT session_id, last_message_id FROM AiSession WHERE chat_id = ?;', (chat_id,)
         )
-        if row := cursor.fetchone():
-            return row[0]
-        return None
+        return cursor.fetchone()
 
     def add_ai_session(self, chat_id: int, session_id: str):
         with self.conn:
             self.conn.execute(
                 'INSERT INTO AiSession (chat_id, session_id) VALUES (?, ?);', (chat_id, session_id)
+            )
+
+    def set_ai_last_message(self, chat_id: int, message_id: int):
+        with self.conn:
+            self.conn.execute(
+                'UPDATE AiSession SET last_message_id = ? WHERE chat_id = ?;',
+                (message_id, chat_id),
             )
 
     def delete_ai_session(self, chat_id: int) -> bool:

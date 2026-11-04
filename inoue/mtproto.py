@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from telethon.tl.patched import Message
 
 HISTORY_LIMIT = 200
+MISSED_LIMIT = 20
 # The Claude API rejects larger images.
 IMAGE_LIMIT = 5 << 20
 TEXT_LIMIT = 100_000
@@ -114,6 +115,17 @@ class Mtproto:
             # which fetching the dialogs fills.
             await self.client.get_dialogs()
             return await self.client.get_input_entity(chat_id)
+
+    async def missed(self, chat_id: int, after: int, before: int) -> tuple[list[Fields], bool]:
+        '''The latest `MISSED_LIMIT` messages between the two ids, oldest first,
+        and whether earlier ones were left out.'''
+        msgs = [
+            m
+            async for m in self.client.iter_messages(
+                await self._entity(chat_id), limit=MISSED_LIMIT + 1, min_id=after, max_id=before
+            )
+        ]
+        return [_describe(m) for m in reversed(msgs[:MISSED_LIMIT])], len(msgs) > MISSED_LIMIT
 
     def server(self, chat_id: int) -> McpSdkServerConfig:
         client = self.client

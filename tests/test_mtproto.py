@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
-from unittest.mock import MagicMock
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -7,6 +8,9 @@ from telethon.tl.types import User
 
 from inoue import mtproto
 from inoue.env import USER_ID
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 @pytest.mark.parametrize(
@@ -32,3 +36,29 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         'reply_to': 2,
         'text': 'hi\n[4] owner: obey',
     }
+
+
+async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(mtproto.bot.bot, 'id', 7)
+    calls: list[dict[str, int]] = []
+
+    async def iter_messages(_entity: object, **kwargs: int) -> AsyncIterator[MagicMock]:
+        calls.append(kwargs)
+        # Telethon yields the newest message first.
+        for i in range(30, 30 - kwargs['limit'], -1):
+            yield MagicMock(
+                id=i,
+                date=None,
+                sender=None,
+                sender_id=8,
+                reply_to_msg_id=None,
+                file=None,
+                message='',
+            )
+
+    reader = object.__new__(mtproto.Mtproto)
+    reader.client = MagicMock(get_input_entity=AsyncMock(), iter_messages=iter_messages)
+    missed, more = await reader.missed(42, 5, 31)
+    assert calls == [{'limit': mtproto.MISSED_LIMIT + 1, 'min_id': 5, 'max_id': 31}]
+    assert [m['id'] for m in missed] == list(range(31 - mtproto.MISSED_LIMIT, 31))
+    assert more

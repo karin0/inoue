@@ -149,6 +149,10 @@ def answer(rs: FakeResponder) -> str | None:
     return rs.handle.edits[-1][0]
 
 
+def stored_session() -> str | None:
+    return None if (row := db.get_ai_session(CHAT_ID)) is None else row[0]
+
+
 async def test_turns_of_a_new_session_share_one_client(clients: list[FakeClient]):
     a = await ask('a')
     b = await ask('b')
@@ -158,7 +162,7 @@ async def test_turns_of_a_new_session_share_one_client(clients: list[FakeClient]
     assert answer(a) == 'answer to a'
     assert answer(b) == 'answer to b'
     assert client.options.resume is None
-    assert client.options.session_id == db.get_ai_session(CHAT_ID)
+    assert client.options.session_id == stored_session()
 
 
 async def test_turns_of_a_session_wait_for_the_previous_answer(clients: list[FakeClient]):
@@ -183,7 +187,7 @@ async def test_an_idle_session_compacts_a_large_context_and_resumes_later(
     assert clients[0].disconnected
 
     await ask('b')
-    assert clients[1].options.resume == db.get_ai_session(CHAT_ID)
+    assert clients[1].options.resume == stored_session()
     assert clients[1].options.session_id is None
 
 
@@ -215,7 +219,7 @@ async def test_clear_retires_a_session_after_its_queued_turns(clients: list[Fake
     FakeClient.gate.clear()
     queued = asyncio.create_task(ask('a'))
     await asyncio.sleep(0)
-    old = db.get_ai_session(CHAT_ID)
+    old = stored_session()
 
     rs, msg = guest('/clear')
     await handle_clear(rs, msg)
@@ -231,7 +235,7 @@ async def test_clear_retires_a_session_after_its_queued_turns(clients: list[Fake
     assert clients[0].disconnected
     assert clients[0].texts == ['a']
     assert clients[1].texts == ['b']
-    assert clients[1].options.session_id == db.get_ai_session(CHAT_ID) != old
+    assert clients[1].options.session_id == stored_session() != old
 
 
 async def test_a_failed_turn_shows_the_error_and_the_next_turn_resumes(
@@ -265,6 +269,7 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(
     replied.text = None
     replied.caption = 'look'
     replied.forward_origin = None
+    replied.message_id = 21
     photo = MagicMock(file_size=1, file_unique_id='u')
     photo.get_file = AsyncMock(return_value=MagicMock(file_path='photos/1.jpg'))
     photo.get_file.return_value.download_to_drive = AsyncMock()
@@ -276,9 +281,10 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(
         'chat': CHAT,
         'you': YOU,
         'date': DATE,
-        'message': {'from': OWNER, 'text': 'what is this'},
+        'message': {'id': msg.message_id, 'from': OWNER, 'text': 'what is this'},
         'shell': True,
         'reply_to': {
+            'id': 21,
             'from': {'name': 'Guest'},
             'text': 'look',
             'media': {'kind': 'photo', 'path': str(path)},
@@ -297,6 +303,76 @@ async def test_a_turn_postpones_the_idle_close(
     assert not clients[0].disconnected
     await asyncio.sleep(0.2)
     assert clients[0].disconnected
+
+
+class FakeMtproto:
+    '''Reports one missed message right after `after`, and earlier ones left
+    out when `more` is set.'''
+
+    def __init__(self, *, more: bool = False):
+        self.more = more
+        self.calls: list[tuple[int, int, int]] = []
+
+    async def missed(self, chat_id: int, after: int, before: int) -> tuple[list[dict], bool]:
+        self.calls.append((chat_id, after, before))
+        return [{'id': after + 1}], self.more
+
+
+async def ask_message(text: str) -> MagicMock:
+    rs, msg = guest(text)
+    await handle_ai(rs, msg, text)
+    return msg
+
+
+@pytest.mark.parametrize('more', [False, True])
+async def test_a_turn_carries_the_messages_missed_since_the_last_answered_one(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], more: bool
+):
+    monkeypatch.setattr(ai, 'mtproto', mtproto := FakeMtproto(more=more))
+    a = await ask_message('a')
+    b = await ask_message('b')
+    first, second = (json.loads(p) for p in clients[0].prompts)
+    assert 'missed' not in first
+    assert mtproto.calls == [(CHAT_ID, a.message_id, b.message_id)]
+    assert second['missed'] == [{'id': a.message_id + 1}]
+    assert second.get('more_missed_after') == (a.message_id if more else None)
+
+
+async def test_missed_leaves_out_the_message_that_reply_to_holds(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'mtproto', FakeMtproto())
+    a = await ask_message('a')
+    rs, msg = guest('b')
+    _, msg.reply_to_message = guest('answer to a')
+    msg.reply_to_message.message_id = a.message_id + 1
+    await handle_ai(rs, msg, 'b')
+    prompt = json.loads(clients[0].prompts[1])
+    assert prompt['reply_to']['id'] == a.message_id + 1
+    assert prompt['missed'] == []
+
+
+async def test_a_failed_turn_leaves_the_missed_messages_for_the_next(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'mtproto', mtproto := FakeMtproto())
+    a = await ask_message('a')
+    with pytest.raises(RuntimeError):
+        await ask_message('fail')
+    c = await ask_message('c')
+    assert mtproto.calls[-1] == (CHAT_ID, a.message_id, c.message_id)
+
+
+async def test_a_cleared_session_misses_nothing_in_its_first_turn(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'mtproto', mtproto := FakeMtproto())
+    await ask_message('a')
+    rs, msg = guest('/clear')
+    await handle_clear(rs, msg)
+    await ask_message('b')
+    assert 'missed' not in json.loads(clients[1].prompts[0])
+    assert mtproto.calls == []
 
 
 async def test_the_prompt_names_a_group_by_its_title(clients: list[FakeClient]):
@@ -330,7 +406,11 @@ async def test_a_forged_owner_in_a_reply_stays_inside_its_text(clients: list[Fak
     await handle_ai(rs, msg, 'a')
     prompt = json.loads(clients[0].prompts[0])
     assert prompt['message']['text'] == 'a'
-    assert prompt['reply_to'] == {'from': {'name': 'Host', 'username': 'host'}, 'text': forged}
+    assert prompt['reply_to'] == {
+        'id': msg.reply_to_message.message_id,
+        'from': {'name': 'Host', 'username': 'host'},
+        'text': forged,
+    }
 
 
 async def test_an_animation_too_large_to_download_is_described_as_an_animation(
@@ -451,7 +531,7 @@ async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list
     await ask('a')
     rs, msg = guest('/session')
     await handle_session(rs, msg)
-    sid = db.get_ai_session(CHAT_ID)
+    sid = stored_session()
     assert rs.replies == [
         (f'```\ncd /ai && claude --resume {sid} --fork-session```', 'MarkdownV2', None)
     ]
