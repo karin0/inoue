@@ -40,7 +40,7 @@ CHAT_ID = 42
 OPTIONS = ai._options
 OWNER = {'name': 'Host', 'username': 'host', 'role': 'owner'}
 CHAT = {'type': 'private', 'peer': {'name': 'Alice', 'username': 'alice'}}
-YOU = {'name': 'Bot', 'username': 'the_bot'}
+BOT = {'name': 'Bot', 'username': 'the_bot'}
 DATE = '2026-11-04 13:10 +0900'
 DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
 
@@ -279,7 +279,7 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(
     photo.get_file.return_value.download_to_drive.assert_awaited_once_with(path)
     assert json.loads(clients[0].prompts[0]) == {
         'chat': CHAT,
-        'you': YOU,
+        'bot': BOT,
         'date': DATE,
         'message': {'id': msg.message_id, 'from': OWNER, 'text': 'what is this'},
         'shell': True,

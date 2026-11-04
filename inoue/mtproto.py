@@ -64,7 +64,7 @@ def named(name: str | None, username: str | None, id: int | None) -> Fields:
     if username:
         fields['username'] = username
     if id == bot.bot.id:
-        fields['role'] = 'you'
+        fields['role'] = 'bot'
     elif id == USER_ID:
         fields['role'] = 'owner'
     return fields

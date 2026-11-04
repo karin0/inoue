@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.parametrize(
-    ('sender_id', 'role'), [(7, {'role': 'you'}), (USER_ID, {'role': 'owner'}), (8, {})]
+    ('sender_id', 'role'), [(7, {'role': 'bot'}), (USER_ID, {'role': 'owner'}), (8, {})]
 )
 def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
     monkeypatch: pytest.MonkeyPatch, sender_id: int, role: dict[str, str]
