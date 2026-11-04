@@ -12,7 +12,7 @@ from telegram import (
 )
 from telegram.constants import ChatType, MessageEntityType
 
-from bot import CallbackData, Responder, VoicePayload, bot, callback_query
+from bot import CallbackData, Responder, VoicePayload, bot, callback_query, shorten
 
 from .ai import CWD as AI_CWD
 from .ai import attachment, bot_text, handle_ai
@@ -155,9 +155,13 @@ async def handle_msg(rs: Responder, direct: bool = True):
     if context.sender_is_guest():
         return await handle_help(rs)
 
-    # Administration is only allowed for the host in their own private chat.
-    if not (context.sender_is_host() and is_admin(context.update, msg)):
+    if not context.sender_is_host():
         log.error('handle_msg: unauthorized update: %s', context)
+        return None
+
+    # Administration is only allowed in the host's private chat with the bot.
+    if not is_admin(context.update, msg):
+        log.info('handle_msg: no request outside the private chat: %s', shorten(text))
         return None
 
     if text == '/Please log out now/':

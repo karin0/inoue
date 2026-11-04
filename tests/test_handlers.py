@@ -189,6 +189,20 @@ async def test_host_video_with_q_in_a_guest_chat_downloads_it(
     )
 
 
+async def test_host_text_without_a_request_in_a_guest_chat_is_only_logged(
+    caplog: pytest.LogCaptureFixture,
+):
+    rs = host_guest('what is this')
+    rs.get_message().reply_to_message = None
+    update = MagicMock(name='update')
+    update.effective_chat.type = ChatType.PRIVATE
+    update.effective_chat.id = 42
+    with use_context(update, None, HOST):
+        await handle_msg(rs, direct=False)
+    assert rs.replies == []
+    assert [r.levelname for r in caplog.records] == ['INFO']
+
+
 async def test_host_text_in_a_guest_chat_converts_media_without_claude(
     monkeypatch: pytest.MonkeyPatch,
 ):
