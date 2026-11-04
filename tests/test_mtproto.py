@@ -112,3 +112,27 @@ async def test_the_chat_tool_searches_the_messages_of_one_sender(monkeypatch: py
     assert calls == [
         ('peer 42', {'limit': 50, 'offset_id': 0, 'search': 'cat', 'from_user': 'sender'})
     ]
+
+
+async def test_the_avatar_tool_shows_the_profile_photo_of_a_sender(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = MagicMock(download_profile_photo=AsyncMock(return_value=b'jpeg'))
+    avatar = tools(monkeypatch, client)['avatar']
+    assert await avatar.handler({'message_id': 5}) == {
+        'content': [{'type': 'image', 'data': 'anBlZw==', 'mimeType': 'image/jpeg'}]
+    }
+    client.download_profile_photo.assert_awaited_once_with('sender', bytes)
+
+
+async def test_the_avatar_tool_reports_a_sender_without_a_profile_photo(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = MagicMock(download_profile_photo=AsyncMock(return_value=None))
+    assert (await tools(monkeypatch, client)['avatar'].handler({'message_id': 5}))['is_error']
+
+
+async def test_the_avatar_tool_fails_on_a_missing_message(monkeypatch: pytest.MonkeyPatch):
+    avatar = tools(monkeypatch, MagicMock())['avatar']
+    with pytest.raises(ValueError, match='No message 6'):
+        await avatar.handler({'message_id': 6})

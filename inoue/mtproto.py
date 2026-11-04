@@ -30,7 +30,7 @@ IMAGE_LIMIT = 5 << 20
 TEXT_LIMIT = 100_000
 
 SERVER = 'telegram'
-TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media'))
+TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'avatar'))
 
 type ToolResult = dict[str, Any]
 type Fields = dict[str, object]
@@ -54,6 +54,12 @@ class MessageArgs(TypedDict):
 
 def _error(text: str) -> ToolResult:
     return {'content': [{'type': 'text', 'text': text}], 'is_error': True}
+
+
+def _image(data: bytes, mime: str) -> ToolResult:
+    return {
+        'content': [{'type': 'image', 'data': base64.b64encode(data).decode(), 'mimeType': mime}]
+    }
 
 
 async def _download(m: Message) -> bytes:
@@ -223,8 +229,7 @@ class Mtproto:
             if mime.startswith('image/'):
                 if (f.size or 0) > IMAGE_LIMIT:
                     return _error(f'The image has {f.size} bytes, over the limit of {IMAGE_LIMIT}.')
-                data = base64.b64encode(await _download(m)).decode()
-                return {'content': [{'type': 'image', 'data': data, 'mimeType': mime}]}
+                return _image(await _download(m), mime)
             if mime.startswith('text/') or mime == 'application/json':
                 if (f.size or 0) > TEXT_LIMIT:
                     return _error(f'The file has {f.size} bytes, over the limit of {TEXT_LIMIT}.')
@@ -232,7 +237,22 @@ class Mtproto:
                 return {'content': [{'type': 'text', 'text': text}]}
             return _error(f'Unsupported media type: {mime or "unknown"}.')
 
-        return create_sdk_mcp_server(SERVER, tools=[chat, media])
+        @tool(
+            'avatar',
+            'Show the profile photo of the sender of a message in the current chat.',
+            MessageArgs,
+        )
+        async def avatar(args: MessageArgs) -> ToolResult:
+            sender = await self._sender(chat_id, args['message_id'])
+            # Telethon documents `bytes` as a `file` that returns the photo itself,
+            # which its annotations leave out.
+            data = cast('bytes | None', await client.download_profile_photo(sender, bytes))  # pyright: ignore[reportArgumentType]
+            if data is None:
+                return _error('The sender has no profile photo.')
+            # Telegram keeps profile photos at 640 pixels or less, far below `IMAGE_LIMIT`.
+            return _image(data, 'image/jpeg')
+
+        return create_sdk_mcp_server(SERVER, tools=[chat, media, avatar])
 
 
 mtproto = (
