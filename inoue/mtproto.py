@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from claude_agent_sdk import McpSdkServerConfig
     from telethon.hints import EntityLike
+    from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
 
 HISTORY_LIMIT = 200
@@ -70,6 +71,35 @@ def named(name: str | None, username: str | None, id: int | None) -> Fields:
     return fields
 
 
+def media(kind: str, mime: str | None, name: str | None) -> Fields:
+    '''The `media` of a message in a prompt or in the history.'''
+    fields: Fields = {'kind': kind}
+    if mime:
+        fields['mime'] = mime
+    if name:
+        fields['name'] = name
+    return fields
+
+
+def _kind(m: Message) -> str:
+    for kind, f in (
+        ('photo', m.photo),
+        ('animation', m.gif),
+        ('sticker', m.sticker),
+        ('video_note', m.video_note),
+        ('voice', m.voice),
+        ('video', m.video),
+        ('audio', m.audio),
+    ):
+        if f is not None:
+            return kind
+    return 'document'
+
+
+def _mime(m: Message, f: File) -> str | None:
+    return 'image/jpeg' if m.photo else f.mime_type
+
+
 def _describe(m: Message) -> Fields:
     sender = m.sender
     username = sender.username if isinstance(sender, User | Channel) else None
@@ -82,7 +112,7 @@ def _describe(m: Message) -> Fields:
     if m.reply_to_msg_id is not None:
         fields['reply_to'] = m.reply_to_msg_id
     if (f := m.file) is not None:
-        fields['media'] = {'type': f.mime_type or 'unknown', **({'name': f.name} if f.name else {})}
+        fields['media'] = media(_kind(m), _mime(m, f), f.name)
     if m.message:
         fields['text'] = visible(m.message)
     return fields
@@ -160,7 +190,7 @@ class Mtproto:
             )
             if m is None or (f := m.file) is None:
                 return _error('The message has no media.')
-            mime = 'image/jpeg' if m.photo else f.mime_type or ''
+            mime = _mime(m, f) or ''
             if mime.startswith('image/'):
                 if (f.size or 0) > IMAGE_LIMIT:
                     return _error(f'The image has {f.size} bytes, over the limit of {IMAGE_LIMIT}.')

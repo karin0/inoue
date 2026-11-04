@@ -62,3 +62,24 @@ async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest
     assert calls == [{'limit': mtproto.MISSED_LIMIT + 1, 'min_id': 5, 'max_id': 31}]
     assert [m['id'] for m in missed] == list(range(31 - mtproto.MISSED_LIMIT, 31))
     assert more
+
+
+def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(mtproto.bot.bot, 'id', 7)
+    m = MagicMock(
+        id=3,
+        date=None,
+        sender=None,
+        sender_id=8,
+        reply_to_msg_id=None,
+        message='',
+        photo=None,
+        file=MagicMock(mime_type='video/mp4'),
+    )
+    # `name` names the mock itself when it is passed to `MagicMock`.
+    m.file.name = 'a.mp4'
+    assert mtproto._describe(m)['media'] == {
+        'kind': 'animation',
+        'mime': 'video/mp4',
+        'name': 'a.mp4',
+    }

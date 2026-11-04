@@ -16,11 +16,14 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 from telegram import (
+    Animation,
     Chat,
+    Document,
     MessageOrigin,
     MessageOriginChannel,
     MessageOriginHiddenUser,
     MessageOriginUser,
+    PhotoSize,
     User,
 )
 from telegram.constants import ChatType
@@ -270,7 +273,7 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(
     replied.caption = 'look'
     replied.forward_origin = None
     replied.message_id = 21
-    photo = MagicMock(file_size=1, file_unique_id='u')
+    photo = MagicMock(spec=PhotoSize, file_size=1, file_unique_id='u')
     photo.get_file = AsyncMock(return_value=MagicMock(file_path='photos/1.jpg'))
     photo.get_file.return_value.download_to_drive = AsyncMock()
     replied.photo = (MagicMock(), photo)
@@ -287,7 +290,7 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(
             'id': 21,
             'from': {'name': 'Guest'},
             'text': 'look',
-            'media': {'kind': 'photo', 'path': str(path)},
+            'media': {'kind': 'photo', 'mime': 'image/jpeg', 'path': str(path)},
         },
     }
 
@@ -417,11 +420,32 @@ async def test_an_animation_too_large_to_download_is_described_as_an_animation(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai.bot, 'local_mode', False)
-    rs, msg = guest('what')
+    rs, msg = guest('!what')
     # The Bot API sets `document` on an animation as well.
-    msg.animation = msg.document = MagicMock(file_size=ai.DOWNLOAD_LIMIT + 1)
+    msg.animation = msg.document = MagicMock(
+        spec=Animation, file_size=ai.DOWNLOAD_LIMIT + 1, mime_type='video/mp4', file_name=None
+    )
+    await handle_ai(rs, msg, '!what')
+    assert json.loads(clients[0].prompts[0])['message']['media'] == {
+        'kind': 'animation',
+        'mime': 'video/mp4',
+    }
+
+
+async def test_a_turn_without_the_shell_describes_media_without_downloading(
+    clients: list[FakeClient],
+):
+    rs, msg = guest('what')
+    doc = msg.document = MagicMock(
+        spec=Document, file_size=1, mime_type='text/plain', file_name='a.txt'
+    )
     await handle_ai(rs, msg, 'what')
-    assert json.loads(clients[0].prompts[0])['message']['media'] == {'kind': 'animation'}
+    doc.get_file.assert_not_called()
+    assert json.loads(clients[0].prompts[0])['message']['media'] == {
+        'kind': 'document',
+        'mime': 'text/plain',
+        'name': 'a.txt',
+    }
 
 
 async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
