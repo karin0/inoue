@@ -175,7 +175,10 @@ async def convert_voice(
 
 def voice_media(msg: Message) -> Source | None:
     '''The audio or video of `msg` with its duration, which a document leaves
-    unknown.'''
+    unknown. An animation has no sound, although the Bot API sets `document` on
+    it as well.'''
+    if msg.animation is not None:
+        return None
     if (media := msg.document) is not None:
         mime = media.mime_type
         log.debug('voice: document mime: %s', mime)

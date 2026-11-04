@@ -141,6 +141,16 @@ async def test_photo_converts_whatever_its_caption_says(
     assert request_of(make_sticker) == StickerRequest(photo[0], rembg)
 
 
+async def test_animation_converts_into_a_sticker(convert: AsyncMock, make_sticker: AsyncMock):
+    rs = _private('')
+    msg = rs.get_message()
+    msg.animation = MagicMock(name='animation')
+    msg.document = MagicMock(name='document', mime_type='video/mp4')
+    await handle_msg(rs)
+    convert.assert_not_called()
+    assert request_of(make_sticker) == StickerRequest(msg.animation, rembg=False)
+
+
 @pytest.mark.parametrize(('text', 'rembg'), [('', False), ('rembg', True)])
 async def test_reply_to_photo_converts_it_without_other_words(
     make_sticker: AsyncMock, text: str, rembg: bool
