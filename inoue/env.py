@@ -30,7 +30,7 @@ def load_ids(key: str) -> tuple[int, ...]:
     return tuple(int(x) for x in list_env(key))
 
 
-GUEST_USER_IDS = frozenset(load_ids('GUEST_USER_IDS'))
+VISITOR_USER_IDS = frozenset(load_ids('VISITOR_USER_IDS'))
 IGNORE_CHAT_IDS = frozenset(load_ids('IGNORE_CHAT_IDS'))
 
 TRUSTED_IDS = frozenset((USER_ID, CHAN_ID, GROUP_ID, *load_ids('TRUSTED_IDS')))

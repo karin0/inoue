@@ -113,9 +113,9 @@ class RenderContext:
             trusted = None
 
         # We assume contents from USER_ID and saved docs are trusted.
-        # However, docs (typically in ALLOWED_GUEST_DOC_PREFIXES) need to escalate
-        # explicitly if expanded from a guest context, declaring that their security
-        # does not rely on any context values, which can be spoofed by guests via
+        # However, docs (typically in ALLOWED_VISITOR_DOC_PREFIXES) need to escalate
+        # explicitly if expanded from a visitor context, declaring that their security
+        # does not rely on any context values, which can be spoofed by visitors via
         # callback data.
         self._trusted = trusted
         self._can_escalate = trusted or doc_id
@@ -477,16 +477,16 @@ class RenderContext:
 
 DOC_SEARCH_PATH = list_env('DOC_SEARCH_PATH', ':')
 DOC_OVERRIDE_DIR = os.environ.get('DOC_OVERRIDE_DIR')
-ALLOWED_GUEST_DOC_PREFIXES = list_env('ALLOWED_GUEST_DOC_PREFIXES')
+ALLOWED_VISITOR_DOC_PREFIXES = list_env('ALLOWED_VISITOR_DOC_PREFIXES')
 
 
 def get_doc(name: str, trusted: bool | None = None) -> tuple[int | None, str] | None:
     context = get_context()
-    if context.sender_is_guest():
-        if any(name.startswith(prefix) for prefix in ALLOWED_GUEST_DOC_PREFIXES):
-            log.info('get_doc: allowed guest access to doc: %s', name)
+    if context.sender_is_visitor():
+        if any(name.startswith(prefix) for prefix in ALLOWED_VISITOR_DOC_PREFIXES):
+            log.info('get_doc: allowed visitor access to doc: %s', name)
         else:
-            log.info('get_doc: disallowed guest access to doc: %s', name)
+            log.info('get_doc: disallowed visitor access to doc: %s', name)
             return None
 
     if trusted is None:

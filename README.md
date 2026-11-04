@@ -66,8 +66,8 @@ no such document. `/submit <name>` posts a file from the override directory to
 the channel, which sends it through the ordinary save path, and moves the file
 aside so that the saved document takes over.
 
-A guest reaches a document only when its name starts with one of
-`ALLOWED_GUEST_DOC_PREFIXES`.
+A visitor reaches a document only when its name starts with one of
+`ALLOWED_VISITOR_DOC_PREFIXES`.
 
 ## Variables
 
@@ -89,7 +89,7 @@ Three levels, decided in three places.
 `inoue/__main__.py` decides whether an update is handled at all. It passes when
 the sender is `USER_ID`, when the chat is `CHAN_ID`, when the content reached
 `GROUP_ID` as an automatic forward from `CHAN_ID`, or when the sender is listed
-in `GUEST_USER_IDS`. Everything else is dropped with a warning, and an update
+in `VISITOR_USER_IDS`. Everything else is dropped with a warning, and an update
 from a chat in `IGNORE_CHAT_IDS` is dropped silently before any of these
 checks.
 
@@ -99,15 +99,16 @@ checks.
 from there, while `@public` ones are reachable by anyone whose update survived
 the first level.
 
-A document may call `escalate()` to run trusted after a guest expanded it, and
+A document may call `escalate()` to run trusted after a visitor expanded it, and
 the call succeeds only in a render of a saved document. It is a claim by the
 document's author that every trusted builtin the document reaches does the same
-thing whoever expanded it. A guest who presses a button can send any callback
-data, so every flag, `_btn`, `_mem` and `_state` is guest input, and so is every
-`pm.` name. An escalating document passes none of them to a trusted builtin and
-never uses them to decide whether to call one. A flag may not name one of the
-`HOST_KEYS` in `render.py`, so the context values the host writes, such as
-`_user_id` and `_trusted`, are genuine or absent. Nothing verifies the claim.
+thing whoever expanded it. A visitor who presses a button can send any callback
+data, so every flag, `_btn`, `_mem` and `_state` is visitor input, and so is
+every `pm.` name. An escalating document passes none of them to a trusted
+builtin and never uses them to decide whether to call one. A flag may not name
+one of the `HOST_KEYS` in `render.py`, so the context values the host writes,
+such as `_user_id` and `_trusted`, are genuine or absent. Nothing verifies the
+claim.
 
 Inside the language the names `os` and `sys` are bound to the `Bridge` object,
 so source reaching for `os.system` finds the guarded method. simpleeval refusing
@@ -186,9 +187,9 @@ startup. Concrete values live in a gitignored `.env`.
 | --- | --- |
 | `DB_FILE` | SQLite path, `<me>.db` in the working directory by default |
 | `LOG_THREAD_ID`, `MEDIA_STAGING_MESSAGE_THREAD_ID` | forum topic ids for the notifications sent to `USER_ID` and for media staging |
-| `GUEST_USER_IDS`, `IGNORE_CHAT_IDS` | comma-separated id lists of guests and of chats to ignore |
+| `VISITOR_USER_IDS`, `IGNORE_CHAT_IDS` | comma-separated id lists of visitors and of chats to ignore |
 | `TRUSTED_IDS` | chats besides `USER_ID`, `CHAN_ID` and `GROUP_ID` whose command menu lists every command |
-| `ALLOWED_GUEST_DOC_PREFIXES` | document name prefixes a guest may expand |
+| `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |
 | `DOC_OVERRIDE_DIR`, `DOC_SEARCH_PATH` | file lookup for documents, the second colon-separated |
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | working directory of Claude's sessions and commands, which enables Claude and must hold `.claude/settings.json` |

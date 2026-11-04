@@ -151,8 +151,8 @@ def bridge_of(ctx: RenderContext) -> Bridge:
     return bridge
 
 
-HOST = Sender(id=USER_ID, name='host', is_guest=False)
-GUEST = Sender(id=USER_ID + 1, name='guest', is_guest=True)
+HOST = Sender(id=USER_ID, name='host', is_visitor=False)
+VISITOR = Sender(id=USER_ID + 1, name='visitor', is_visitor=True)
 
 
 async def settle() -> None:

@@ -15,10 +15,10 @@ if TYPE_CHECKING:
 class Sender(NamedTuple):
     id: int
     name: str
-    is_guest: bool
+    is_visitor: bool
 
     def __str__(self) -> str:
-        return f'{self.name} ({self.id}{", guest" if self.is_guest else ""})'
+        return f'{self.name} ({self.id}{", visitor" if self.is_visitor else ""})'
 
 
 class Context(NamedTuple):
@@ -32,9 +32,9 @@ class Context(NamedTuple):
             return sender.name
         return '<?>'
 
-    def sender_is_guest(self) -> bool:
+    def sender_is_visitor(self) -> bool:
         if (sender := self.sender) is not None:
-            return sender.is_guest
+            return sender.is_visitor
         return False
 
     def sender_is_host(self) -> bool:

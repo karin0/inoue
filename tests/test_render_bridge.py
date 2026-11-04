@@ -12,14 +12,14 @@ from inoue import render_bridge
 from inoue.render_bridge import TASK_GROUPS, count_tasks
 from inoue.render_ctx import BUTTON_KEY, MessageSpec
 
-from .fakes import GUEST, HOST, FakeResponder, bridge_of, make_ctx, make_data, settle
+from .fakes import HOST, VISITOR, FakeResponder, bridge_of, make_ctx, make_data, settle
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-async def test_guest_promise_capacity_is_five():
-    ctx, _ = make_ctx(sender=GUEST, responder=FakeResponder())
+async def test_visitor_promise_capacity_is_five():
+    ctx, _ = make_ctx(sender=VISITOR, responder=FakeResponder())
     bridge = bridge_of(ctx)
     for _ in range(5):
         bridge.edit_message('x')
@@ -187,7 +187,7 @@ async def test_count_tasks_drains_as_tasks_finish():
 
 
 def test_untrusted_context_cannot_call_trusted_functions():
-    ctx, _ = make_ctx(sender=GUEST)
+    ctx, _ = make_ctx(sender=VISITOR)
     bridge = bridge_of(ctx)
     with pytest.raises(PermissionError, match='unauthorized'):
         bridge.evil('1+1')

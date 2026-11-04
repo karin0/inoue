@@ -6,7 +6,7 @@ from inoue.env import USER_ID
 from inoue.render_bridge import TASK_GROUPS, count_tasks
 from inoue.render_ctx import BUTTON_KEY, MessageSpec
 
-from .fakes import GUEST, HOST, FakeResponder, bridge_of, make_ctx, make_data, settle
+from .fakes import HOST, VISITOR, FakeResponder, bridge_of, make_ctx, make_data, settle
 
 
 def test_context_without_update_callback_is_uneditable():
@@ -41,15 +41,15 @@ def test_host_sender_is_trusted():
     assert bridge_of(ctx).evil('1 + 1') == 2
 
 
-def test_guest_sender_is_untrusted():
-    ctx, _ = make_ctx(sender=GUEST)
+def test_visitor_sender_is_untrusted():
+    ctx, _ = make_ctx(sender=VISITOR)
     assert '_trusted' not in ctx.data
     with pytest.raises(PermissionError):
         bridge_of(ctx).evil('1 + 1')
 
 
 def test_escalate_trusts_a_saved_doc():
-    ctx, _ = make_ctx(sender=GUEST, doc_id=42)
+    ctx, _ = make_ctx(sender=VISITOR, doc_id=42)
     bridge = bridge_of(ctx)
     bridge.escalate()
     assert ctx.data['_trusted'] == 42
@@ -57,7 +57,7 @@ def test_escalate_trusts_a_saved_doc():
 
 
 def test_escalate_without_doc_is_rejected():
-    ctx, _ = make_ctx(sender=GUEST)
+    ctx, _ = make_ctx(sender=VISITOR)
     bridge = bridge_of(ctx)
     bridge.escalate()
     assert '_trusted' not in ctx.data

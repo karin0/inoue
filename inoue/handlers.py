@@ -151,7 +151,7 @@ async def handle_msg(rs: Responder, direct: bool = True):
 
     # The sender's identity comes from the `context`, since for a relayed callback
     # query `msg` is the bot's own message that carries the button.
-    if context.sender_is_guest():
+    if context.sender_is_visitor():
         return await handle_help(rs)
 
     if not context.sender_is_host():

@@ -20,7 +20,7 @@ from bot import Responder, app, shorten
 from . import media, merge, misc, run  # noqa: F401
 from .commands import handle_help
 from .ctx import Sender, use_context
-from .env import CHAN_ID, GROUP_ID, GUEST_USER_IDS, IGNORE_CHAT_IDS, LOCK_FILE, ME, USER_ID
+from .env import CHAN_ID, GROUP_ID, IGNORE_CHAT_IDS, LOCK_FILE, ME, USER_ID, VISITOR_USER_IDS
 from .handlers import (
     handle_callback_query,
     handle_chosen_inline,
@@ -76,11 +76,11 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
                 and origin.chat.id == CHAN_ID
             )
 
-    if is_guest := not valid and sender_id in GUEST_USER_IDS:
-        src = f'{src} (guest)'
+    if is_visitor := not valid and sender_id in VISITOR_USER_IDS:
+        src = f'{src} (visitor)'
         valid = True
 
-    sender = Sender(sender_id, sender_name or '', is_guest) if sender_id is not None else None
+    sender = Sender(sender_id, sender_name or '', is_visitor) if sender_id is not None else None
 
     log.trace('Update from %s: %s', src, update)
 
