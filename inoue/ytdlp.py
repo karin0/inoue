@@ -107,8 +107,10 @@ def restore_url(s: str) -> str | None:
         return 'https://www.youtube.com/watch?v=' + s
 
 
-# `q` after a URL drops the URL from the caption of an inline result.
+# Words that may follow a URL. `q` drops the URL from the caption of an inline
+# result, and `voice` (or the `voice://` scheme) asks for the voice.
 QUIET = 'q'
+VOICE = 'voice'
 
 
 def is_video(args: str) -> bool:
@@ -127,7 +129,7 @@ def extract_url(text: str) -> tuple[str, str] | None:
         nonlocal url
         url = matched_url(m)
         if m.string[m.start()] == 'v':
-            return 'voice'
+            return VOICE
         return ''
 
     left = REG_URL.sub(repl, text.strip(), count=1)
@@ -509,7 +511,8 @@ def _article(kind: str, url: str, text: str) -> InlineQueryResultArticle:
 def handle_yt_inline_query(query: InlineQuery, parsed: tuple[str, str]):
     url, arg = parsed
     log.info('handle_yt_inline_query: %s / %s', url, arg)
-    caption = None if 'q' in arg else url
+    words = arg.split()
+    caption = None if QUIET in words else url
 
     results = []
     cached_time = 0
@@ -519,7 +522,7 @@ def handle_yt_inline_query(query: InlineQuery, parsed: tuple[str, str]):
         results.append(
             payload.as_inline_result(caption, id='noop_voice', title='🎤 Voice: ' + title)
         )
-        if 'voice' in arg:
+        if VOICE in words:
             return query.answer(results)
         cached_time = None
 
@@ -592,7 +595,7 @@ async def handle_yt_chosen_result(result_id: str, parsed: tuple[str, str], rs: R
     try:
         output = await run_ytdlp(url, audio_only=audio_only)
         url = output.url or url
-        caption = None if 'q' in arg else url
+        caption = None if QUIET in arg.split() else url
 
         if is_voice:
 

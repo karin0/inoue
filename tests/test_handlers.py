@@ -132,6 +132,17 @@ async def test_video_with_parameters_converts_it(convert: AsyncMock, text: str, 
     assert convert.call_args.args[1:3] == (None, url)
 
 
+@pytest.mark.parametrize(
+    'text',
+    ['https://youtu.be/dQw4w9WgXcQ voice', 'voice://youtu.be/dQw4w9WgXcQ', 'BV1GJ411x7h7 voice q'],
+)
+async def test_video_with_voice_converts_it(convert: AsyncMock, text: str):
+    await handle_msg(_private(text))
+    convert.assert_called_once()
+    assert convert.call_args.args[1] is None
+    assert args_of(convert).flags == ('q' if text.endswith(' q') else '')
+
+
 @pytest.fixture
 def claude(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     claude = AsyncMock()

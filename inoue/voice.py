@@ -23,7 +23,7 @@ from bot import (
 from .ctx import get_context
 from .ffmpeg import encode_voice
 from .log import log
-from .ytdlp import Output, extract_url, is_video, run_ytdlp
+from .ytdlp import VOICE, Output, extract_url, is_video, run_ytdlp
 
 VOICE_ASSETS_DIR = 'assets/voice'
 
@@ -212,6 +212,8 @@ def parse_voice_args(arg: str) -> VoiceArgs | None:
     bitrate_k = 0
     flags = ''
     for word in arg.split():
+        if word == VOICE:
+            continue
         if m := NIGHTCORE_RE.fullmatch(word):
             speed = float(m[1]) if m[1] else 1.5
         elif word == 'drum':
