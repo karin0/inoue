@@ -39,9 +39,16 @@ type Fields = dict[str, object]
 class ChatArgs(TypedDict):
     before_id: NotRequired[int]
     limit: NotRequired[int]
+    query: NotRequired[str]
+    from_message_id: NotRequired[int]
 
 
-class MediaArgs(TypedDict):
+class Search(TypedDict):
+    search: NotRequired[str]
+    from_user: NotRequired[EntityLike]
+
+
+class MessageArgs(TypedDict):
     message_id: int
 
 
@@ -157,38 +164,60 @@ class Mtproto:
         ]
         return [_describe(m) for m in reversed(msgs[:MISSED_LIMIT])], len(msgs) > MISSED_LIMIT
 
+    async def _message(self, chat_id: int, message_id: int) -> Message:
+        # The signature names the raw `types.Message`, which Telethon replaces
+        # with `patched.Message` on import.
+        m = cast(
+            'Message | None',
+            await self.client.get_messages(await self._entity(chat_id), ids=message_id),
+        )
+        if m is None:
+            raise ValueError(f'No message {message_id} in this chat.')
+        return m
+
+    async def _sender(self, chat_id: int, message_id: int) -> EntityLike:
+        if (peer := await (await self._message(chat_id, message_id)).get_input_sender()) is None:
+            raise ValueError(f'Message {message_id} has no sender.')
+        return peer
+
     def server(self, chat_id: int) -> McpSdkServerConfig:
         client = self.client
 
         @tool(
             'chat',
             'Read messages of the current chat, oldest first, ending before `before_id` '
-            'or at the latest message.',
+            'or at the latest message. With `query`, read only the messages that '
+            "Telegram's search matches with it, and with `from_message_id`, only those "
+            'of the sender of that message.',
             ChatArgs,
         )
         async def chat(args: ChatArgs) -> ToolResult:
+            # Telethon's annotations leave the None default out of both arguments.
+            search: Search = {}
+            if (query := args.get('query')) is not None:
+                search['search'] = query
+            if (id := args.get('from_message_id')) is not None:
+                search['from_user'] = await self._sender(chat_id, id)
             msgs = [
                 m
                 async for m in client.iter_messages(
                     await self._entity(chat_id),
                     limit=min(args.get('limit', 50), HISTORY_LIMIT),
                     offset_id=args.get('before_id', 0),
+                    **search,
                 )
             ]
             text = json.dumps([_describe(m) for m in reversed(msgs)], ensure_ascii=False)
             return {'content': [{'type': 'text', 'text': text}]}
 
         @tool(
-            'media', 'Download an image or a text file of a message in the current chat.', MediaArgs
+            'media',
+            'Download an image or a text file of a message in the current chat.',
+            MessageArgs,
         )
-        async def media(args: MediaArgs) -> ToolResult:
-            # The signature names the raw `types.Message`, which Telethon replaces
-            # with `patched.Message` on import.
-            m = cast(
-                'Message | None',
-                await client.get_messages(await self._entity(chat_id), ids=args['message_id']),
-            )
-            if m is None or (f := m.file) is None:
+        async def media(args: MessageArgs) -> ToolResult:
+            m = await self._message(chat_id, args['message_id'])
+            if (f := m.file) is None:
                 return _error('The message has no media.')
             mime = _mime(m, f) or ''
             if mime.startswith('image/'):

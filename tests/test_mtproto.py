@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,6 +11,8 @@ from inoue.env import USER_ID
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from claude_agent_sdk import SdkMcpTool
 
 
 @pytest.mark.parametrize(
@@ -83,3 +85,30 @@ def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.
         'mime': 'video/mp4',
         'name': 'a.mp4',
     }
+
+
+def tools(monkeypatch: pytest.MonkeyPatch, client: MagicMock) -> dict[str, SdkMcpTool[Any]]:
+    '''The tools of the server for chat 42, read by Telethon through `client`,
+    where message 5 was sent by the sender with the input peer `'sender'`.'''
+    monkeypatch.setattr(mtproto, 'create_sdk_mcp_server', lambda _name, tools: tools)
+    reader = object.__new__(mtproto.Mtproto)
+    reader.client = client
+    client.get_input_entity = AsyncMock(side_effect=lambda id: f'peer {id}')
+    sent = MagicMock(get_input_sender=AsyncMock(return_value='sender'))
+    client.get_messages = AsyncMock(side_effect=lambda _chat, ids: sent if ids == 5 else None)
+    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.server(42))}
+
+
+async def test_the_chat_tool_searches_the_messages_of_one_sender(monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[object, dict[str, object]]] = []
+
+    async def iter_messages(entity: object, **kwargs: object) -> AsyncIterator[MagicMock]:
+        calls.append((entity, kwargs))
+        return
+        yield
+
+    chat = tools(monkeypatch, MagicMock(iter_messages=iter_messages))['chat']
+    await chat.handler({'query': 'cat', 'from_message_id': 5})
+    assert calls == [
+        ('peer 42', {'limit': 50, 'offset_id': 0, 'search': 'cat', 'from_user': 'sender'})
+    ]
