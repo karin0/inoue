@@ -2,7 +2,6 @@ from .app import UPLOAD_LIMIT, app, bot, create_task
 from .dispatch import (
     CallbackData,
     MessageArg,
-    RequireDefer,
     Route,
     callback_query,
     command,
@@ -47,7 +46,6 @@ __all__ = [
     'VoicePayload',
     'MessageArg',
     'CallbackData',
-    'RequireDefer',
     'Route',
     'command',
     'callback_query',

@@ -2,6 +2,7 @@ import asyncio
 import os
 
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import cast
@@ -11,7 +12,7 @@ from PIL import Image
 from telegram import Animation, Document, Message, PhotoSize, Sticker
 from telegram.constants import ChatAction
 
-from bot import DocumentPayload, Responder, bot, command
+from bot import DocumentPayload, MessageArg, Responder, bot, command
 
 from .ffmpeg import capture_ffmpeg
 from .log import log
@@ -38,18 +39,14 @@ WEBM_ARGS = (
 REMBG = 'rembg'
 
 
-def is_sticker_args(text: str) -> bool:
-    return all(word == REMBG for word in text.split())
-
-
-def to_webp(src: str, rs: Responder) -> bytes:
+def to_webp(src: str, rembg: bool) -> bytes:
     img = Image.open(src)
     log.info('to_webp: %s, %d x %d', img.format, *img.size)
     img.thumbnail((STICKER_SIDE, STICKER_SIDE), Image.Resampling.LANCZOS)
     if img.mode not in ('RGBA', 'RGB', 'P'):
         img = img.convert('RGBA')
 
-    if REMBG in rs.get_text():
+    if rembg:
         log.info('to_webp: invoking rembg!')
         from rembg import remove
 
@@ -168,64 +165,86 @@ async def send(
     )
 
 
-async def _handle_sticker(rs: Responder, src: Message) -> str | None:
-    if sti := src.sticker:
-        base, emoji = sti.set_name, sti.emoji
-        if sti.is_video:
-            with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
-                path = await download(sti, '.webm')
-                await asyncio.gather(
-                    send(rs, path, base, '.webm', emoji, raw=True),
-                    send(rs, webm_to_gif(path), base, '.gif', emoji, raw=True),
-                )
-        elif sti.is_animated:
-            with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
-                path = await download(sti, '.tgs')
-                await send(rs, tgs_to_gif(path), base, '.gif', emoji, raw=True)
-        else:
-            with rs.keep_chat_action(ChatAction.UPLOAD_PHOTO):
-                path = await download(sti, '.webp')
-                await send(rs, path, base, '.webp', emoji, raw=True)
-        return path
+type StickerMedia = Sticker | PhotoSize | Animation | Document
 
-    if photos := src.photo:
-        ph = next(
+
+def sticker_media(msg: Message) -> StickerMedia | None:
+    '''The media of `msg` that a sticker converts from or to.'''
+    if sti := msg.sticker:
+        return sti
+    if photos := msg.photo:
+        return next(
             (p for p in photos if p.width >= STICKER_SIDE or p.height >= STICKER_SIDE), photos[-1]
         )
-        with rs.keep_chat_action(ChatAction.CHOOSE_STICKER):
-            path = await download(ph, '.jpg')
-            await send(rs, to_webp(path, rs), None, '.webp')
-        return path
+    if ani := msg.animation:
+        return ani
+    if (doc := msg.document) is not None and (
+        _is_motion(doc) or (doc.mime_type or '').startswith('image')
+    ):
+        return doc
 
-    if ani := src.animation:
-        with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
-            path = await download(ani, '.mp4')
-            await send(rs, to_webm(path), ani.file_name, '.webm')
-        return path
 
-    if doc := src.document:
-        mime = doc.mime_type or ''
-        name = doc.file_name or ''
-        ext = os.path.splitext(name)[1].lower()
-        if ext == '.gif' or mime.startswith('video'):
-            with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
-                path = await download(doc, ext)
-                await send(rs, to_webm(path), name, '.webm')
-            return path
-        if mime.startswith('image'):
+def _is_motion(doc: Document) -> bool:
+    return _ext(doc) == '.gif' or (doc.mime_type or '').startswith('video')
+
+
+def _ext(doc: Document) -> str:
+    return os.path.splitext(doc.file_name or '')[1].lower()
+
+
+@dataclass(frozen=True, slots=True)
+class StickerRequest:
+    media: StickerMedia
+    rembg: bool
+
+
+async def make_sticker(rs: Responder, req: StickerRequest):
+    try:
+        await _make_sticker(rs, req)
+    except TooLarge:
+        await rs.reply_cached('File is too large.')
+
+
+async def _make_sticker(rs: Responder, req: StickerRequest):
+    match media := req.media:
+        case Sticker(set_name=base, emoji=emoji):
+            if media.is_video:
+                with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
+                    path = await download(media, '.webm')
+                    await asyncio.gather(
+                        send(rs, path, base, '.webm', emoji, raw=True),
+                        send(rs, webm_to_gif(path), base, '.gif', emoji, raw=True),
+                    )
+            elif media.is_animated:
+                with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
+                    path = await download(media, '.tgs')
+                    await send(rs, tgs_to_gif(path), base, '.gif', emoji, raw=True)
+            else:
+                with rs.keep_chat_action(ChatAction.UPLOAD_PHOTO):
+                    path = await download(media, '.webp')
+                    await send(rs, path, base, '.webp', emoji, raw=True)
+        case PhotoSize():
             with rs.keep_chat_action(ChatAction.CHOOSE_STICKER):
-                path = await download(doc, ext)
-                await send(rs, to_webp(path, rs), name, '.webp')
-            return path
+                path = await download(media, '.jpg')
+                await send(rs, to_webp(path, req.rembg), None, '.webp')
+        case Animation():
+            with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
+                path = await download(media, '.mp4')
+                await send(rs, to_webm(path), media.file_name, '.webm')
+        case Document() if _is_motion(media):
+            with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
+                path = await download(media, _ext(media))
+                await send(rs, to_webm(path), media.file_name, '.webm')
+        case Document():
+            with rs.keep_chat_action(ChatAction.CHOOSE_STICKER):
+                path = await download(media, _ext(media))
+                await send(rs, to_webp(path, req.rembg), media.file_name, '.webp')
 
 
 @command(public=True)
-async def handle_sticker(rs: Responder, as_command: bool = True) -> bool:
-    try:
-        r = await rs.extract_async(_handle_sticker)
-    except TooLarge:
-        await rs.reply_cached('File is too large.')
-        return True
-    if r is None and as_command:
-        await rs.reply_cached('Send or reply to a photo/animation to convert it into a sticker.')
-    return r is not None
+async def handle_sticker(rs: Responder, arg: MessageArg):
+    if (media := rs.extract(sticker_media)) is None:
+        return await rs.reply_cached(
+            'Send or reply to a photo/animation to convert it into a sticker.'
+        )
+    await make_sticker(rs, StickerRequest(media, REMBG in arg.split()))

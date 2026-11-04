@@ -1,7 +1,7 @@
 import pytest
 
 from inoue.ffmpeg import _normalize_crop
-from inoue.voice import CROP_RE, VoiceArgs, parse_time, parse_voice_args
+from inoue.voice_args import CROP_RE, VoiceArgs, parse_time, parse_voice_args
 
 
 def test_parse_time_seconds():

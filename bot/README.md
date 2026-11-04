@@ -54,10 +54,10 @@ exchange, so it is the `_emitter` field.
 
 Media that has no `InputMedia` type can only reach an inline message through
 that first answer, because every later write is an edit. A voice message is the
-case that matters, so a command that produces one has to hold the guest answer
-back until the media exists. It declares a `RequireDefer` parameter, and while
-`can_defer()` holds, `dispatch.py` runs it under `defer_until`, which buffers
-every emission and emits once when the handler returns.
+case that matters, so the code that produces one has to hold the guest answer
+back until the media exists. While `can_defer()` holds, it runs the work under
+`defer_until`, which buffers every emission and emits once when the work
+returns.
 
 ## Editing a previous reply
 

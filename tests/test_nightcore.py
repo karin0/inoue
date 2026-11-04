@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from inoue.drum import detect_bpm_and_offset, generate_drum_track
-from inoue.voice import VoiceArgs, parse_voice_args
+from inoue.voice_args import VoiceArgs, parse_voice_args
 
 if TYPE_CHECKING:
     from pathlib import Path

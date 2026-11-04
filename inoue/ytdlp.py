@@ -6,6 +6,7 @@ import re
 import string
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
@@ -49,6 +50,7 @@ from .ffmpeg import (
 )
 from .log import is_debug, log
 from .render_context import LRUDict
+from .voice_args import VOICE, VoiceArgs
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Sequence
@@ -107,15 +109,9 @@ def restore_url(s: str) -> str | None:
         return 'https://www.youtube.com/watch?v=' + s
 
 
-# Words that may follow a URL. `q` drops the URL from the caption of an inline
-# result, and `voice` (or the `voice://` scheme) asks for the voice.
-QUIET = 'q'
-VOICE = 'voice'
-
-
-def is_video(args: str) -> bool:
-    '''Whether the words after a URL ask for its video, as no words or `q` alone do.'''
-    return args.split() in ([], [QUIET])
+@dataclass(frozen=True, slots=True)
+class VideoRequest:
+    url: str
 
 
 def extract_url(text: str) -> tuple[str, str] | None:
@@ -161,7 +157,7 @@ _instances: list[YoutubeDL | None] = [None, None]
 
 # For passing inline query results.
 _media_cache: LRUDict[str, CachedPayload] = LRUDict()
-_voice_cache: LRUDict[str, tuple[CachedPayload, str]] = LRUDict()
+_voice_cache: LRUDict[tuple[str, VoiceArgs], tuple[CachedPayload, str]] = LRUDict()
 
 type Media = Video | Audio | Document
 MEDIA_TYPES = (Video, Audio, Document)
@@ -465,7 +461,17 @@ async def _handle_yt(
     if not arg or (url := find_url(arg)) is None:
         await rs.reply_cached(f'Usage: {cmd} <url>')
         return
+    await download(rs, url, action, audio_only=audio_only, video_note_to=video_note_to)
 
+
+async def download(
+    rs: Responder,
+    url: str,
+    action: ChatAction = ChatAction.RECORD_VIDEO,
+    *,
+    audio_only: bool = False,
+    video_note_to: Message | None = None,
+):
     with rs.keep_chat_action(action):
         try:
             output = await run_ytdlp(url, audio_only=audio_only)
@@ -508,23 +514,25 @@ def _article(kind: str, url: str, text: str) -> InlineQueryResultArticle:
     )
 
 
-def handle_yt_inline_query(query: InlineQuery, parsed: tuple[str, str]):
-    url, arg = parsed
-    log.info('handle_yt_inline_query: %s / %s', url, arg)
-    words = arg.split()
-    caption = None if QUIET in words else url
+def handle_yt_inline_query(query: InlineQuery, url: str, voice: VoiceArgs | None, quiet: bool):
+    '''Answers with the media of `url` and the downloads that are not cached yet, or
+    with its voice alone when `voice` holds the parameters of a request for it.'''
+    log.info('handle_yt_inline_query: %s / %s', url, voice)
+    caption = None if quiet else url
 
     results = []
     cached_time = 0
 
-    if (voice := _voice_cache.get(url)) is not None:
-        payload, title = voice
+    if (cached := _voice_cache.get((url, voice or VoiceArgs()))) is not None:
+        payload, title = cached
         results.append(
             payload.as_inline_result(caption, id='noop_voice', title='🎤 Voice: ' + title)
         )
-        if VOICE in words:
-            return query.answer(results)
         cached_time = None
+    if voice is not None:
+        if cached is None:
+            results.append(_article('voice', url, '🎤 Encoding voice...'))
+        return query.answer(results, cache_time=cached_time)
 
     if (payload := _media_cache.get(url)) is not None:
         hit_ty = type(payload)
@@ -544,14 +552,14 @@ def handle_yt_inline_query(query: InlineQuery, parsed: tuple[str, str]):
     if hit_ty is not AudioPayload:
         results.append(_article('audio', url, '🎵 Downloading audio...'))
 
-    if voice is None:
+    if cached is None:
         results.append(_article('voice', url, '🎤 Encoding voice...'))
 
     return query.answer(results, cache_time=cached_time)
 
 
 async def _finish_voice(
-    output: Output, result: EncodedVoice, url: str
+    output: Output, result: EncodedVoice, url: str, args: VoiceArgs
 ) -> InlineKeyboardMarkup | None:
     duration, data, bitrate, _ = result
     duration = media_duration(duration)
@@ -559,13 +567,13 @@ async def _finish_voice(
     if (cached := await VoicePayload(data, duration).stage()) is None:
         return None
 
-    _voice_cache[url] = (cached, output.get_name())
-    log.info('Cached voice for %s: %s', url, cached)
+    _voice_cache[url, args] = (cached, output.get_name())
+    log.info('Cached voice for %s %s: %s', url, args, cached)
 
-    # Bypass cache for the previous inline query result. Also detected above in
-    # `handle_yt_inline_query()`.
-    # `matched_url()` and `canonicalize_url()` ensures the url starts with 'https://'.
-    query = 'voice://' + url[8:]
+    # The query asks for the voice alone, which `handle_yt_inline_query` finds in
+    # the cache. `matched_url()` and `canonicalize_url()` ensure that the url
+    # starts with 'https://'.
+    query = f'{VOICE}://{url[8:]} {args}'.rstrip()
 
     row = (
         InlineKeyboardButton(
@@ -585,24 +593,37 @@ async def _finish_voice(
     return InlineKeyboardMarkup.from_row(row)
 
 
-async def handle_yt_chosen_result(result_id: str, parsed: tuple[str, str], rs: Responder):
-    url, arg = parsed
-    log.info('handle_yt_chosen_result: %s: %s / %s', result_id, url, arg)
+async def handle_yt_chosen_result(
+    result_id: str, url: str, voice: VoiceArgs | None, quiet: bool, rs: Responder
+):
+    log.info('handle_yt_chosen_result: %s: %s / %s', result_id, url, voice)
 
     is_voice = result_id == 'yt_voice'
     audio_only = is_voice or result_id == 'yt_audio'
+    args = voice or VoiceArgs()
 
     try:
         output = await run_ytdlp(url, audio_only=audio_only)
         url = output.url or url
-        caption = None if QUIET in arg.split() else url
+        caption = None if quiet else url
 
         if is_voice:
+            quality = args.quality(get_context().sender_is_host())
 
             async def worker():
                 nonlocal caption
-                result = await encode_voice(output.path, lambda *_: None, output.duration)
-                markup = await _finish_voice(output, result, url)
+                result = await encode_voice(
+                    output.path,
+                    lambda *_: None,
+                    output.duration,
+                    args.bitrate_k,
+                    quality,
+                    args.start_time,
+                    args.end_time,
+                    speed=args.speed,
+                    drum=args.drum,
+                )
+                markup = await _finish_voice(output, result, url, args)
                 c, caption = caption, None
                 await rs.reply(c, reply_markup=markup)
 
@@ -614,7 +635,7 @@ async def handle_yt_chosen_result(result_id: str, parsed: tuple[str, str], rs: R
         return
 
     # Upload to staging chat to get file_id, then edit inline message.
-    stage_caption = f'{url}\n{get_context().sender} {result_id} {arg}'.strip()
+    stage_caption = f'{url}\n{get_context().sender} {result_id} {args}'.strip()
     raw_payload = output._payload(audio_only=audio_only)
 
     if (payload := await raw_payload.stage(stage_caption)) is not None:

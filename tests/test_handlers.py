@@ -2,15 +2,20 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from telegram import Message
 from telegram.constants import ChatType
 
-from inoue import handlers, voice, ytdlp
+from inoue import handlers, sticker, voice, ytdlp
 from inoue.ctx import use_context
 from inoue.env import USER_ID
 from inoue.handlers import SKIP_MARK, handle_msg
-from inoue.voice import VoiceArgs
+from inoue.sticker import StickerRequest
+from inoue.voice import VoiceRequest
+from inoue.voice_args import VoiceArgs, parse_voice_args
 
 from .fakes import HOST, FakeResponder
+
+URL = 'https://youtu.be/dQw4w9WgXcQ'
 
 
 @pytest.fixture(autouse=True)
@@ -25,8 +30,28 @@ def _host():
 @pytest.fixture
 def convert(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     convert = AsyncMock()
-    monkeypatch.setattr(voice, '_handle_voice', convert)
+    monkeypatch.setattr(voice, '_convert', convert)
     return convert
+
+
+@pytest.fixture
+def make_sticker(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    make_sticker = AsyncMock()
+    monkeypatch.setattr(sticker, '_make_sticker', make_sticker)
+    return make_sticker
+
+
+@pytest.fixture
+def run_ytdlp(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    run_ytdlp = AsyncMock()
+    monkeypatch.setattr(ytdlp, 'run_ytdlp', run_ytdlp)
+    return run_ytdlp
+
+
+def _no_media(msg: Message | MagicMock):
+    msg.document = msg.audio = msg.video = msg.voice = None
+    msg.sticker = msg.animation = msg.video_note = None
+    msg.photo = ()
 
 
 def _private(text: str) -> FakeResponder:
@@ -35,36 +60,51 @@ def _private(text: str) -> FakeResponder:
     msg.chat.type = ChatType.PRIVATE
     msg.via_bot = None
     msg.forward_origin = None
-    msg.document = msg.audio = msg.video = msg.voice = None
-    msg.sticker = msg.animation = msg.video_note = None
-    msg.photo = ()
+    _no_media(msg)
     return rs
 
 
-def reply_to_voice(text: str) -> FakeResponder:
+def _voice() -> MagicMock:
+    replied = MagicMock(name='voice message')
+    _no_media(replied)
+    replied.voice = MagicMock(name='voice', duration=3)
+    return replied
+
+
+def _photo() -> MagicMock:
+    replied = MagicMock(name='photo message')
+    _no_media(replied)
+    replied.photo = (MagicMock(name='photo', width=512, height=512),)
+    return replied
+
+
+def reply_to(text: str, replied: MagicMock) -> FakeResponder:
     rs = _private(text)
-    rs.get_message().reply_to_message = MagicMock(document=None, audio=None, video=None)
+    rs.get_message().reply_to_message = replied
     return rs
 
 
 def voice_with_caption(caption: str) -> FakeResponder:
     rs = _private(caption)
-    rs.get_message().voice = MagicMock(name='voice')
+    rs.get_message().voice = MagicMock(name='voice', duration=3)
     return rs
 
 
-def args_of(convert: AsyncMock) -> VoiceArgs:
-    convert.assert_called_once()
-    return convert.call_args.args[3]
+def request_of(executor: AsyncMock):
+    executor.assert_called_once()
+    return executor.call_args.args[1]
 
 
 async def test_reply_to_voice_converts_it_with_the_parameters(convert: AsyncMock):
-    await handle_msg(reply_to_voice('nc 10-'))
-    assert args_of(convert) == VoiceArgs(speed=1.5, start_time=10)
+    replied = _voice()
+    await handle_msg(reply_to('nc 10-', replied))
+    assert request_of(convert) == VoiceRequest(
+        (replied.voice, 3), VoiceArgs(speed=1.5, start_time=10)
+    )
 
 
 async def test_reply_to_voice_that_chats_leaves_it_alone(convert: AsyncMock):
-    rs = reply_to_voice('sounds nice')
+    rs = reply_to('sounds nice', _voice())
     await handle_msg(rs)
     convert.assert_not_called()
     assert rs.replies == []
@@ -72,22 +112,53 @@ async def test_reply_to_voice_that_chats_leaves_it_alone(convert: AsyncMock):
 
 async def test_caption_that_chats_converts_with_defaults(convert: AsyncMock):
     await handle_msg(voice_with_caption('sounds nice'))
-    assert args_of(convert) == VoiceArgs()
+    assert request_of(convert).args == VoiceArgs()
 
 
 async def test_command_with_bad_parameters_replies_usage(convert: AsyncMock):
-    rs = reply_to_voice('/voice sounds nice')
+    rs = reply_to('/voice sounds nice', _voice())
     await handle_msg(rs)
     convert.assert_not_called()
     assert 'Send or reply' in (rs.replies[0][0] or '')
 
 
 @pytest.mark.parametrize(
-    'rs', [reply_to_voice(f'{SKIP_MARK} nc'), voice_with_caption(f'sounds nice {SKIP_MARK}')]
+    'rs', [reply_to(f'{SKIP_MARK} nc', _voice()), voice_with_caption(f'sounds nice {SKIP_MARK}')]
 )
 async def test_skip_mark_leaves_the_message_alone(convert: AsyncMock, rs: FakeResponder):
     await handle_msg(rs)
     convert.assert_not_called()
+    assert rs.replies == []
+
+
+@pytest.mark.parametrize(('text', 'rembg'), [('', False), ('rembg', True), ('what is this', False)])
+async def test_photo_converts_whatever_its_caption_says(
+    make_sticker: AsyncMock, text: str, rembg: bool
+):
+    rs = _private(text)
+    photo = rs.get_message().photo = (MagicMock(name='photo', width=512, height=512),)
+    await handle_msg(rs)
+    assert request_of(make_sticker) == StickerRequest(photo[0], rembg)
+
+
+@pytest.mark.parametrize(('text', 'rembg'), [('', False), ('rembg', True)])
+async def test_reply_to_photo_converts_it_without_other_words(
+    make_sticker: AsyncMock, text: str, rembg: bool
+):
+    replied = _photo()
+    await handle_msg(reply_to(text, replied))
+    assert request_of(make_sticker) == StickerRequest(replied.photo[0], rembg)
+
+
+async def test_reply_to_photo_that_chats_leaves_it_alone(
+    monkeypatch: pytest.MonkeyPatch, make_sticker: AsyncMock
+):
+    search = AsyncMock()
+    monkeypatch.setattr(handlers, 'handle_rg', search)
+    rs = reply_to('what is this', _photo())
+    await handle_msg(rs)
+    make_sticker.assert_not_called()
+    search.assert_not_called()
     assert rs.replies == []
 
 
@@ -96,51 +167,43 @@ async def test_skip_mark_leaves_the_message_alone(convert: AsyncMock, rs: FakeRe
     [
         ('BV1GJ411x7h7', 'https://www.bilibili.com/video/BV1GJ411x7h7'),
         (' dQw4w9WgXcQ ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
-        ('https://youtu.be/dQw4w9WgXcQ', 'https://youtu.be/dQw4w9WgXcQ'),
+        (URL, URL),
         ('av117465963037923 q', 'https://www.bilibili.com/video/av117465963037923'),
     ],
 )
-async def test_video_alone_or_with_q_downloads_it(
-    monkeypatch: pytest.MonkeyPatch, text: str, url: str
-):
-    download = AsyncMock()
-    monkeypatch.setattr(ytdlp, 'run_ytdlp', download)
+async def test_video_alone_or_with_q_downloads_it(run_ytdlp: AsyncMock, text: str, url: str):
     await handle_msg(_private(text))
-    download.assert_called_once_with(url, audio_only=False)
+    run_ytdlp.assert_called_once_with(url, audio_only=False)
 
 
-@pytest.mark.parametrize('text', ['BV1GJ411x7h7 nice', 'see https://youtu.be/dQw4w9WgXcQ'])
-async def test_video_with_other_words_is_searched(monkeypatch: pytest.MonkeyPatch, text: str):
-    download, search = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(ytdlp, 'run_ytdlp', download)
+@pytest.mark.parametrize('text', ['BV1GJ411x7h7 nice', f'see {URL}', 'information'])
+async def test_video_with_other_words_is_searched(
+    monkeypatch: pytest.MonkeyPatch, run_ytdlp: AsyncMock, text: str
+):
+    search = AsyncMock()
     monkeypatch.setattr(handlers, 'handle_rg', search)
     await handle_msg(_private(text))
-    download.assert_not_called()
+    run_ytdlp.assert_not_called()
     search.assert_called_once()
 
 
 @pytest.mark.parametrize(
-    ('text', 'url'),
+    ('text', 'expected'),
     [
-        ('BV1GJ411x7h7 nc', 'https://www.bilibili.com/video/BV1GJ411x7h7'),
-        ('https://youtu.be/dQw4w9WgXcQ 10- q', 'https://youtu.be/dQw4w9WgXcQ'),
+        (
+            'BV1GJ411x7h7 nc',
+            VoiceRequest('https://www.bilibili.com/video/BV1GJ411x7h7', VoiceArgs(1.5)),
+        ),
+        (f'{URL} 10- q', VoiceRequest(URL, VoiceArgs(start_time=10, flags='q'))),
+        (f'{URL} voice', VoiceRequest(URL, VoiceArgs())),
+        ('voice://youtu.be/dQw4w9WgXcQ', VoiceRequest(URL, VoiceArgs())),
     ],
 )
-async def test_video_with_parameters_converts_it(convert: AsyncMock, text: str, url: str):
+async def test_video_with_voice_or_parameters_converts_it(
+    convert: AsyncMock, text: str, expected: VoiceRequest
+):
     await handle_msg(_private(text))
-    convert.assert_called_once()
-    assert convert.call_args.args[1:3] == (None, url)
-
-
-@pytest.mark.parametrize(
-    'text',
-    ['https://youtu.be/dQw4w9WgXcQ voice', 'voice://youtu.be/dQw4w9WgXcQ', 'BV1GJ411x7h7 voice q'],
-)
-async def test_video_with_voice_converts_it(convert: AsyncMock, text: str):
-    await handle_msg(_private(text))
-    convert.assert_called_once()
-    assert convert.call_args.args[1] is None
-    assert args_of(convert).flags == ('q' if text.endswith(' q') else '')
+    assert request_of(convert) == expected
 
 
 @pytest.fixture
@@ -151,60 +214,45 @@ def claude(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return claude
 
 
-def host_guest(text: str) -> FakeResponder:
+def host_guest(text: str, replied: MagicMock | None = None) -> FakeResponder:
     rs = _private(text)
     msg = rs.get_message()
     msg.guest_query_id = 'guest'
-    msg.reply_to_message = MagicMock(
-        name='photo',
-        photo=(MagicMock(),),
-        sticker=None,
-        document=None,
-        audio=None,
-        video=None,
-        voice=None,
-    )
+    msg.reply_to_message = replied
     return rs
 
 
-@pytest.mark.parametrize('text', ['what is this', 'see https://youtu.be/dQw4w9WgXcQ'])
+@pytest.mark.parametrize('text', ['what is this', f'see {URL}', 'information'])
 async def test_host_text_in_a_guest_chat_goes_to_claude(claude: AsyncMock, text: str):
-    rs = host_guest(text)
+    rs = host_guest(text, _photo())
     await handle_msg(rs, direct=False)
     claude.assert_awaited_once_with(rs, rs.get_message(), text)
 
 
-async def test_host_lone_url_in_a_guest_chat_downloads_it(
-    monkeypatch: pytest.MonkeyPatch, claude: AsyncMock
-):
-    download = AsyncMock()
-    monkeypatch.setattr(ytdlp, 'run_ytdlp', download)
-    rs = host_guest('https://youtu.be/dQw4w9WgXcQ')
-    rs.get_message().reply_to_message = None
+async def test_host_caption_in_a_guest_chat_goes_to_claude(convert: AsyncMock, claude: AsyncMock):
+    rs = voice_with_caption('what is said')
+    rs.get_message().guest_query_id = 'guest'
     await handle_msg(rs, direct=False)
-    claude.assert_not_called()
-    download.assert_called_once_with('https://youtu.be/dQw4w9WgXcQ', audio_only=False)
+    claude.assert_awaited_once()
+    convert.assert_not_called()
 
 
-async def test_host_video_with_q_in_a_guest_chat_downloads_it(
-    monkeypatch: pytest.MonkeyPatch, claude: AsyncMock
+@pytest.mark.parametrize(
+    ('text', 'url'),
+    [(URL, URL), ('av117465963037923 q', 'https://www.bilibili.com/video/av117465963037923')],
+)
+async def test_host_video_in_a_guest_chat_downloads_it(
+    run_ytdlp: AsyncMock, claude: AsyncMock, text: str, url: str
 ):
-    download = AsyncMock()
-    monkeypatch.setattr(ytdlp, 'run_ytdlp', download)
-    rs = host_guest('av117465963037923 q')
-    rs.get_message().reply_to_message = None
-    await handle_msg(rs, direct=False)
+    await handle_msg(host_guest(text), direct=False)
     claude.assert_not_called()
-    download.assert_called_once_with(
-        'https://www.bilibili.com/video/av117465963037923', audio_only=False
-    )
+    run_ytdlp.assert_called_once_with(url, audio_only=False)
 
 
 async def test_host_text_without_a_request_in_a_guest_chat_is_only_logged(
     caplog: pytest.LogCaptureFixture,
 ):
     rs = host_guest('what is this')
-    rs.get_message().reply_to_message = None
     update = MagicMock(name='update')
     update.effective_chat.type = ChatType.PRIVATE
     update.effective_chat.id = 42
@@ -214,52 +262,34 @@ async def test_host_text_without_a_request_in_a_guest_chat_is_only_logged(
     assert [r.levelname for r in caplog.records] == ['INFO']
 
 
-async def test_host_text_in_a_guest_chat_converts_media_without_claude(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    claude, sticker = AsyncMock(), AsyncMock(return_value=True)
-    monkeypatch.setattr(handlers, 'handle_ai', claude)
-    monkeypatch.setattr(handlers, 'handle_sticker', sticker)
-    rs = host_guest('what is this')
-    await handle_msg(rs, direct=False)
-    claude.assert_not_called()
-    sticker.assert_awaited_once()
-
-
 @pytest.mark.parametrize(('text', 'claude_called'), [('nc 10-', False), ('what is said', True)])
 async def test_host_reply_to_voice_in_a_guest_chat_converts_only_parameters(
     convert: AsyncMock, claude: AsyncMock, text: str, claude_called: bool
 ):
-    rs = reply_to_voice(text)
-    rs.get_message().guest_query_id = 'guest'
-    await handle_msg(rs, direct=False)
+    await handle_msg(host_guest(text, _voice()), direct=False)
     assert claude.await_count == claude_called
     assert convert.call_count == (not claude_called)
 
 
 async def test_host_rembg_in_a_guest_chat_converts_the_sticker(
-    monkeypatch: pytest.MonkeyPatch, claude: AsyncMock
+    make_sticker: AsyncMock, claude: AsyncMock
 ):
-    sticker = AsyncMock(return_value=True)
-    monkeypatch.setattr(handlers, 'handle_sticker', sticker)
-    await handle_msg(host_guest('rembg'), direct=False)
+    await handle_msg(host_guest('rembg', _photo()), direct=False)
     claude.assert_not_called()
-    sticker.assert_awaited_once()
+    assert request_of(make_sticker).rembg
 
 
 def reply_to_answer(text: str) -> FakeResponder:
-    rs = _private(text)
-    msg = rs.get_message()
-    msg.guest_query_id = 'guest'
-    answer = msg.reply_to_message = MagicMock(name='answer', text='an answer')
+    answer = MagicMock(name='answer', text='an answer')
+    _no_media(answer)
     answer.from_user.id = handlers.bot.bot.id
-    return rs
+    return host_guest(text, answer)
 
 
-@pytest.mark.parametrize('text', ['', 'rembg', 'nc 10-', 'https://youtu.be/dQw4w9WgXcQ'])
+@pytest.mark.parametrize('text', ['', 'rembg', 'nc 10-', URL])
 async def test_host_reply_to_an_answer_with_media_goes_to_claude(claude: AsyncMock, text: str):
     rs = reply_to_answer(text)
-    rs.get_message().voice = MagicMock(name='voice')
+    rs.get_message().voice = MagicMock(name='voice', duration=3)
     await handle_msg(rs, direct=False)
     claude.assert_awaited_once_with(rs, rs.get_message(), text)
 
@@ -272,8 +302,53 @@ async def test_host_bare_reply_to_an_answer_skips_claude(convert: AsyncMock, cla
 async def test_host_video_with_parameters_in_a_guest_chat_converts_it(
     convert: AsyncMock, claude: AsyncMock
 ):
-    rs = host_guest('https://youtu.be/dQw4w9WgXcQ nc')
-    rs.get_message().reply_to_message = None
-    await handle_msg(rs, direct=False)
+    await handle_msg(host_guest(f'{URL} nc'), direct=False)
     claude.assert_not_called()
-    assert args_of(convert) == VoiceArgs(speed=1.5)
+    assert request_of(convert) == VoiceRequest(URL, VoiceArgs(speed=1.5))
+
+
+@pytest.mark.parametrize(
+    ('query', 'link'),
+    [
+        (URL, (URL, None, False)),
+        (f'{URL} q', (URL, None, True)),
+        (f'{URL} nc q', (URL, VoiceArgs(speed=1.5, flags='q'), True)),
+        ('voice://youtu.be/dQw4w9WgXcQ', (URL, VoiceArgs(), False)),
+    ],
+)
+async def test_inline_query_reads_the_link(
+    monkeypatch: pytest.MonkeyPatch, query: str, link: tuple
+):
+    answer = AsyncMock()
+    monkeypatch.setattr(handlers, 'handle_yt_inline_query', answer)
+    await handlers.handle_inline_query(MagicMock(query=query))
+    assert answer.call_args.args[1:] == link
+
+
+async def test_inline_query_with_other_words_renders(monkeypatch: pytest.MonkeyPatch):
+    answer, render = MagicMock(), AsyncMock()
+    monkeypatch.setattr(handlers, 'handle_yt_inline_query', answer)
+    monkeypatch.setattr(handlers, 'handle_render_inline_query', render)
+    await handlers.handle_inline_query(MagicMock(query=f'{URL} nice'))
+    answer.assert_not_called()
+    render.assert_awaited_once()
+
+
+async def test_inline_voice_request_offers_the_voice_alone():
+    query = MagicMock(answer=AsyncMock())
+    await ytdlp.handle_yt_inline_query(query, URL, VoiceArgs(speed=1.5), quiet=False)
+    (results,) = query.answer.call_args.args
+    assert [r.id for r in results] == ['yt_voice']
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        VoiceArgs(),
+        VoiceArgs(speed=1.25, flags='dq'),
+        VoiceArgs(start_time=90.5, end_time=None, bitrate_k=24, flags='Qs'),
+        VoiceArgs(start_time=None, end_time=45, bitrate_k=64),
+    ],
+)
+def test_voice_args_read_back_from_their_words(args: VoiceArgs):
+    assert parse_voice_args(str(args)) == args

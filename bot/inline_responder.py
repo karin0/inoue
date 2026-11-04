@@ -180,11 +180,14 @@ class InlineResponder(Responder):
     def can_defer(self) -> bool:
         return isinstance(self._emitter, GuestEmitter) and not self._emitter._deferred
 
-    def defer_until[T](self, coro: Awaitable[T]) -> Awaitable[T] | None:
-        if isinstance(em := self._emitter, GuestEmitter):
-            log.info('InlineResponder: deferred: %s', self)
-            em._deferred = True
-            return self._flush_after(coro)
+    def defer_until[T](self, coro: Awaitable[T]) -> Awaitable[T]:
+        '''Holds the reply of a guest message back until `coro` finishes, which only
+        a responder that `can_defer` does.'''
+        if not isinstance(em := self._emitter, GuestEmitter):
+            raise TypeError(f'Cannot defer: {self}')
+        log.info('InlineResponder: deferred: %s', self)
+        em._deferred = True
+        return self._flush_after(coro)
 
     async def _flush_after[T](self, coro: Awaitable[T]) -> T:
         try:

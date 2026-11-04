@@ -1,10 +1,10 @@
 import asyncio
 import math
 import os
-import re
 
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from telegram import Audio, Document, Message, Video, Voice
 from telegram.constants import ChatAction
@@ -12,22 +12,27 @@ from telegram.constants import ChatAction
 from bot import (
     EditHandle,
     MessageArg,
-    RequireDefer,
     Responder,
     VoicePayload,
     command,
     create_task,
     escape,
 )
+from bot.inline_responder import InlineResponder
 
 from .ctx import get_context
 from .ffmpeg import encode_voice
 from .log import log
-from .ytdlp import VOICE, Output, extract_url, is_video, run_ytdlp
+from .voice_args import VoiceArgs, parse_voice_args
+from .ytdlp import Output, extract_url, run_ytdlp
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
 
 VOICE_ASSETS_DIR = 'assets/voice'
 
 type Media = Document | Audio | Video | Voice
+type Source = tuple[Media | Output, float | timedelta]
 
 
 # https://github.com/yagop/node-telegram-bot-api/issues/544
@@ -36,14 +41,11 @@ async def convert_voice(
     rs: Responder,
     attachment: Media | Output,
     raw_duration: timedelta | float,
-    bitrate_k: int,
+    args: VoiceArgs,
     quality: bool,
-    quiet: bool,
-    start_time: float | None = None,
-    end_time: float | None = None,
-    speed: float = 1,
-    drum: bool = False,
 ) -> None:
+    bitrate_k, start_time, end_time = args.bitrate_k, args.start_time, args.end_time
+    speed, drum = args.speed, args.drum
     log.info('Attachment: %s', attachment)
 
     duration = raw_duration.total_seconds() if isinstance(raw_duration, timedelta) else raw_duration
@@ -80,7 +82,7 @@ async def convert_voice(
     else:
         info = rf'Processing: _Untitled_ \({escape(attrs)}\)'
 
-    if quiet:
+    if args.quiet:
         queue = None
 
         def report(idx: int, text: str):
@@ -171,7 +173,9 @@ async def convert_voice(
     await rs.reply(media=VoicePayload(r.data, math.ceil(r.duration) if r.duration >= 0 else None))
 
 
-def extract_media(msg: Message) -> tuple[Media, int | timedelta] | None:
+def voice_media(msg: Message) -> Source | None:
+    '''The audio or video of `msg` with its duration, which a document leaves
+    unknown.'''
     if (media := msg.document) is not None:
         mime = media.mime_type
         log.debug('voice: document mime: %s', mime)
@@ -181,134 +185,39 @@ def extract_media(msg: Message) -> tuple[Media, int | timedelta] | None:
         return media, media.duration
 
 
-CROP_RE = re.compile(r'((?:\d+:){0,2}\d+(?:\.\d+)?)?-((?:\d+:){0,2}\d+(?:\.\d+)?)?')
-NIGHTCORE_RE = re.compile(r'(?:nc|nightcore)=?(\d+(?:\.\d+)?)?')
-FLAGS_RE = re.compile(r'(?:(\d+)k)?([Qqsd]*)')
-
-
-def parse_time(s: str) -> float:
-    parts = s.split(':')
-    match len(parts):
-        case 1:
-            return float(parts[0])
-        case 2:
-            return int(parts[0]) * 60 + float(parts[1])
-        case _:
-            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
-
-
 @dataclass(frozen=True, slots=True)
-class VoiceArgs:
-    speed: float = 1
-    start_time: float | None = None
-    end_time: float | None = None
-    bitrate_k: int = 0
-    flags: str = ''
+class VoiceRequest:
+    source: Source | str
+    args: VoiceArgs
 
 
-def parse_voice_args(arg: str) -> VoiceArgs | None:
-    speed = 1
-    start_time = end_time = None
-    bitrate_k = 0
-    flags = ''
-    for word in arg.split():
-        if word == VOICE:
-            continue
-        if m := NIGHTCORE_RE.fullmatch(word):
-            speed = float(m[1]) if m[1] else 1.5
-        elif word == 'drum':
-            flags += 'd'
-        elif (m := CROP_RE.fullmatch(word)) and (m[1] or m[2]):
-            start_time = parse_time(m[1]) if m[1] else None
-            end_time = parse_time(m[2]) if m[2] else None
-        elif m := FLAGS_RE.fullmatch(word):
-            if m[1]:
-                bitrate_k = int(m[1])
-            flags += m[2]
-        else:
-            return None
-    return VoiceArgs(speed, start_time, end_time, bitrate_k, flags)
+def convert(rs: Responder, req: VoiceRequest) -> Awaitable[None]:
+    # No `InputMediaVoice` exists, so the voice cannot be edited onto an inline
+    # message, and a guest message waits to send the voice alone once it is ready.
+    if isinstance(rs, InlineResponder) and rs.can_defer():
+        return rs.defer_until(_convert(rs, req, finish=False))
+    return _convert(rs, req, finish=True)
 
 
-type Source = tuple[Media | Output, float | timedelta]
-
-
-def voice_request(
-    rs: Responder, arg: str, as_command: bool
-) -> tuple[Source | None, str | None, VoiceArgs] | None:
-    '''The media or URL that the message of rs with arg converts, and the parameters arg holds.
-    Without a command, a URL converts only with parameters other than `q` alone, since a URL
-    alone or with `q` downloads the video.'''
-    url = None
-    info = rs.extract(extract_media)
-    if info is None:
-        if (parsed := extract_url(arg)) is None or not as_command and is_video(parsed[1]):
-            return None
-        url, arg = parsed
-    if (args := parse_voice_args(arg)) is None:
-        return None
-    return info, url, args
-
-
-async def _handle_voice(
-    rs: Responder,
-    info: Source | None,
-    url: str | None,
-    args: VoiceArgs,
-    finish: bool = True,
-):
+async def _convert(rs: Responder, req: VoiceRequest, *, finish: bool):
     with rs.keep_chat_action(ChatAction.RECORD_VOICE):
-        if info is None:
-            assert url is not None
-            output = await run_ytdlp(url, audio_only=True)
+        if isinstance(source := req.source, str):
+            output = await run_ytdlp(source, audio_only=True)
             if finish:
                 create_task(output.finish(rs, audio_only=True))
-            info = output, output.duration
+            source = output, output.duration
 
-        host = get_context().sender_is_host()
-        quality = 'Q' not in args.flags if host else 'q' in args.flags
-
-        await convert_voice(
-            rs,
-            *info,
-            args.bitrate_k,
-            quality,
-            's' in args.flags,
-            args.start_time,
-            args.end_time,
-            speed=args.speed,
-            drum='d' in args.flags,
-        )
+        await convert_voice(rs, *source, req.args, req.args.quality(get_context().sender_is_host()))
 
 
-async def _reply_usage(rs: Responder):
-    await rs.reply_cached(
-        r'Send or reply to a media message with `/voice [q]`, or use `/voice <url>`\.',
-        'MarkdownV2',
-    )
-
-
-# XXX: No `InputMediaVoice` exists, so the voice result cannot be edited onto
-# an inline message.
-# When `rs` is an `InlineResponder`, the caller must defer the emission until
-# the voice is ready.
-# Otherwise, the inline message would be sent before the voice is ready.
 @command(public=True)
-async def handle_voice(
-    rs: Responder, arg: MessageArg, flush: RequireDefer, as_command: bool = True
-) -> bool:
-    msg = rs.get_message()
-    req = voice_request(rs, arg, as_command)
-    if req is None and not as_command and msg is not None and (own := extract_media(msg)):
-        # A forwarded media keeps its author's caption, which is rarely a parameter.
-        req = own, None, VoiceArgs()
-    if req is None:
-        if as_command:
-            await _reply_usage(rs)
-        # A reply to media whose text is not parameters chats about the media.
-        return rs.extract(extract_media) is not None
-
-    # An inline message cannot contain two media, so we have to skip sending
-    # the original audio when deferred.
-    await _handle_voice(rs, *req, flush is None)
-    return True
+async def handle_voice(rs: Responder, arg: MessageArg):
+    source: Source | str | None = rs.extract(voice_media)
+    if source is None and (parsed := extract_url(arg)) is not None:
+        source, arg = parsed
+    if source is None or (args := parse_voice_args(arg)) is None:
+        return await rs.reply_cached(
+            r'Send or reply to a media message with `/voice [q]`, or use `/voice <url>`\.',
+            'MarkdownV2',
+        )
+    await convert(rs, VoiceRequest(source, args))

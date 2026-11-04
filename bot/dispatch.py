@@ -2,31 +2,29 @@ import inspect
 
 from collections.abc import Awaitable, Callable, Iterable
 from itertools import islice
-from typing import Protocol, cast, overload
+from typing import Protocol, TypeAliasType, cast, overload
 
 from telegram import Bot, CallbackQuery, Message
 
 from . import env
 from .app import bot
 from .env import log
-from .inline_responder import InlineResponder
 from .responder import Responder
 
 type MessageArg = str
 type CallbackData = str
-type RequireDefer = Callable[[], Awaitable[None]] | None
 
 type CallbackParam = (
-    Message | MessageArg | CallbackQuery | CallbackData | Bot | Responder | RequireDefer | str | int
+    Message | MessageArg | CallbackQuery | CallbackData | Bot | Responder | str | int
 )
 
-UNIQUE_PARAM_TYPES = frozenset(
-    (Message, MessageArg, CallbackQuery, CallbackData, Bot, Responder, RequireDefer)
-)
+UNIQUE_PARAM_TYPES = frozenset((Message, MessageArg, CallbackQuery, CallbackData, Bot, Responder))
 FREE_PARAM_TYPES = (str, int)
 
 type DefaultType = tuple[str, object]
-type ParamType = type[CallbackParam] | DefaultType
+# A parameter is told by its annotation, which is a type alias for `MessageArg`
+# and `CallbackData`.
+type ParamType = type[CallbackParam] | TypeAliasType | DefaultType
 
 
 def _unwrap[T](x: T | None) -> T:
@@ -110,7 +108,6 @@ class Route[**P, T]:
 
         it = iter(argv)
         args = []
-        defer = None
         for ty in self._params:
             if ty is Message:
                 if (msg := _unwrap(rs).get_message()) is None:
@@ -130,12 +127,6 @@ class Route[**P, T]:
                 args.append(next(it))
             elif ty is int:
                 args.append(int(next(it)))
-            elif ty is RequireDefer:
-                if isinstance(rs, InlineResponder) and rs.can_defer():
-                    defer = rs.defer_until
-                    args.append(rs.flush)
-                else:
-                    args.append(None)
             elif isinstance(ty, tuple):
                 ty_: DefaultType = ty
                 args.append(kwargs.get(*ty_))
@@ -146,12 +137,7 @@ class Route[**P, T]:
             args.extend(map(self._va, it))
 
         log.debug('Injected to %s: %r', self._func.__name__, args)
-        coro = self._func(*args)
-        if defer is not None:
-            if (fut := defer(coro)) is not None:
-                return fut
-            raise RuntimeError('Defer failed')
-        return coro
+        return self._func(*args)
 
     def __repr__(self) -> str:
         return f'<{"Public " if self.public else ""}Route: {self._func.__name__}>'

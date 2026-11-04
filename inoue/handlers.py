@@ -23,17 +23,13 @@ from .inoue import render_receipt
 from .log import log
 from .merge import check_merge
 from .render import handle_render_doc, handle_render_group, handle_render_inline_query
+from .request import QUIET, classify, classify_link, remarks_on_media
 from .rg import handle_rg
-from .sticker import handle_sticker, is_sticker_args
+from .sticker import StickerRequest, make_sticker
 from .text import pre_block
-from .voice import handle_voice, voice_request
-from .ytdlp import (
-    extract_url,
-    handle_yt,
-    handle_yt_chosen_result,
-    handle_yt_inline_query,
-    is_video,
-)
+from .voice import VoiceRequest, convert
+from .voice_args import VoiceArgs
+from .ytdlp import VideoRequest, download, handle_yt_chosen_result, handle_yt_inline_query
 
 # A message containing this is ignored, so a reply to media can chat without converting it.
 SKIP_MARK = '\N{CAT}\N{ZERO WIDTH JOINER}\N{BLACK LARGE SQUARE}'
@@ -109,33 +105,33 @@ async def handle_msg(rs: Responder, direct: bool = True):
         log.debug('Via bot: %s', msg)
         return None
 
-    if SKIP_MARK in rs.get_text():
+    if SKIP_MARK in (text := rs.get_text().strip()):
         return None
 
-    # The host's text in a chat of others goes to Claude when `AI_CWD` is
-    # set, while a bare mention, a lone URL and the parameters of a voice
-    # or sticker conversion still convert media. A reply to a text of the bot
-    # continues the conversation, so its text and media all go to Claude.
-    if AI_CWD is not None and msg.guest_query_id is not None and context.sender_is_host():
-        text = rs.get_text().strip()
-        if (
-            bot_text(msg.reply_to_message) is not None
-            and (text or attachment(msg) is not None)
-            or text
-            and ((parsed := extract_url(text)) is None or not is_video(parsed[1]))
-            and voice_request(rs, text, as_command=False) is None
-            and not is_sticker_args(text)
-        ):
-            return await handle_ai(rs, msg, text)
+    # The host's text in a chat of others goes to Claude when `AI_CWD` is set and
+    # the text asks for no conversion. A reply to a text of the bot continues the
+    # conversation, so its text and media all go to Claude.
+    chatting = AI_CWD is not None and msg.guest_query_id is not None and context.sender_is_host()
+    request = classify(msg, text, chatting=chatting)
+    if chatting and (
+        bot_text(msg.reply_to_message) is not None
+        and (text or attachment(msg) is not None)
+        or text
+        and request is None
+    ):
+        return await handle_ai(rs, msg, text)
 
-    if await handle_voice.route(rs, as_command=False) or await handle_sticker(rs, as_command=False):
-        return None
+    match request:
+        case VoiceRequest():
+            return await convert(rs, request)
+        case StickerRequest():
+            return await make_sticker(rs, request)
 
     # ID Bot
     if origin is not None:
         return await rs.reply_cached(*pre_block(str(origin)))
 
-    if not (text := rs.get_text().strip()):
+    if not text:
         if (
             msg.forum_topic_created
             or msg.forum_topic_edited
@@ -147,8 +143,11 @@ async def handle_msg(rs: Responder, direct: bool = True):
 
         return await rs.reply(media=VoicePayload(Path('out.ogg')))
 
-    if (parsed := extract_url(text)) is not None and is_video(parsed[1]):
-        return await handle_yt(rs)
+    if isinstance(request, VideoRequest):
+        return await download(rs, request.url)
+
+    if remarks_on_media(msg):
+        return None
 
     # The sender's identity comes from the `context`, since for a relayed callback
     # query `msg` is the bot's own message that carries the button.
@@ -183,10 +182,23 @@ async def handle_msg(rs: Responder, direct: bool = True):
     await rs.reply_cached(*pre_block(render_receipt(text)))
 
 
+def _link(query: str) -> tuple[str, VoiceArgs | None, bool] | None:
+    '''The URL that an inline query asks for, the parameters of its voice when it
+    asks for the voice, and whether the results drop the URL from their caption.'''
+    match classify_link(query):
+        case VideoRequest(url):
+            voice = None
+        case VoiceRequest(source=str(url), args=voice):
+            pass
+        case _:
+            return None
+    return url, voice, QUIET in query.split()
+
+
 async def handle_inline_query(query: InlineQuery):
     if data := query.query.strip():
-        if (parsed := extract_url(data)) is not None:
-            await handle_yt_inline_query(query, parsed)
+        if (link := _link(data)) is not None:
+            await handle_yt_inline_query(query, *link)
         else:
             await handle_render_inline_query(query, data)
 
@@ -194,8 +206,8 @@ async def handle_inline_query(query: InlineQuery):
 async def handle_chosen_inline(rs: Responder | None, result: ChosenInlineResult):
     result_id = result.result_id
     if result_id.startswith('yt_'):
-        if rs is not None and (parsed := extract_url(result.query.strip())) is not None:
-            await handle_yt_chosen_result(result_id, parsed, rs)
+        if rs is not None and (link := _link(result.query.strip())) is not None:
+            await handle_yt_chosen_result(result_id, *link, rs)
         else:
             log.warning('Invalid chosen inline result: %s', result)
     elif not result_id.startswith('noop'):
