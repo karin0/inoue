@@ -89,13 +89,21 @@ YT_CHARS = frozenset(string.ascii_letters + string.digits + '-_')
 
 
 def restore_url(s: str) -> str | None:
-    if len(s) > 2 and s.startswith('av') and s[2] != '0' and s[2:].isdigit():
+    '''The URL of a bare video ID. A YouTube ID must mix cases and an av number must
+    have five digits, so a word such as `information` or a codec such as `av1` is
+    no ID.'''
+    if len(s) > 6 and s.startswith('av') and s[2] != '0' and s[2:].isdigit():
         return 'https://www.bilibili.com/video/' + s
 
     if len(s) == 12 and s.startswith('BV1') and all(c in BASE58_CHARS for c in s[3:]):
         return 'https://www.bilibili.com/video/' + s
 
-    if len(s := s.rstrip('=')) == 11 and all(c in YT_CHARS for c in s):
+    if (
+        len(s := s.rstrip('=')) == 11
+        and all(c in YT_CHARS for c in s)
+        and any(c.isupper() for c in s)
+        and any(c.islower() for c in s)
+    ):
         return 'https://www.youtube.com/watch?v=' + s
 
 
