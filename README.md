@@ -108,13 +108,26 @@ every `pm.` name. An escalating document passes none of them to a trusted
 builtin and never uses them to decide whether to call one. A flag may not name
 one of the `HOST_KEYS` in `render.py`, so the context values the host writes,
 such as `_user_id` and `_trusted`, are genuine or absent. Nothing verifies the
-claim.
+claim, and no mechanical check can. A taint mark on a visitor value is lost
+through `str.split`, `+` or an f-string, and a flag that only selects a branch
+steers a trusted call without any visitor value reaching it. A gate that refuses
+trusted builtins once a render has both escalated and read callback data also
+refuses benign documents and still misses `pm.` names. The safety therefore
+rests on keeping the escalating documents under `ALLOWED_VISITOR_DOC_PREFIXES`
+few and reviewing each one, and
+`SELECT name FROM Doc WHERE text LIKE '%escalate%'` lists them.
 
 Inside the language the names `os` and `sys` are bound to the `Bridge` object,
 so source reaching for `os.system` finds the guarded method. simpleeval refusing
 attribute names that start with an underscore is what keeps the real modules out
 of reach. `evil` evaluates Python with the real `os` and `sys` in scope, which is
-one reason it is trusted.
+one reason it is trusted. The evaluator in `render_core/context.py` sets no
+`allowed_attrs`, so a document can read every other attribute of every object it
+can name, which is why the fields of `SubDoc` start with an underscore. A public
+method added to `Engine`, `SubDoc` or `Bridge` that returns or accepts a callable
+would be reachable from documents. A per-type attribute whitelist would close
+that, at the cost of breaking every document that reads an attribute of a type
+the list omits.
 
 ## Claude in other chats
 
