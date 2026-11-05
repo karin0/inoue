@@ -136,7 +136,7 @@ def _options(
         shell.SERVER: shell.server(cwd, chat_id, shell_allowed, attach)
     }
     if mtproto is not None:
-        servers[SERVER] = mtproto.server(chat_id, known)
+        servers[SERVER] = mtproto.server(chat_id, cwd, known)
     tools = ['WebSearch', 'WebFetch', 'Read']
     return ClaudeAgentOptions(
         cli_path=CLAUDE,

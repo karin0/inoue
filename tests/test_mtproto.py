@@ -31,6 +31,7 @@ from inoue.known import Known
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from pathlib import Path
 
     from claude_agent_sdk import SdkMcpTool
 
@@ -117,10 +118,11 @@ def tools(
     chat: object = None,
     known: Known = NOTHING,
     sender: object = SENDER,
+    cwd: str = '/ai',
 ) -> dict[str, SdkMcpTool[Any]]:
     '''The tools of the server for chat 42, read by Telethon through `client`,
     where message 5 was sent by `sender`. `get_input_entity` returns `chat`, and
-    the session's context holds `known`.'''
+    the session's context holds `known`, and whose working directory is `cwd`.'''
     monkeypatch.setattr(mtproto, 'create_sdk_mcp_server', lambda _name, tools: tools)
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
@@ -131,7 +133,7 @@ def tools(
     async def read() -> Known:
         return known
 
-    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.server(42, read))}
+    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.server(42, cwd, read))}
 
 
 def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
@@ -276,15 +278,20 @@ async def test_the_profile_tool_fails_on_a_missing_message(monkeypatch: pytest.M
         await profile.handler({'message_id': 6})
 
 
-def media_tool(monkeypatch: pytest.MonkeyPatch, mime: str, thumb: bytes | None) -> SdkMcpTool[Any]:
+def media_tool(
+    monkeypatch: pytest.MonkeyPatch, mime: str, thumb_data: bytes | None, cwd: str = '/ai'
+) -> SdkMcpTool[Any]:
     '''The media tool over message 5, an animation of `mime` whose thumbnail is
-    `thumb`.'''
+    `thumb_data`, where saving the file returns the path it was given.'''
     client = MagicMock()
-    media = tools(monkeypatch, client)['media']
+    media = tools(monkeypatch, client, cwd=cwd)['media']
     m = MagicMock(
+        id=5,
         photo=None,
-        file=MagicMock(mime_type=mime, size=1 << 30),
-        download_media=AsyncMock(side_effect=lambda **kw: thumb if kw.get('thumb') == -1 else b''),
+        file=MagicMock(mime_type=mime, size=1 << 30, ext='.mp4'),
+        download_media=AsyncMock(
+            side_effect=lambda file, thumb=None: thumb_data if thumb else file
+        ),
     )
     client.get_messages = AsyncMock(side_effect=lambda _chat, ids: m if ids == 5 else None)
     return media
@@ -311,4 +318,16 @@ async def test_the_media_tool_fails_on_a_file_without_a_thumbnail(monkeypatch: p
     assert await media.handler({'message_id': 5}) == {
         'content': [{'type': 'text', 'text': 'Unsupported media type: application/zip.'}],
         'is_error': True,
+    }
+
+
+async def test_the_media_tool_saves_the_file_beside_what_it_shows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    media = media_tool(monkeypatch, 'application/zip', None, str(tmp_path))
+    assert await media.handler({'message_id': 5, 'save': True}) == {
+        'content': [
+            {'type': 'text', 'text': f'Saved at {tmp_path}/media/42_5.mp4.'},
+            {'type': 'text', 'text': 'Unsupported media type: application/zip.'},
+        ]
     }

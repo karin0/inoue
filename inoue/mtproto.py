@@ -2,6 +2,7 @@ import base64
 import json
 import os
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -42,6 +43,7 @@ MISSED_LIMIT = 20
 # The Claude API rejects larger images.
 IMAGE_LIMIT = 5 << 20
 TEXT_LIMIT = 100_000
+SAVE_DIR = 'media'
 
 SERVER = 'telegram'
 TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'profile'))
@@ -59,6 +61,10 @@ class ChatArgs(TypedDict):
 
 class MessageArgs(TypedDict):
     message_id: int
+
+
+class MediaArgs(MessageArgs):
+    save: NotRequired[bool]
 
 
 def _error(text: str) -> ToolResult:
@@ -140,6 +146,31 @@ def _describe(m: Message) -> Fields:
     return fields
 
 
+async def _show(m: Message, f: File) -> ToolResult:
+    mime = _mime(m, f) or ''
+    if mime.startswith('image/'):
+        if (f.size or 0) > IMAGE_LIMIT:
+            return _error(f'The image has {f.size} bytes, over the limit of {IMAGE_LIMIT}.')
+        return _image(await _download(m), mime)
+    if mime.startswith('text/') or mime == 'application/json':
+        if (f.size or 0) > TEXT_LIMIT:
+            return _error(f'The file has {f.size} bytes, over the limit of {TEXT_LIMIT}.')
+        text = (await _download(m)).decode(errors='replace')
+        return {'content': [{'type': 'text', 'text': text}]}
+    # Telegram keeps a thumbnail of a video, an animation, a sticker and many
+    # other files, as a JPEG or a WebP.
+    if (thumb := await m.download_media(file=bytes, thumb=-1)) is None:
+        return _error(f'Unsupported media type: {mime or "unknown"}.')
+    # A WebP file holds `WEBP` at bytes 8 to 12 of its RIFF header.
+    thumb_mime = 'image/webp' if thumb[8:12] == b'WEBP' else 'image/jpeg'
+    return {
+        'content': [
+            {'type': 'text', 'text': f'The thumbnail of this {_kind(m)}.'},
+            *_image(thumb, thumb_mime)['content'],
+        ]
+    }
+
+
 class Mtproto:
     '''Reads chats as `USER_ID` over MTProto, which sees every message of a chat
     where the Bot API shows a guest message and the message it replies to.'''
@@ -217,8 +248,11 @@ class Mtproto:
             fields['personal_channel'] = named(c.title, c.username, None)
         return fields
 
-    def server(self, chat_id: int, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
+    def server(
+        self, chat_id: int, cwd: str, known: Callable[[], Awaitable[Known]]
+    ) -> McpSdkServerConfig:
         client = self.client
+        save_dir = Path(cwd, SAVE_DIR)
 
         @tool(
             'chat',
@@ -276,35 +310,20 @@ class Mtproto:
 
         @tool(
             'media',
-            'Download an image or a text file of a message, or the thumbnail of another file.',
-            MessageArgs,
+            'Download an image or a text file of a message, or the thumbnail of another '
+            'file. With `save`, also save the file on the host and return its path.',
+            MediaArgs,
         )
-        async def media(args: MessageArgs) -> ToolResult:
+        async def media(args: MediaArgs) -> ToolResult:
             m = await self._message(chat_id, args['message_id'])
             if (f := m.file) is None:
                 return _error('The message has no media.')
-            mime = _mime(m, f) or ''
-            if mime.startswith('image/'):
-                if (f.size or 0) > IMAGE_LIMIT:
-                    return _error(f'The image has {f.size} bytes, over the limit of {IMAGE_LIMIT}.')
-                return _image(await _download(m), mime)
-            if mime.startswith('text/') or mime == 'application/json':
-                if (f.size or 0) > TEXT_LIMIT:
-                    return _error(f'The file has {f.size} bytes, over the limit of {TEXT_LIMIT}.')
-                text = (await _download(m)).decode(errors='replace')
-                return {'content': [{'type': 'text', 'text': text}]}
-            # Telegram keeps a thumbnail of a video, an animation, a sticker and
-            # many other files, as a JPEG or a WebP.
-            if (thumb := await m.download_media(file=bytes, thumb=-1)) is None:
-                return _error(f'Unsupported media type: {mime or "unknown"}.')
-            # A WebP file holds `WEBP` at bytes 8 to 12 of its RIFF header.
-            thumb_mime = 'image/webp' if thumb[8:12] == b'WEBP' else 'image/jpeg'
-            return {
-                'content': [
-                    {'type': 'text', 'text': f'The thumbnail of this {_kind(m)}.'},
-                    *_image(thumb, thumb_mime)['content'],
-                ]
-            }
+            shown = await _show(m, f)
+            if not args.get('save'):
+                return shown
+            save_dir.mkdir(exist_ok=True)
+            path = await m.download_media(file=str(save_dir / f'{chat_id}_{m.id}{f.ext}'))
+            return {'content': [{'type': 'text', 'text': f'Saved at {path}.'}, *shown['content']]}
 
         @tool(
             'profile',
