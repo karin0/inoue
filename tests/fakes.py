@@ -1,5 +1,9 @@
 import asyncio
 import itertools
+import json
+import os
+import re
+import uuid
 
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -15,6 +19,8 @@ from inoue.render_ctx import RenderContext
 from render_core import Value
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from inoue.render_ctx import MessageSpec, UpdateCallback
 
 type Sent = tuple[str | None, str | None, Any]
@@ -170,3 +176,50 @@ async def settle() -> None:
             return
         else:
             idle = True
+
+
+COMPACT = ('compact', None)
+
+
+def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str, object]):
+    '''Writes the transcript of a session in `cwd` the way the CLI does under
+    `config_dir`, where `CLAUDE_CONFIG_DIR` points. Each entry is a `user` or
+    an `assistant` message with its content, or `COMPACT`, which starts a new
+    context with a summary as a compaction does.'''
+    project = config_dir / 'projects' / re.sub(r'[^a-zA-Z0-9]', '-', os.path.realpath(cwd))
+    project.mkdir(parents=True, exist_ok=True)
+    lines: list[dict[str, object]] = []
+    parent: str | None = None
+    for kind, content in entries:
+        if kind == 'compact':
+            boundary = str(uuid.uuid4())
+            lines.append(
+                {
+                    'type': 'system',
+                    'subtype': 'compact_boundary',
+                    'uuid': boundary,
+                    'parentUuid': None,
+                    'logicalParentUuid': parent,
+                }
+            )
+            lines.append(
+                {
+                    'type': 'user',
+                    'uuid': (parent := str(uuid.uuid4())),
+                    'parentUuid': boundary,
+                    'isCompactSummary': True,
+                    'message': {'role': 'user', 'content': 'This session is being continued.'},
+                }
+            )
+            continue
+        lines.append(
+            {
+                'type': kind,
+                'uuid': (u := str(uuid.uuid4())),
+                'parentUuid': parent,
+                'sessionId': session_id,
+                'message': {'role': kind, 'content': content},
+            }
+        )
+        parent = u
+    (project / f'{session_id}.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in lines))

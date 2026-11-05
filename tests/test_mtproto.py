@@ -10,6 +10,7 @@ from telethon.tl.types import InputPeerChannel, InputPeerUser, User
 
 from inoue import mtproto
 from inoue.env import USER_ID
+from inoue.known import Known
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -90,20 +91,29 @@ def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.
 
 
 SENDER = InputPeerUser(9, 0)
+NOTHING = Known({}, {})
 
 
 def tools(
-    monkeypatch: pytest.MonkeyPatch, client: MagicMock, chat: object = None
+    monkeypatch: pytest.MonkeyPatch,
+    client: MagicMock,
+    chat: object = None,
+    known: Known = NOTHING,
 ) -> dict[str, SdkMcpTool[Any]]:
     '''The tools of the server for chat 42, read by Telethon through `client`,
-    where message 5 was sent by `SENDER`. `get_input_entity` returns `chat`.'''
+    where message 5 was sent by `SENDER`. `get_input_entity` returns `chat`, and
+    the session's context holds `known`.'''
     monkeypatch.setattr(mtproto, 'create_sdk_mcp_server', lambda _name, tools: tools)
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=chat)
     sent = MagicMock(get_input_sender=AsyncMock(return_value=SENDER))
     client.get_messages = AsyncMock(side_effect=lambda _chat, ids: sent if ids == 5 else None)
-    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.server(42))}
+
+    async def read() -> Known:
+        return known
+
+    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.server(42, read))}
 
 
 def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
@@ -135,11 +145,15 @@ def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
 
 
 async def chat_tool(
-    monkeypatch: pytest.MonkeyPatch, chat: object, senders: list[int], args: dict[str, object]
+    monkeypatch: pytest.MonkeyPatch,
+    chat: object,
+    senders: list[int],
+    args: dict[str, object],
+    known: Known = NOTHING,
 ) -> tuple[list[dict[str, Any]], list[dict[str, object]]]:
     monkeypatch.setattr(mtproto.bot.bot, 'id', 7)
     client = MagicMock()
-    chat_tool = tools(monkeypatch, client, chat)['chat']
+    chat_tool = tools(monkeypatch, client, chat, known)['chat']
     client.get_messages, calls = history(senders)
     return (await chat_tool.handler(args))['content'], calls
 
@@ -178,6 +192,14 @@ async def test_the_chat_tool_stops_after_scanning_its_limit_of_chunks(
     assert json.loads(content[0]['text']) == []
     assert len(calls) == mtproto.SCAN_CHUNKS
     assert 'message 6 ' in content[1]['text']
+
+
+async def test_the_chat_tool_refers_to_a_message_that_the_context_holds(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    known = Known({}, {2: (None, None)})
+    content, _ = await chat_tool(monkeypatch, InputPeerUser(42, 0), [8, 8], {}, known)
+    assert json.loads(content[0]['text'])[1] == {'id': 2}
 
 
 async def test_the_avatar_tool_shows_the_profile_photo_of_a_sender(

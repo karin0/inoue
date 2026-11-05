@@ -15,13 +15,15 @@ from .env import USER_ID
 from .text import visible
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Callable
     from datetime import datetime
 
     from claude_agent_sdk import McpSdkServerConfig
     from telethon.hints import EntityLike
     from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
+
+    from .known import Known
 
 HISTORY_LIMIT = 200
 # Telegram returns at most this many messages per request.
@@ -184,7 +186,7 @@ class Mtproto:
             raise ValueError(f'Message {message_id} has no sender.')
         return peer
 
-    def server(self, chat_id: int) -> McpSdkServerConfig:
+    def server(self, chat_id: int, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
         client = self.client
 
         @tool(
@@ -226,7 +228,10 @@ class Mtproto:
                 offset = chunk[-1].id
             else:
                 cut = True
-            text = json.dumps([_describe(m) for m in reversed(msgs[:limit])], ensure_ascii=False)
+            k = await known()
+            text = json.dumps(
+                [k.fold(_describe(m)) for m in reversed(msgs[:limit])], ensure_ascii=False
+            )
             content = [{'type': 'text', 'text': text}]
             if cut:
                 content.append(

@@ -156,6 +156,12 @@ too. The chat tool returns JSON as well. Every name and text that people wrote
 stays inside a JSON string, and a `role` field marks the bot and `USER_ID` by
 their sender ids, so no text or display name can forge a message or a role.
 
+A message that the session's context already holds appears again as only its
+id, and an answer of the bot as its id and the id of the message it answered,
+while a message whose text or media has changed since appears in full. inoue
+finds these messages in every turn by reading the session's transcript through
+claude-agent-sdk, since the CLI decides what a compaction keeps.
+
 Each command runs in a transient systemd user scope with a time limit, so systemd
 kills every process it started, including those started with `setsid`, even when
 inoue has crashed, and inoue stops the scope as soon as the command's shell

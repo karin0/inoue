@@ -32,8 +32,9 @@ from inoue import ai
 from inoue.ai import handle_ai, handle_clear, handle_compact, handle_session, handle_usage
 from inoue.db import db
 from inoue.env import USER_ID
+from inoue.known import Known
 
-from .fakes import FakeResponder, settle
+from .fakes import FakeResponder, settle, transcript
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Generator
@@ -101,9 +102,10 @@ class FakeClient:
 
 
 @pytest.fixture(autouse=True)
-def clients(monkeypatch: pytest.MonkeyPatch) -> Generator[list[FakeClient]]:
+def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[FakeClient]]:
     monkeypatch.setattr(ai, 'ClaudeSDKClient', FakeClient)
     monkeypatch.setattr(ai, 'CWD', '/ai')
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
     monkeypatch.setattr(ai, '_options', lambda *_: ClaudeAgentOptions())
     monkeypatch.setattr(ai, 'sessions', {})
     monkeypatch.setattr(FakeClient, 'gate', gate := asyncio.Event())
@@ -168,7 +170,11 @@ async def test_turns_of_a_new_session_share_one_client(clients: list[FakeClient]
     assert client.options.session_id == stored_session()
 
 
-async def test_turns_of_a_session_wait_for_the_previous_answer(clients: list[FakeClient]):
+async def test_turns_of_a_session_wait_for_the_previous_answer(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    # A turn reads the transcript in a thread, which `spin` does not wait for.
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {})))
     FakeClient.gate.clear()
     first = asyncio.create_task(ask('a'))
     second = asyncio.create_task(ask('b'))
@@ -355,6 +361,38 @@ async def test_missed_leaves_out_the_message_that_reply_to_holds(
     assert prompt['missed'] == []
 
 
+async def test_a_turn_refers_to_the_messages_that_the_context_holds(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
+):
+    monkeypatch.setattr(ai, 'mtproto', FakeMtproto())
+    monkeypatch.setattr(ai.bot.bot, 'id', 7)
+    a = await ask_message('a')
+    sid = stored_session()
+    assert sid is not None
+    first = clients[0].prompts[0]
+    missed = {'id': a.message_id + 1, 'from': {'name': 'Alice'}, 'text': 'hi'}
+    transcript(
+        tmp_path,
+        '/ai',
+        sid,
+        ('user', first),
+        (
+            'user',
+            [{'type': 'tool_result', 'content': [{'type': 'text', 'text': json.dumps([missed])}]}],
+        ),
+        ('assistant', [{'type': 'text', 'text': 'answer to a'}]),
+    )
+    monkeypatch.setattr(FakeMtproto, 'missed', AsyncMock(return_value=([missed], False)))
+    rs, msg = guest('b')
+    _, msg.reply_to_message = guest('answer to a')
+    msg.reply_to_message.message_id = a.message_id + 2
+    msg.reply_to_message.from_user.id = 7
+    await handle_ai(rs, msg, 'b')
+    prompt = json.loads(clients[0].prompts[1])
+    assert prompt['reply_to'] == {'id': a.message_id + 2, 'answer_to': a.message_id}
+    assert prompt['missed'] == [{'id': a.message_id + 1}]
+
+
 async def test_a_failed_turn_leaves_the_missed_messages_for_the_next(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
@@ -453,7 +491,7 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
 ):
     allowed: list[bool] = []
 
-    def options(_cwd: str, _chat_id: int, shell_allowed: Callable[[], bool]):
+    def options(_cwd: str, _chat_id: int, shell_allowed: Callable[[], bool], _known: object):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
@@ -472,7 +510,7 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
 
 def test_every_turn_has_the_same_tools(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
-    options = OPTIONS('/ai', CHAT_ID, lambda: False)
+    options = OPTIONS('/ai', CHAT_ID, lambda: False, AsyncMock())
     assert options.tools == ['WebSearch', 'WebFetch']
     assert set(options.allowed_tools) == {'WebSearch', 'WebFetch', ai.shell.TOOL, *ai.TOOLS}
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
