@@ -9,6 +9,7 @@ import pytest
 from telegram import Message
 from telethon.tl.types import InputPeerUser
 
+from bot import PhotoPayload, StickerPayload, VoicePayload
 from bot.request import Request
 from inoue import chat_tools, history
 from inoue.db import db
@@ -31,7 +32,6 @@ NOTHING = Known({}, {})
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     monkeypatch.setattr(chat_tools.bot.bot, 'id', BOT_ID)
-    monkeypatch.setattr(history, 'create_sdk_mcp_server', lambda _name, tools: tools)
     yield
     with db.conn:
         db.conn.execute('DELETE FROM Message;')
@@ -77,7 +77,7 @@ def tools(thread: int = 0, known: Known = NOTHING, cwd: str = '/ai') -> dict[str
     async def read() -> Known:
         return known
 
-    tools = cast('list[SdkMcpTool[Any]]', history.Record(USER_ID, thread, None).server(cwd, read))
+    tools = cast('list[SdkMcpTool[Any]]', history.Record(USER_ID, thread, None).tools(cwd, read))
     return {t.name: t for t in tools}
 
 
@@ -330,7 +330,7 @@ async def test_the_profile_tool_resolves_the_author_over_mtproto(
     )
     entity = AsyncMock(return_value=InputPeerUser(11, 0))
     monkeypatch.setattr(Mtproto, 'entity', entity)
-    server = history.Record(USER_ID, 0, reader).server('/ai', AsyncMock())
+    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock())
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
     await profile.handler({'message_id': 3})
     entity.assert_awaited_once_with(*peer)
@@ -346,7 +346,52 @@ async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author():
     origin = {'type': 'hidden_user', 'date': 1, 'sender_user_name': 'B'}
     receive(message(3, 'hi', forward_origin=origin))
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader).server('/ai', AsyncMock())
+    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock())
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
     with pytest.raises(ValueError, match='message 3 is hidden'):
         await profile.handler({'message_id': 3})
+
+
+STICKER = {
+    'file_id': 's',
+    'file_unique_id': 's',
+    'width': 512,
+    'height': 512,
+    'is_animated': False,
+    'is_video': False,
+    'type': 'regular',
+    'set_name': 'cats_by_bot',
+}
+
+
+async def test_an_entry_shows_the_pack_of_a_sticker():
+    receive(message(1, sticker=STICKER))
+    (entry,) = await read({})
+    assert entry['media'] == {'kind': 'sticker', 'mime': 'image/webp', 'pack': 'cats_by_bot'}
+
+
+@pytest.mark.parametrize(
+    ('extra', 'kind', 'file_id'),
+    [
+        ({'photo': [photo('small', 1), photo('big', 4)]}, PhotoPayload, 'big'),
+        ({'sticker': STICKER}, StickerPayload, 's'),
+        ({'voice': {'file_id': 'v', 'file_unique_id': 'v', 'duration': 1}}, VoicePayload, 'v'),
+    ],
+)
+async def test_the_media_of_a_message_is_sent_again_by_its_file_id(
+    extra: dict[str, object], kind: type, file_id: str
+):
+    receive(message(1) | extra)
+    media = await history.Record(USER_ID, 0, None).payload(1)
+    assert type(media) is kind
+    assert media.content == file_id
+
+
+async def test_only_media_that_the_bot_api_sends_by_its_file_id_is_sent_again():
+    animation = {'file_id': 'a', 'file_unique_id': 'a', 'width': 1, 'height': 1, 'duration': 1}
+    receive(message(1, 'a'), message(2, animation=animation, document=animation))
+    record = history.Record(USER_ID, 0, None)
+    with pytest.raises(ValueError, match='Message 1 has no media'):
+        await record.payload(1)
+    with pytest.raises(ValueError, match='animation of message 2 cannot be sent'):
+        await record.payload(2)

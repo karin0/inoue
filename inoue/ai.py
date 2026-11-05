@@ -2,7 +2,6 @@ import asyncio
 import dataclasses
 import hashlib
 import json
-import mimetypes
 import os
 import shlex
 import shutil
@@ -19,6 +18,7 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
     ToolUseBlock,
+    create_sdk_mcp_server,
 )
 from claude_agent_sdk import Message as Event
 from telegram import Message
@@ -26,18 +26,15 @@ from telegram.constants import ChatType
 from telegram.error import TelegramError
 
 from bot import (
-    AudioPayload,
-    DocumentPayload,
     EditHandle,
-    PhotoPayload,
+    MediaPayload,
     Responder,
-    VideoPayload,
     bot,
     command,
     create_task,
     truncate_text,
 )
-from bot.payload import MediaPayloadWithInput, payload_has_input
+from bot.payload import payload_has_input
 
 from . import shell
 from .chat_tools import SERVER, TOOLS, Fields, History, named, stamp
@@ -47,6 +44,8 @@ from .history import Record, describe, reply, thread
 from .known import Known
 from .log import log
 from .mtproto import mtproto
+from .packs import stickers_tool
+from .send import send_tool
 from .text import pre_block, visible
 
 if TYPE_CHECKING:
@@ -123,15 +122,22 @@ def _options(
     chat_id: int,
     history: History | None,
     shell_allowed: Callable[[], bool],
-    attach: Callable[[Path], bool],
+    attach: Callable[[MediaPayload], bool],
     known: Callable[[], Awaitable[Known]],
 ) -> ClaudeAgentOptions:
     # The tools stay the same in every turn, which keeps the prompt cache valid.
+    chat_tools = [] if history is None else history.tools(cwd, known)
     servers: dict[str, McpServerConfig] = {
-        shell.SERVER: shell.server(cwd, chat_id, shell_allowed, attach)
+        shell.SERVER: shell.server(cwd, chat_id, shell_allowed),
+        SERVER: create_sdk_mcp_server(
+            SERVER,
+            tools=[
+                *chat_tools,
+                send_tool(cwd, chat_id, history, shell_allowed, attach),
+                stickers_tool(cwd),
+            ],
+        ),
     }
-    if history is not None:
-        servers[SERVER] = history.server(cwd, known)
     tools = ['WebSearch', 'WebFetch', 'Read']
     return ClaudeAgentOptions(
         cli_path=CLAUDE,
@@ -165,20 +171,30 @@ class Status:
     def show(self, text: str) -> Awaitable[Message | bool]:
         return self._handle.edit_text(truncate_text(text, MAX_TEXT_LENGTH) or '(empty answer)')
 
-    async def answer(self, text: str, file: Path | None) -> str:
-        '''Shows the answer, and returns the text or the caption it shows.'''
-        if file is not None:
-            try:
-                media = await _payload(file).stage()
-            except (TelegramError, OSError) as e:
-                log.warning('ai: send %s: %s', file, e)
-                text = f'{text}\n\n({file.name}: {e})'
-            else:
-                if media is not None and payload_has_input(media):
+    async def answer(self, text: str, media: MediaPayload | None, msg: Message) -> str:
+        '''Shows the answer to `msg` with `media`, and returns the text or the
+        caption it shows.'''
+        if media is None:
+            await self.show(text)
+            return text
+        try:
+            if payload_has_input(media):
+                if (staged := await media.as_cached()) is not None and payload_has_input(staged):
                     # The handle cuts the caption to its limit, which the send tool states.
-                    await self._handle.edit(text or None, media=media)
+                    await self._handle.edit(text or None, media=staged)
                     return text
-                text = f'{text}\n\n({file.name}: not sent)'
+            # Telegram edits no message into a sticker or a voice message, and
+            # the answer to a guest message is the only message it can have.
+            elif msg.guest_query_id is None:
+                await self.show(text)
+                await media.reply(msg)
+                return text
+            failure = 'not sent'
+        except (TelegramError, OSError) as e:
+            log.warning('ai: send %r: %s', media, e)
+            failure = str(e)
+        name = c.name if isinstance(c := media.content, Path) else media.KIND
+        text = f'{text}\n\n({name}: {failure})'
         await self.show(text)
         return text
 
@@ -275,14 +291,14 @@ class Session:
         '_client',
         '_idle',
         '_shell',
-        '_file',
+        '_media',
     )
 
     def __init__(self, cwd: str, key: Key):
         self._cwd = cwd
         self._key = key
         self._shell = False
-        self._file: Path | None = None
+        self._media: MediaPayload | None = None
         self._history = history = _history(*key)
         self._options = _options(
             cwd, key[0], history, lambda: self._shell, self._attach, self.known
@@ -301,14 +317,14 @@ class Session:
 
     async def ask(
         self, prompt: Fields, shown: Iterable[int], status: Status, *, shell: bool
-    ) -> tuple[str, Path | None]:
+    ) -> tuple[str, MediaPayload | None]:
         '''Answers `prompt` about the messages whose ids are `shown`, adding the
         messages missed since the one that the last turn answered, and returns
-        the file that the turn sends with the answer.'''
+        the media that the turn sends with the answer.'''
         shown = set(shown)
         latest = max(shown)
 
-        async def turn(client: ClaudeSDKClient) -> tuple[str, Path | None]:
+        async def turn(client: ClaudeSDKClient) -> tuple[str, MediaPayload | None]:
             # `/clear` may have deleted the row while this turn waited.
             last = row[1] if (row := db.get_ai_session(*self._key)) is not None else None
             known = await self.known()
@@ -330,19 +346,19 @@ class Session:
             self._shell = shell
             try:
                 answer = await _turn(client, json.dumps(fields, ensure_ascii=False), status.see)
-                file = self._file
+                media = self._media
             finally:
                 self._shell = False
-                self._file = None
+                self._media = None
             db.set_ai_last_message(*self._key, latest)
-            return answer, file
+            return answer, media
 
         return await self._use(turn)
 
-    def _attach(self, file: Path) -> bool:
-        if self._file is not None:
+    def _attach(self, media: MediaPayload) -> bool:
+        if self._media is not None:
             return False
-        self._file = file
+        self._media = media
         return True
 
     def known(self) -> Awaitable[Known]:
@@ -452,18 +468,6 @@ def is_answer(m: Message | None) -> bool:
     )
 
 
-def _payload(file: Path) -> MediaPayloadWithInput[Path]:
-    match mimetypes.guess_type(file)[0]:
-        case 'image/jpeg' | 'image/png':
-            return PhotoPayload(file)
-        case 'video/mp4':
-            return VideoPayload(file, filename=file.name)
-        case str(mime) if mime.startswith('audio/'):
-            return AudioPayload(file, filename=file.name)
-        case _:
-            return DocumentPayload(file, filename=file.name)
-
-
 def _chat(msg: Message) -> Fields:
     chat = msg.chat
     if chat.type == ChatType.PRIVATE:
@@ -525,7 +529,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     s = _session(key(msg), create=True)
     assert s is not None
     try:
-        answer, file = await s.ask(
+        answer, media = await s.ask(
             _prompt(msg, text, album, shell=shell),
             (m.message_id for m in (msg, *album)),
             status,
@@ -534,7 +538,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     except Exception as e:
         await status.show(f'{type(e).__name__}: {e}')
         raise
-    remember_answer(msg.chat_id, await status.answer(answer, file))
+    remember_answer(msg.chat_id, await status.answer(answer, media, msg))
 
 
 async def stop():

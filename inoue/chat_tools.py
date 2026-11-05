@@ -12,7 +12,9 @@ from .text import tilde, visible
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
-    from claude_agent_sdk import McpSdkServerConfig
+    from claude_agent_sdk import SdkMcpTool
+
+    from bot import MediaPayload
 
     from .known import Known
 
@@ -24,7 +26,7 @@ TEXT_LIMIT = 100_000
 SAVE_DIR = 'media'
 
 SERVER = 'telegram'
-TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'profile'))
+TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'profile', 'send', 'stickers'))
 
 MEDIA_DESCRIPTION = (
     'Download an image or a text file of a message, or the thumbnail of another '
@@ -33,6 +35,8 @@ MEDIA_DESCRIPTION = (
 
 type ToolResult = dict[str, Any]
 type Fields = dict[str, object]
+# `create_sdk_mcp_server` takes tools of every argument type as `SdkMcpTool[Any]`.
+type Tool = SdkMcpTool[Any]
 
 
 class ChatArgs(TypedDict):
@@ -59,9 +63,17 @@ class History(Protocol):
         and whether earlier ones were left out.'''
         ...
 
-    def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
-        '''The server of the tools that read the chat, named `SERVER`.'''
+    def tools(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> list[Tool]:
+        '''The tools that read the chat.'''
         ...
+
+    def payload(self, message_id: int) -> Awaitable[MediaPayload]:
+        '''The media of a message, which the send tool sends again.'''
+        ...
+
+
+async def download(file_id: str) -> bytes:
+    return bytes(await (await bot.get_file(file_id)).download_as_bytearray())
 
 
 def error(text: str) -> ToolResult:
@@ -153,11 +165,14 @@ def raw(v: object) -> object:
             return v
 
 
-def media(kind: str, mime: str | None, name: str | None) -> Fields:
-    '''The `media` of a message in a prompt or in the history.'''
+def media(kind: str, mime: str | None, name: str | None, pack: str | None) -> Fields:
+    '''The `media` of a message in a prompt or in the history, where `pack` is
+    the name of the pack of a sticker.'''
     fields: Fields = {'kind': kind}
     if mime:
         fields['mime'] = mime
     if name:
         fields['name'] = name
+    if pack:
+        fields['pack'] = pack
     return fields

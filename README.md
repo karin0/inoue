@@ -162,8 +162,14 @@ settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read the files of its working directory with Claude Code's
-Read tool, and run commands and send a file of the host with the answer, which
-becomes its caption, through `inoue/shell.py`. The tools stay the same in every
+Read tool, and run commands through `inoue/shell.py`. Through `inoue/send.py`,
+they send with the answer a file of the host, the media of a message or a
+sticker, which `inoue/packs.py` shows by its pack. The answer becomes the
+caption of the media, except that a sticker or a voice message follows the
+answer in a reply of its own, since Telegram edits no message into one, and the
+answer to a guest message, which is the only message the bot can send there,
+carries neither. The `AiStickerPack` table keeps the packs that Claude saves for
+every chat. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
 and a file outside `AI_CWD` is sent, only in a turn whose text starts with `!`
 or `！`. `USER_ID` should start a message with either only after reading what
@@ -187,7 +193,9 @@ sender ids, so no text or display name can forge a message or a role.
 
 The chat tools read a chat over MTProto as `USER_ID` through `inoue/mtproto.py`,
 and also show the profile of the sender of a message, or of the original author
-of a forwarded one. In a private chat each account numbers the messages on its
+of a forwarded one. Telegram identifies a file by the account that reads it, so
+the bot sends again only a sticker of such a message, which it finds in the
+Bot API's copy of the pack at the position it has over MTProto. In a private chat each account numbers the messages on its
 own, so in the private chat of `USER_ID` with the bot those ids differ from the
 bot's, and the tools read the `Message` table through `inoue/history.py`
 instead. The profile tool there finds the account in that table and reads its

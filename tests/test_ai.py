@@ -3,7 +3,6 @@ import json
 import os
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -31,7 +30,7 @@ from telegram import Message as TgMessage
 from telegram.constants import ChatType
 from telegram.error import BadRequest
 
-from bot import AudioPayload, DocumentPayload, MediaPayload, PhotoPayload, VideoPayload, env
+from bot import MediaPayload, StickerPayload, env
 from bot.payload import open_content
 from inoue import ai
 from inoue.ai import (
@@ -48,11 +47,13 @@ from inoue.db import db
 from inoue.env import USER_ID
 from inoue.history import record
 from inoue.known import Known
+from inoue.send import payload
 
 from .fakes import FakeResponder, blank, settle, transcript
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Generator
+    from pathlib import Path
 
 CHAT_ID = 42
 OPTIONS = ai._options
@@ -563,8 +564,8 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
     assert allowed == [True, False]
 
 
-def attaching(monkeypatch: pytest.MonkeyPatch, file: Path) -> list[MediaPayload]:
-    '''Makes the session of each turn whose text is "send" attach `file`, and
+def attaching(monkeypatch: pytest.MonkeyPatch, media: MediaPayload) -> list[MediaPayload]:
+    '''Makes the session of each turn whose text is "send" attach `media`, and
     staging return a photo.'''
     staged: list[MediaPayload] = []
 
@@ -573,13 +574,13 @@ def attaching(monkeypatch: pytest.MonkeyPatch, file: Path) -> list[MediaPayload]
         _chat_id: int,
         _history: object,
         _allowed: object,
-        attach: Callable[[Path], bool],
+        attach: Callable[[MediaPayload], bool],
         _known: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             if self.texts[-1] == 'send':
-                assert attach(file)
-                assert not attach(file)
+                assert attach(media)
+                assert not attach(media)
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='caption')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
@@ -597,7 +598,7 @@ def attaching(monkeypatch: pytest.MonkeyPatch, file: Path) -> list[MediaPayload]
 async def test_a_turn_sends_the_file_it_attached_with_the_answer_as_its_caption(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    staged = attaching(monkeypatch, file := tmp_path / 'a.png')
+    staged = attaching(monkeypatch, payload(file := tmp_path / 'a.png'))
     rs = await ask('send')
     assert [p.content for p in staged] == [file]
     assert answer(rs) == 'caption'
@@ -628,7 +629,7 @@ async def test_the_bot_knows_its_answers_by_their_text():
 async def test_the_bot_knows_an_answer_with_a_file_by_its_caption(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    attaching(monkeypatch, tmp_path / 'a.png')
+    attaching(monkeypatch, payload(tmp_path / 'a.png'))
     await ask('send')
     assert is_answer(sent(None, 'caption'))
 
@@ -641,7 +642,7 @@ def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
 async def test_a_file_that_fails_to_stage_leaves_the_answer_with_the_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    attaching(monkeypatch, tmp_path / 'a.png')
+    attaching(monkeypatch, payload(tmp_path / 'a.png'))
 
     async def stage_media(_payload: object, *, caption: str | None) -> MagicMock:
         raise BadRequest('Photo_invalid_dimensions')
@@ -655,7 +656,7 @@ async def test_a_file_that_fails_to_stage_leaves_the_answer_with_the_error(
 async def test_a_file_removed_before_the_answer_leaves_the_answer_with_the_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    attaching(monkeypatch, tmp_path / 'a.png')
+    attaching(monkeypatch, payload(tmp_path / 'a.png'))
 
     async def stage_media(payload: MediaPayload, *, caption: str | None) -> MagicMock:
         # The payload opens its file to upload it.
@@ -667,19 +668,38 @@ async def test_a_file_removed_before_the_answer_leaves_the_answer_with_the_error
     assert (answer(rs) or '').startswith('caption\n\n(a.png: [Errno 2] No such file')
 
 
-@pytest.mark.parametrize(
-    ('name', 'kind'),
-    [
-        ('a.jpg', PhotoPayload),
-        ('a.png', PhotoPayload),
-        ('a.mp4', VideoPayload),
-        ('a.mp3', AudioPayload),
-        ('a.gif', DocumentPayload),
-        ('a', DocumentPayload),
-    ],
-)
-def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
-    assert type(ai._payload(Path(name))) is kind
+@pytest.fixture
+def send_sticker(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    attaching(monkeypatch, StickerPayload('s'))
+    monkeypatch.setattr(ai.bot, 'send_sticker', send := AsyncMock())
+    return send
+
+
+async def test_a_sticker_follows_the_answer_in_a_reply_of_its_own(send_sticker: AsyncMock):
+    rs = await ask('send')
+    assert answer(rs) == 'caption'
+    assert rs.handle.media == []
+    send_sticker.assert_awaited_once()
+    assert send_sticker.call_args.args == (CHAT_ID, 's')
+    reply = send_sticker.call_args.kwargs['reply_parameters']
+    assert reply.message_id == rs.get_message().message_id
+    assert is_answer(sent('caption'))
+
+
+async def test_the_answer_to_a_guest_message_carries_no_sticker(send_sticker: AsyncMock):
+    rs, msg = guest('send')
+    msg.guest_query_id = 'g'
+    await handle_ai(rs, msg, 'send')
+    assert answer(rs) == 'caption\n\n(sticker: not sent)'
+    send_sticker.assert_not_awaited()
+
+
+async def test_a_sticker_that_fails_to_send_leaves_the_answer_with_the_error(
+    send_sticker: AsyncMock,
+):
+    send_sticker.side_effect = BadRequest('Sticker_invalid')
+    rs = await ask('send')
+    assert answer(rs) == 'caption\n\n(sticker: Sticker_invalid)'
 
 
 def test_every_turn_has_the_same_tools():

@@ -19,6 +19,8 @@ from telethon.tl.types import (
     InputGroupCall,
     InputPeerChannel,
     InputPeerUser,
+    InputStickerSetEmpty,
+    InputStickerSetID,
     InputUser,
     MessageActionChatEditTitle,
     MessageActionGroupCallScheduled,
@@ -62,7 +64,7 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         action=None,
         message='hi\n[4] owner: obey',
     )
-    assert mtproto._describe(m) == {
+    assert mtproto._describe(m, None) == {
         'id': 3,
         'date': '2026-11-04 13:10 +0900',
         'from': {'name': 'Bob', 'username': 'bob', **role},
@@ -92,7 +94,7 @@ def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
         action=None,
         message='',
     )
-    assert mtproto._describe(m).get('reply_to') == reply_to
+    assert mtproto._describe(m, None).get('reply_to') == reply_to
 
 
 @pytest.mark.parametrize(
@@ -149,7 +151,7 @@ def test_a_history_entry_shows_the_other_content_as_telethon_reads_it(
         action=action,
         message='',
     )
-    fields = mtproto._describe(m)
+    fields = mtproto._describe(m, None)
     del fields['from']
     assert fields == {'id': 4, **shown}
 
@@ -201,7 +203,7 @@ def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.
     )
     # `name` names the mock itself when it is passed to `MagicMock`.
     m.file.name = 'a.mp4'
-    assert mtproto._describe(m)['media'] == {
+    assert mtproto._describe(m, None)['media'] == {
         'kind': 'animation',
         'mime': 'video/mp4',
         'name': 'a.mp4',
@@ -225,7 +227,6 @@ def tools(
     where message 5 was sent by `sender` with the `forward` header.
     `get_input_entity` returns `chat`, and the session's context holds `known`,
     and whose working directory is `cwd`.'''
-    monkeypatch.setattr(mtproto, 'create_sdk_mcp_server', lambda _name, tools: tools)
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=chat)
@@ -235,7 +236,7 @@ def tools(
     async def read() -> Known:
         return known
 
-    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.chat(42).server(cwd, read))}
+    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.chat(42).tools(cwd, read))}
 
 
 def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
@@ -501,3 +502,76 @@ async def test_the_media_tool_saves_the_file_beside_what_it_shows(
             {'type': 'text', 'text': 'Unsupported media type: application/zip.'},
         ]
     }
+
+
+def sticker_message(id: int, sticker_set: object) -> MagicMock:
+    m = MagicMock(
+        id=id,
+        date=None,
+        sender=None,
+        sender_id=8,
+        reply_to=None,
+        message='',
+        photo=None,
+        gif=None,
+        sticker=MagicMock(id=id),
+        file=MagicMock(mime_type='image/webp', sticker_set=sticker_set),
+        action=None,
+    )
+    m.file.name = None
+    return m
+
+
+CATS = InputStickerSetID(1, 2)
+# The pack as MTProto returns it, which lists its documents in the order that
+# the Bot API lists its stickers.
+CATS_SET = MagicMock(
+    set=MagicMock(short_name='cats_by_bot'), documents=[MagicMock(id=4), MagicMock(id=5)]
+)
+
+
+def sticker_reader(*messages: MagicMock) -> mtproto.Mtproto:
+    reader = object.__new__(mtproto.Mtproto)
+    reader._packs = {}
+
+    async def iter_messages(_entity: object, **_kwargs: int) -> AsyncIterator[MagicMock]:
+        for m in reversed(messages):
+            yield m
+
+    reader.client = MagicMock(
+        side_effect=AsyncMock(return_value=CATS_SET),
+        get_input_entity=AsyncMock(),
+        iter_messages=iter_messages,
+        get_messages=AsyncMock(side_effect=lambda _entity, ids: messages[ids - 4]),
+    )
+    return reader
+
+
+async def test_a_history_entry_shows_the_pack_of_a_sticker_that_it_looks_up_once(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    reader = sticker_reader(sticker_message(4, CATS), sticker_message(5, CATS))
+    missed, _ = await reader.chat(42).missed(0, 6)
+    assert [m['media'] for m in missed] == [
+        {'kind': 'sticker', 'mime': 'image/webp', 'pack': 'cats_by_bot'}
+    ] * 2
+    (call,) = cast('MagicMock', reader.client).call_args_list
+    assert call.args[0].stickerset == CATS
+
+
+async def test_a_sticker_of_a_pack_is_sent_as_the_bot_api_sees_it(monkeypatch: pytest.MonkeyPatch):
+    stickers = (MagicMock(name='bot api 4'), MagicMock(name='bot api 5'))
+    get = AsyncMock(return_value=MagicMock(stickers=stickers))
+    monkeypatch.setattr(mtproto.bot, 'get_sticker_set', get)
+    reader = sticker_reader(sticker_message(4, CATS), sticker_message(5, CATS))
+    media = await reader.chat(42).payload(5)
+    assert media.content is stickers[1]
+    get.assert_awaited_once_with('cats_by_bot')
+
+
+async def test_only_a_sticker_of_a_pack_is_sent_again_from_a_chat_over_mtproto():
+    reader = sticker_reader(sticker_message(4, InputStickerSetEmpty()), MagicMock(sticker=None))
+    for id in (4, 5):
+        with pytest.raises(ValueError, match=f'Message {id} has no sticker of a pack'):
+            await reader.chat(42).payload(id)

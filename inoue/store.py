@@ -70,6 +70,10 @@ class DataStore:
                     PRIMARY KEY (chat_id, thread_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS AiStickerPack (
+                    name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE
+                );
+
                 CREATE TABLE IF NOT EXISTS Message (
                     chat_id    INTEGER NOT NULL,
                     message_id INTEGER NOT NULL,
@@ -311,6 +315,21 @@ class DataStore:
                 'INSERT INTO AiChat (chat_id, thread_id) VALUES (?, ?);', (chat_id, thread_id)
             )
         return True
+
+    def ai_sticker_packs(self) -> list[str]:
+        return [
+            row[0] for row in self.conn.execute('SELECT name FROM AiStickerPack ORDER BY rowid;')
+        ]
+
+    def add_ai_sticker_pack(self, name: str) -> bool:
+        with self.conn:
+            r = self.conn.execute('INSERT OR IGNORE INTO AiStickerPack (name) VALUES (?);', (name,))
+            return r.rowcount > 0
+
+    def delete_ai_sticker_pack(self, name: str) -> bool:
+        with self.conn:
+            r = self.conn.execute('DELETE FROM AiStickerPack WHERE name = ?;', (name,))
+            return r.rowcount > 0
 
     def save_message(self, chat_id: int, message_id: int, thread_id: int, data: str):
         with self.conn:

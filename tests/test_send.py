@@ -1,0 +1,150 @@
+from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+
+from telegram import Sticker, StickerSet
+
+from bot import (
+    AudioPayload,
+    DocumentPayload,
+    MediaPayload,
+    PhotoPayload,
+    StickerPayload,
+    VideoPayload,
+)
+from inoue import packs, send
+from inoue.send import payload, send_tool
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+def sticker(i: int) -> Sticker:
+    return Sticker(f'f{i}', f'u{i}', 512, 512, False, False, Sticker.REGULAR)
+
+
+PACK = StickerSet('cats_by_bot', 'Cats', (sticker(0), sticker(1)), Sticker.REGULAR)
+
+
+@pytest.mark.parametrize(
+    ('name', 'kind'),
+    [
+        ('a.jpg', PhotoPayload),
+        ('a.png', PhotoPayload),
+        ('a.webp', StickerPayload),
+        ('a.mp4', VideoPayload),
+        ('a.mp3', AudioPayload),
+        ('a.gif', DocumentPayload),
+        ('a', DocumentPayload),
+    ],
+)
+def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
+    assert type(payload(Path(name))) is kind
+
+
+def attacher() -> tuple[list[MediaPayload], Callable[[MediaPayload], bool]]:
+    attached: list[MediaPayload] = []
+
+    def attach(media: MediaPayload) -> bool:
+        attached.append(media)
+        return True
+
+    return attached, attach
+
+
+async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(tmp_path: Path):
+    cwd = tmp_path / 'cwd'
+    cwd.mkdir()
+    (cwd / 'a.png').write_bytes(b'png')
+    outside = tmp_path / 'b.png'
+    outside.write_bytes(b'png')
+    (cwd / 'link.png').symlink_to(outside)
+    allowed = False
+    attached, attach = attacher()
+    tool = send_tool(str(cwd), 42, None, lambda: allowed, attach)
+    assert not (await tool.handler({'path': 'a.png'})).get('is_error')
+    for path in (str(outside), 'link.png', '../b.png'):
+        with pytest.raises(ValueError, match='only a file in your working directory'):
+            await tool.handler({'path': path})
+    assert [m.content for m in attached] == [cwd / 'a.png']
+
+    allowed = True
+    assert not (await tool.handler({'path': str(outside)})).get('is_error')
+    assert not (await tool.handler({'path': 'link.png'})).get('is_error')
+    assert [m.content for m in attached] == [cwd / 'a.png', outside, cwd / 'link.png']
+
+
+async def test_send_writes_the_home_directory_as_a_tilde(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    tool = send_tool(str(tmp_path / 'cwd'), 42, None, lambda: True, lambda _: True)
+    with pytest.raises(ValueError, match=r'^No file at ~/a\.png\.$'):
+        await tool.handler({'path': '~/a.png'})
+
+
+async def test_send_attaches_one_media_a_turn(tmp_path: Path):
+    (tmp_path / 'a.png').write_bytes(b'png')
+    attached: list[MediaPayload] = []
+
+    def attach(media: MediaPayload) -> bool:
+        attached.append(media)
+        return len(attached) == 1
+
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach)
+    assert not (await tool.handler({'path': 'a.png'})).get('is_error')
+    assert (await tool.handler({'path': 'a.png'}))['is_error']
+    assert len(attached) == 2
+
+
+async def test_send_rejects_a_file_over_the_upload_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(send, 'UPLOAD_LIMIT', 2)
+    (tmp_path / 'a').write_bytes(b'abc')
+    attached, attach = attacher()
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach)
+    with pytest.raises(ValueError, match='over the limit'):
+        await tool.handler({'path': 'a'})
+    assert attached == []
+
+
+@pytest.mark.parametrize('args', [{}, {'path': 'a.png', 'sticker': 'cats_by_bot/0'}])
+async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.SendArgs):
+    attached, attach = attacher()
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach)
+    assert (await tool.handler(args))['is_error']
+    assert attached == []
+
+
+async def test_send_takes_the_media_of_a_message_from_the_history(tmp_path: Path):
+    history = AsyncMock()
+    history.payload.return_value = media = PhotoPayload('f')
+    attached, attach = attacher()
+    tool = send_tool(str(tmp_path), 42, history, lambda: True, attach)
+    assert not (await tool.handler({'message_id': 3})).get('is_error')
+    history.payload.assert_awaited_once_with(3)
+    assert attached == [media]
+
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach)
+    assert (await tool.handler({'message_id': 3}))['is_error']
+    assert attached == [media]
+
+
+async def test_send_takes_a_sticker_of_a_pack_by_its_number(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    get = AsyncMock(return_value=PACK)
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
+    attached, attach = attacher()
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach)
+    assert not (await tool.handler({'sticker': 'cats_by_bot/1'})).get('is_error')
+    get.assert_awaited_once_with('cats_by_bot')
+    (media,) = attached
+    assert isinstance(media, StickerPayload)
+    assert media.content is PACK.stickers[1]
+    for address in ('cats_by_bot/2', 'cats_by_bot/-1', 'cats_by_bot/x', 'cats_by_bot'):
+        with pytest.raises(ValueError, match='No sticker'):
+            await tool.handler({'sticker': address})

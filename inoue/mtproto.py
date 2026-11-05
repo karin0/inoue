@@ -4,11 +4,19 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from claude_agent_sdk import create_sdk_mcp_server, tool
+from claude_agent_sdk import tool
 from telethon import TelegramClient
 from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.messages import GetStickerSetRequest
 from telethon.tl.functions.users import GetFullUserRequest
-from telethon.tl.types import Channel, MessageMediaWebPage, MessageReplyHeader, PeerUser, User
+from telethon.tl.types import (
+    Channel,
+    InputStickerSetID,
+    MessageMediaWebPage,
+    MessageReplyHeader,
+    PeerUser,
+    User,
+)
 from telethon.utils import (
     get_display_name,
     get_input_channel,
@@ -17,16 +25,18 @@ from telethon.utils import (
     get_peer_id,
 )
 
+from bot import StickerPayload, bot
+
 from .chat_tools import (
     HISTORY_LIMIT,
     MEDIA_DESCRIPTION,
     MISSED_LIMIT,
     SAVE_DIR,
-    SERVER,
     ChatArgs,
     Fields,
     MediaArgs,
     MessageArgs,
+    Tool,
     ToolResult,
     error,
     image,
@@ -41,13 +51,15 @@ from .chat_tools import (
 from .text import visible
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterable
 
-    from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool
+    from claude_agent_sdk import SdkMcpTool
+    from telegram import Sticker
     from telethon.hints import EntityLike
     from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
     from telethon.tl.types import TypeInputChannel
+    from telethon.tl.types.messages import StickerSet
 
     from .known import Known
 
@@ -81,7 +93,15 @@ def _mime(m: Message, f: File) -> str | None:
     return 'image/jpeg' if m.photo else f.mime_type
 
 
-def _describe(m: Message) -> Fields:
+def _sticker_set(m: Message) -> InputStickerSetID | None:
+    '''The pack of the sticker in `m`.'''
+    if m.sticker is None or (f := m.file) is None:
+        return None
+    return s if isinstance(s := f.sticker_set, InputStickerSetID) else None
+
+
+def _describe(m: Message, pack: str | None) -> Fields:
+    '''`m`, whose sticker belongs to the pack named `pack`.'''
     sender = m.sender
     username = sender.username if isinstance(sender, User | Channel) else None
     fields: Fields = {
@@ -98,7 +118,7 @@ def _describe(m: Message) -> Fields:
         ) if not topic or top is not None:
             fields['reply_to'] = id
     if (f := m.file) is not None:
-        fields['media'] = media(_kind(m), _mime(m, f), f.name)
+        fields['media'] = media(_kind(m), _mime(m, f), f.name, pack)
     # A link preview repeats the text's link.
     elif m.media is not None and not isinstance(m.media, MessageMediaWebPage):
         fields['content'] = raw(m.media.to_dict())
@@ -113,10 +133,12 @@ class Mtproto:
     '''Reads chats as `USER_ID` over MTProto, which sees every message of a chat
     where the Bot API shows a guest message and the message it replies to.'''
 
-    __slots__ = ('client',)
+    __slots__ = ('client', '_packs')
 
     def __init__(self, session: str, api_id: int, api_hash: str):
         self.client = TelegramClient(session, api_id, api_hash)
+        # The name of each sticker pack by its id.
+        self._packs: dict[int, str] = {}
 
     async def start(self):
         await self.client.connect()
@@ -142,6 +164,26 @@ class Mtproto:
                 return await self.client.get_input_entity(username)
             await self.client.get_dialogs()
             return await self.client.get_input_entity(id)
+
+    async def _sticker_set(self, s: InputStickerSetID) -> StickerSet:
+        r = cast('StickerSet', await self.client(GetStickerSetRequest(s, 0)))
+        self._packs[s.id] = r.set.short_name
+        return r
+
+    async def pack(self, m: Message) -> str | None:
+        '''The name of the pack of the sticker in `m`.'''
+        if (s := _sticker_set(m)) is None:
+            return None
+        if (name := self._packs.get(s.id)) is None:
+            name = (await self._sticker_set(s)).set.short_name
+        return name
+
+    async def sticker(self, document_id: int, s: InputStickerSetID) -> Sticker:
+        '''The sticker of a document in the pack `s` as the Bot API sees it,
+        whose pack lists its stickers in the order that MTProto does.'''
+        r = await self._sticker_set(s)
+        i = next(i for i, d in enumerate(r.documents) if d.id == document_id)
+        return (await bot.get_sticker_set(r.set.short_name)).stickers[i]
 
     async def _profile(self, peer: EntityLike) -> Fields:
         fields: Fields = {}
@@ -214,7 +256,10 @@ class MtprotoChat:
                 await self._entity(), limit=MISSED_LIMIT + 1, min_id=after, max_id=before
             )
         ]
-        return [_describe(m) for m in reversed(msgs[:MISSED_LIMIT])], len(msgs) > MISSED_LIMIT
+        return await self._describe(reversed(msgs[:MISSED_LIMIT])), len(msgs) > MISSED_LIMIT
+
+    async def _describe(self, msgs: Iterable[Message]) -> list[Fields]:
+        return [_describe(m, await self.mtproto.pack(m)) for m in msgs]
 
     async def _message(self, message_id: int) -> Message:
         # The signature names the raw `types.Message`, which Telethon replaces
@@ -239,7 +284,18 @@ class MtprotoChat:
             raise ValueError(f'The original author of message {message_id} is hidden.')
         return peer
 
-    def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
+    async def payload(self, message_id: int) -> StickerPayload[Sticker]:
+        m = await self._message(message_id)
+        # Telegram identifies other media by the account that reads it, and
+        # these differ between MTProto and the Bot API.
+        if (doc := m.sticker) is None or (s := _sticker_set(m)) is None:
+            raise ValueError(
+                f'Message {message_id} has no sticker of a pack. Save its media with the '
+                'media tool and send its file.'
+            )
+        return StickerPayload(await self.mtproto.sticker(doc.id, s))
+
+    def tools(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> list[Tool]:
         client = self.client
         chat_id = self.chat_id
         save_dir = Path(cwd, SAVE_DIR)
@@ -283,7 +339,7 @@ class MtprotoChat:
                 offset = chunk[-1].id
             else:
                 cut = True
-            content = [listing(map(_describe, reversed(msgs[:limit])), await known())]
+            content = [listing(await self._describe(reversed(msgs[:limit])), await known())]
             if cut:
                 content.append(
                     {
@@ -313,9 +369,7 @@ class MtprotoChat:
                 await m.download_media(file=str(save_dir / f'{chat_id}_{m.id}{f.ext}')), shown
             )
 
-        return create_sdk_mcp_server(
-            SERVER, tools=[chat, media, self.mtproto.profile_tool(self._author)]
-        )
+        return [chat, media, self.mtproto.profile_tool(self._author)]
 
 
 mtproto = (

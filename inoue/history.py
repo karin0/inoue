@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from claude_agent_sdk import create_sdk_mcp_server, tool
+from claude_agent_sdk import tool
 from telegram import (
     Message,
     MessageOrigin,
@@ -28,17 +28,19 @@ from telegram import (
 from telegram.constants import MessageType
 
 from bot import bot
+from bot.payload import ALL_PAYLOAD
 
 from .chat_tools import (
     HISTORY_LIMIT,
     MEDIA_DESCRIPTION,
     MISSED_LIMIT,
     SAVE_DIR,
-    SERVER,
     ChatArgs,
     Fields,
     MediaArgs,
+    Tool,
     ToolResult,
+    download,
     error,
     listing,
     media,
@@ -55,9 +57,10 @@ from .text import visible
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from claude_agent_sdk import McpSdkServerConfig
     from telegram import Animation, Audio, Document, Video
     from telethon.hints import EntityLike
+
+    from bot import MediaPayload
 
     from .known import Known
     from .mtproto import Mtproto
@@ -138,7 +141,8 @@ def describe(m: Message, text: str) -> Fields:
         fields['forwarded_from'] = named(*origin)
     if (a := attachment(m)) is not None:
         kind, f = a
-        fields['media'] = media(kind, *_file(f))
+        pack = f.set_name if isinstance(f, Sticker) else None
+        fields['media'] = media(kind, *_file(f), pack)
     for t in MessageType:
         if t not in _SHOWN and (v := getattr(m, t)):
             fields[t.value] = raw(_dict(v))
@@ -185,10 +189,6 @@ def _load(data: str) -> Message:
     return Message.de_json(json.loads(data), None)
 
 
-async def _download(file_id: str) -> bytes:
-    return bytes(await (await bot.get_file(file_id)).download_as_bytearray())
-
-
 class Record:
     '''The `History` of one topic of the recorded chat.'''
 
@@ -218,7 +218,15 @@ class Record:
             raise ValueError(f'The original author of message {message_id} is hidden.')
         return await mtproto.entity(id, username)
 
-    def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
+    async def payload(self, message_id: int) -> MediaPayload:
+        if (a := attachment(self._message(message_id))) is None:
+            raise ValueError(f'Message {message_id} has no media.')
+        kind, f = a
+        if (cls := ALL_PAYLOAD.get(kind)) is None:
+            raise ValueError(f'The {kind} of message {message_id} cannot be sent.')
+        return cls(f.file_id)
+
+    def tools(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> list[Tool]:
         save_dir = Path(cwd, SAVE_DIR)
 
         @tool(
@@ -253,10 +261,10 @@ class Record:
             thumb = None if isinstance(f, PhotoSize | Voice) else f.thumbnail
 
             async def thumbnail() -> bytes | None:
-                return None if thumb is None else await _download(thumb.file_id)
+                return None if thumb is None else await download(thumb.file_id)
 
             shown = await show(
-                kind, _file(f)[0], f.file_size, lambda: _download(f.file_id), thumbnail
+                kind, _file(f)[0], f.file_size, lambda: download(f.file_id), thumbnail
             )
             if not args.get('save'):
                 return shown
@@ -265,7 +273,7 @@ class Record:
             path = save_dir / f'{self.chat_id}_{m.message_id}{Path(file.file_path or "").suffix}'
             return saved(await file.download_to_drive(path), shown)
 
-        tools = [chat, media]
+        tools: list[Tool] = [chat, media]
         if (mtproto := self.mtproto) is not None:
             tools.append(mtproto.profile_tool(lambda id: self._author(mtproto, id)))
-        return create_sdk_mcp_server(SERVER, tools=tools)
+        return tools
