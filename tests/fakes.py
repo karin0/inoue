@@ -27,7 +27,8 @@ if TYPE_CHECKING:
 
 type Sent = tuple[str | None, str | None, Any]
 
-_message_ids = itertools.count(1)
+# The ids leave room for the messages that a test puts between two of them.
+_message_ids = itertools.count(10, 10)
 
 
 class FakeEditHandle(EditHandle):

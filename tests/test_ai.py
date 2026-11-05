@@ -379,6 +379,40 @@ async def test_a_turn_carries_the_messages_missed_since_the_last_answered_one(
     assert second.get('more_missed_after') == (a.message_id if more else None)
 
 
+class EveryMtproto(FakeMtproto):
+    '''Reports every id between `after` and `before` as missed.'''
+
+    async def missed(self, after: int, before: int) -> tuple[list[dict], bool]:
+        self.calls.append((self.chat_id, after, before))
+        return [{'id': i} for i in range(after + 1, before)], False
+
+
+async def test_an_album_comes_to_one_turn_about_its_first_message(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'ALBUM_SECS', 0.05)
+    monkeypatch.setattr(ai, 'mtproto', mtproto := EveryMtproto())
+    a = await ask_message('a')
+    items = [guest(text) for text in ('look', '', '')]
+    for _, msg in items:
+        msg.media_group_id = 'album'
+        msg.photo = (PhotoSize('f', 'u', 1, 1),)
+    (first, f), (second, s), (third, t) = items
+    # Telegram may deliver the messages of an album in any order.
+    await asyncio.gather(*(handle_ai(rs, m, m.text) for rs, m in (items[1], items[0], items[2])))
+    _, prompt = (json.loads(p) for p in clients[0].prompts)
+    assert prompt['message']['id'] == f.message_id
+    assert prompt['message']['text'] == 'look'
+    assert [m['id'] for m in prompt['album']] == [s.message_id, t.message_id]
+    assert mtproto.calls == [(CHAT_ID, a.message_id, t.message_id)]
+    assert [m['id'] for m in prompt['missed']] == [
+        i for i in range(a.message_id + 1, t.message_id) if i not in (f.message_id, s.message_id)
+    ]
+    assert answer(first) == 'answer to look'
+    assert second.replies == third.replies == []
+    assert db.get_ai_session(CHAT_ID, 0) == (stored_session(), t.message_id)
+
+
 async def test_missed_leaves_out_the_message_that_reply_to_holds(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):

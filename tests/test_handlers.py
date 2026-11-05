@@ -5,7 +5,7 @@ import pytest
 
 from telegram.constants import ChatType
 
-from inoue import handlers, sticker, voice, ytdlp
+from inoue import ai, handlers, sticker, voice, ytdlp
 from inoue.ai import remember_answer
 from inoue.ctx import use_context
 from inoue.db import db
@@ -451,6 +451,21 @@ async def test_host_service_message_in_ai_mode_stays_out_of_claude(claude: Async
     await handle_msg(rs)
     claude.assert_not_called()
     assert rs.replies == []
+
+
+@pytest.mark.usefixtures('ai_mode')
+@pytest.mark.parametrize('joined', [False, True])
+async def test_a_group_message_joins_claude_without_a_mention_only_with_its_album(
+    monkeypatch: pytest.MonkeyPatch, claude: AsyncMock, joined: bool
+):
+    monkeypatch.setattr(ai, '_albums', {'album': []} if joined else {})
+    rs = _private('')
+    msg = rs.get_message()
+    msg.chat.type = ChatType.SUPERGROUP
+    msg.media_group_id = 'album'
+    msg.photo = (MagicMock(name='photo', width=512, height=512),)
+    await handle_msg(rs)
+    assert claude.called == joined
 
 
 @pytest.mark.usefixtures('ai_mode')

@@ -146,7 +146,10 @@ a sticker conversion. A guest message that replies to a recent answer continues
 the conversation, so it goes to Claude with its media. In AI mode only commands
 convert, and every message with text or content, such as media, a location or a
 poll, goes to Claude, while a service message starts no turn and the next turn
-finds it among the missed messages.
+finds it among the missed messages. The messages of an album come to one turn,
+which waits until no more of them arrive. In a supergroup, once a message of an
+album mentions the bot or replies to it, the messages of the album that arrive
+after it go to Claude as well.
 The answer starts as a status line that names the
 running tool and becomes the answer when the turn ends.
 

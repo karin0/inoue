@@ -15,7 +15,7 @@ from telegram.constants import ChatType, MessageEntityType
 from bot import CallbackData, Responder, VoicePayload, bot, callback_query, shorten
 
 from .ai import CWD as AI_CWD
-from .ai import handle_ai, is_answer
+from .ai import handle_ai, is_answer, joins_album
 from .commands import dispatch_cmd, handle_help
 from .ctx import Sender, get_context, is_admin
 from .db import db
@@ -95,11 +95,12 @@ async def handle_msg(rs: Responder, direct: bool = True):
             or (m := msg.reply_to_message) is not None
             and (u := m.from_user) is not None
             and u.id == bot.bot.id
+            or joins_album(msg)
         )
     ):
         # For a message update in an ordinary group, we only handle it if a command is matched,
-        # we are mentioned, or we are replied to. Otherwise we will get flooded when we are added
-        # as admins.
+        # we are mentioned, or we are replied to, where an album counts as one message. Otherwise
+        # we will get flooded when we are added as admins.
         log.debug('Not mentioned: %s', msg)
         return None
 
