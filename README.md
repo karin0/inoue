@@ -139,13 +139,14 @@ settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 whole chat and show its senders' profiles over MTProto as `USER_ID` through
-`inoue/mtproto.py`, and run commands and send a file of the host with the
-answer, which becomes its caption, through `inoue/shell.py`. The tools stay the
-same in every turn, since a change in them would invalidate the prompt cache,
-and the tools of `inoue/shell.py` work only in a turn whose text starts with
-`!` or `！`. `USER_ID` should start a message with either only after reading
-what that turn can reach, because text that others wrote in the chat could
-otherwise make the session act on the machine.
+`inoue/mtproto.py`, read the files of its working directory with Claude Code's
+Read tool, and run commands and send a file of the host with the answer, which
+becomes its caption, through `inoue/shell.py`. The tools stay the same in every
+turn, since a change in them would invalidate the prompt cache, and the tools of
+`inoue/shell.py` work only in a turn whose text starts with `!` or `！`.
+`USER_ID` should start a message with either only after reading what that turn
+can reach, because text that others wrote in the chat could otherwise make the
+session act on the machine.
 
 Each prompt is a JSON object that describes the message and the context around
 it, since a guest message carries no other context, and it states whether the

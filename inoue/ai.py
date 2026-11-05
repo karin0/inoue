@@ -137,10 +137,12 @@ def _options(
     }
     if mtproto is not None:
         servers[SERVER] = mtproto.server(chat_id, known)
-    tools = ['WebSearch', 'WebFetch']
+    tools = ['WebSearch', 'WebFetch', 'Read']
     return ClaudeAgentOptions(
         cli_path=CLAUDE,
         cwd=cwd,
+        # Read reads only the working directory and these.
+        add_dirs=[ATTACH_DIR],
         system_prompt=PERSONA,
         tools=tools,
         mcp_servers=servers,

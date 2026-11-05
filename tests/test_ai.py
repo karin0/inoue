@@ -602,8 +602,14 @@ def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
 def test_every_turn_has_the_same_tools(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
     options = OPTIONS('/ai', CHAT_ID, lambda: False, lambda _: False, AsyncMock())
-    assert options.tools == ['WebSearch', 'WebFetch']
-    assert set(options.allowed_tools) == {'WebSearch', 'WebFetch', *ai.shell.TOOLS, *ai.TOOLS}
+    assert options.tools == ['WebSearch', 'WebFetch', 'Read']
+    assert set(options.allowed_tools) == {
+        'WebSearch',
+        'WebFetch',
+        'Read',
+        *ai.shell.TOOLS,
+        *ai.TOOLS,
+    }
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
     assert options.settings == '/ai/.claude/settings.json'
 
