@@ -289,7 +289,8 @@ class Session:
                 missed, more = await mtproto.missed(self._chat_id, last, msg.message_id)
                 if r is not None:
                     missed = [m for m in missed if m['id'] != r.message_id]
-                fields['missed'] = [known.fold(m) for m in missed]
+                if missed:
+                    fields['missed'] = [known.fold(m) for m in missed]
                 if more:
                     fields['more_missed_after'] = last
             self._shell = shell

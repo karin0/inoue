@@ -361,7 +361,7 @@ async def test_missed_leaves_out_the_message_that_reply_to_holds(
     await handle_ai(rs, msg, 'b')
     prompt = json.loads(clients[0].prompts[1])
     assert prompt['reply_to']['id'] == a.message_id + 1
-    assert prompt['missed'] == []
+    assert 'missed' not in prompt
 
 
 async def test_a_turn_refers_to_the_messages_that_the_context_holds(
