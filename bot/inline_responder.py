@@ -168,11 +168,8 @@ class InlineResponder(Responder):
 
     async def reply_copy(self, from_chat_id: int, message_id: int) -> InlineFragmentHandle:
         staged = await env.driver.stage_message(from_chat_id, message_id)
-        text = staged.text or staged.caption or None
-        if (cached := MediaPayload.extract(staged)) is not None:
-            return await self.reply(text, media=cached)
-        # XXX: This drops the original entities.
-        return await self.reply(text)
+        text = staged.text_html or staged.caption_html or None
+        return await self.reply(text, 'HTML', media=MediaPayload.extract(staged))
 
     def reply_forward(self, from_chat_id: int, message_id: int) -> Awaitable[InlineFragmentHandle]:
         return self.reply_copy(from_chat_id, message_id)
