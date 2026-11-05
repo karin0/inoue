@@ -8,7 +8,7 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 from telethon import TelegramClient
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.users import GetFullUserRequest
-from telethon.tl.types import Channel, MessageReplyHeader, PeerUser, User
+from telethon.tl.types import Channel, MessageMediaWebPage, MessageReplyHeader, PeerUser, User
 from telethon.utils import (
     get_display_name,
     get_input_channel,
@@ -33,6 +33,7 @@ from .chat_tools import (
     listing,
     media,
     named,
+    raw,
     saved,
     show,
     stamp,
@@ -98,6 +99,11 @@ def _describe(m: Message) -> Fields:
             fields['reply_to'] = id
     if (f := m.file) is not None:
         fields['media'] = media(_kind(m), _mime(m, f), f.name)
+    # A link preview repeats the text's link.
+    elif m.media is not None and not isinstance(m.media, MessageMediaWebPage):
+        fields['content'] = raw(m.media.to_dict())
+    if m.action is not None:
+        fields['action'] = raw(m.action.to_dict())
     if m.message:
         fields['text'] = visible(m.message)
     return fields

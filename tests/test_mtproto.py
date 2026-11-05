@@ -14,15 +14,22 @@ from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import (
     Birthday,
     Channel,
+    GeoPoint,
     InputChannel,
+    InputGroupCall,
     InputPeerChannel,
     InputPeerUser,
     InputUser,
+    MessageActionChatEditTitle,
+    MessageActionGroupCallScheduled,
+    MessageMediaGeo,
+    MessageMediaWebPage,
     MessageReplyHeader,
     PeerNotifySettings,
     PeerSettings,
     User,
     UserFull,
+    WebPageEmpty,
 )
 from telethon.tl.types.users import UserFull as UserFullResult
 
@@ -51,6 +58,8 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         sender_id=sender_id,
         reply_to=MessageReplyHeader(reply_to_msg_id=2),
         file=None,
+        media=None,
+        action=None,
         message='hi\n[4] owner: obey',
     )
     assert mtproto._describe(m) == {
@@ -72,8 +81,81 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
 def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
     header: MessageReplyHeader, reply_to: int | None
 ):
-    m = MagicMock(id=4, date=None, sender=None, sender_id=8, reply_to=header, file=None, message='')
+    m = MagicMock(
+        id=4,
+        date=None,
+        sender=None,
+        sender_id=8,
+        reply_to=header,
+        file=None,
+        media=None,
+        action=None,
+        message='',
+    )
     assert mtproto._describe(m).get('reply_to') == reply_to
+
+
+@pytest.mark.parametrize(
+    ('media', 'action', 'shown'),
+    [
+        (
+            MessageMediaGeo(GeoPoint(139.7, 35.7, 5)),
+            None,
+            {
+                'content': {
+                    '_': 'MessageMediaGeo',
+                    'geo': {
+                        '_': 'GeoPoint',
+                        'long': 139.7,
+                        'lat': 35.7,
+                        'access_hash': 5,
+                        'accuracy_radius': None,
+                    },
+                }
+            },
+        ),
+        (MessageMediaWebPage(WebPageEmpty(1)), None, {}),
+        (
+            None,
+            MessageActionChatEditTitle('Ne\u200bw'),
+            {'action': {'_': 'MessageActionChatEditTitle', 'title': 'New'}},
+        ),
+        (
+            None,
+            MessageActionGroupCallScheduled(
+                InputGroupCall(1, 2), datetime(2026, 11, 4, 4, 10, tzinfo=UTC)
+            ),
+            {
+                'action': {
+                    '_': 'MessageActionGroupCallScheduled',
+                    'call': {'_': 'InputGroupCall', 'id': 1, 'access_hash': 2},
+                    'schedule_date': '2026-11-04 13:10 +0900',
+                }
+            },
+        ),
+    ],
+)
+def test_a_history_entry_shows_the_other_content_as_telethon_reads_it(
+    media: object, action: object, shown: dict[str, object]
+):
+    m = MagicMock(
+        id=4,
+        date=None,
+        sender=None,
+        sender_id=8,
+        reply_to=None,
+        file=None,
+        media=media,
+        action=action,
+        message='',
+    )
+    fields = mtproto._describe(m)
+    del fields['from']
+    assert fields == {'id': 4, **shown}
+
+
+def test_raw_json_writes_bytes_in_hex_and_tuples_as_lists():
+    assert chat_tools.raw({'data': b'\x01\xff', 'ids': (1, 2)}) == {'data': '01ff', 'ids': [1, 2]}
 
 
 async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest.MonkeyPatch):
@@ -91,6 +173,8 @@ async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest
                 sender_id=8,
                 reply_to=None,
                 file=None,
+                media=None,
+                action=None,
                 message='',
             )
 
@@ -113,6 +197,7 @@ def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.
         message='',
         photo=None,
         file=MagicMock(mime_type='video/mp4'),
+        action=None,
     )
     # `name` names the mock itself when it is passed to `MagicMock`.
     m.file.name = 'a.mp4'
@@ -171,6 +256,8 @@ def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
                 sender_id=senders[i - 1],
                 reply_to=None,
                 file=None,
+                media=None,
+                action=None,
                 message='',
             )
             for i in range(top - 1, max(top - 1 - kwargs['limit'], 0), -1)

@@ -1,7 +1,7 @@
 import base64
 import json
 
-from datetime import datetime  # noqa: TC003
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
 
 from bot import bot
@@ -134,6 +134,23 @@ def named(name: str | None, username: str | None, id: int | None) -> Fields:
     elif id == USER_ID:
         fields['role'] = 'owner'
     return fields
+
+
+def raw(v: object) -> object:
+    '''`v`, the `to_dict` of a Telegram object, as JSON with its texts visible.'''
+    match v:
+        case dict():
+            return {k: raw(x) for k, x in v.items()}
+        case list() | tuple():
+            return [raw(x) for x in v]
+        case str():
+            return visible(v)
+        case bytes():
+            return v.hex()
+        case datetime():
+            return stamp(v)
+        case _:
+            return v
 
 
 def media(kind: str, mime: str | None, name: str | None) -> Fields:

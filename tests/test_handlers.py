@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from telegram import Message
 from telegram.constants import ChatType
 
 from inoue import handlers, sticker, voice, ytdlp
@@ -16,7 +15,7 @@ from inoue.sticker import StickerRequest
 from inoue.voice import VoiceRequest
 from inoue.voice_args import VoiceArgs, parse_voice_args
 
-from .fakes import HOST, VISITOR, FakeResponder
+from .fakes import HOST, VISITOR, FakeResponder, blank
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -55,32 +54,25 @@ def run_ytdlp(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return run_ytdlp
 
 
-def _no_media(msg: Message | MagicMock):
-    msg.document = msg.audio = msg.video = msg.voice = None
-    msg.sticker = msg.animation = msg.video_note = None
-    msg.photo = ()
-
-
 def _private(text: str) -> FakeResponder:
     rs = FakeResponder(text)
     msg = rs.get_message()
     msg.chat.type = ChatType.PRIVATE
     msg.via_bot = None
     msg.forward_origin = None
-    _no_media(msg)
     return rs
 
 
 def _voice() -> MagicMock:
     replied = MagicMock(name='voice message')
-    _no_media(replied)
+    blank(replied)
     replied.voice = MagicMock(name='voice', duration=3)
     return replied
 
 
 def _photo() -> MagicMock:
     replied = MagicMock(name='photo message')
-    _no_media(replied)
+    blank(replied)
     replied.photo = (MagicMock(name='photo', width=512, height=512),)
     return replied
 
@@ -298,7 +290,7 @@ async def test_host_rembg_in_a_guest_chat_converts_the_sticker(
 
 def reply_to_answer(text: str, *, caption: bool = False) -> FakeResponder:
     answer = MagicMock(name='answer', text=None, caption=None)
-    _no_media(answer)
+    blank(answer)
     if caption:
         answer.photo = [MagicMock(name='photo')]
         answer.caption = 'an answer'
@@ -326,7 +318,7 @@ async def test_host_sticker_in_reply_to_a_converted_sticker_converts_it(
     make_sticker: AsyncMock, claude: AsyncMock
 ):
     converted = MagicMock(name='converted', text=None, caption='😴')
-    _no_media(converted)
+    blank(converted)
     converted.document = MagicMock(name='document', mime_type='image/gif')
     converted.from_user.id = handlers.bot.bot.id
     converted.chat_id = 42
@@ -433,15 +425,30 @@ async def test_host_text_in_ai_mode_asks_for_no_conversion(
 
 
 @pytest.mark.usefixtures('ai_mode')
-@pytest.mark.parametrize('media', ['voice', 'photo'])
-async def test_host_media_without_text_in_ai_mode_is_left_alone(
-    convert: AsyncMock, make_sticker: AsyncMock, claude: AsyncMock, media: str
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        ('voice', MagicMock(name='voice', duration=3)),
+        ('photo', (MagicMock(name='photo', width=512, height=512),)),
+        ('location', MagicMock(name='location')),
+    ],
+)
+async def test_host_content_without_text_in_ai_mode_goes_to_claude(
+    convert: AsyncMock, make_sticker: AsyncMock, claude: AsyncMock, field: str, value: object
 ):
     rs = _private('')
-    setattr(rs.get_message(), media, getattr(_photo() if media == 'photo' else _voice(), media))
+    setattr(msg := rs.get_message(), field, value)
     await handle_msg(rs)
     convert.assert_not_called()
     make_sticker.assert_not_called()
+    claude.assert_awaited_once_with(rs, msg, '')
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_host_service_message_in_ai_mode_stays_out_of_claude(claude: AsyncMock):
+    rs = _private('')
+    rs.get_message().pinned_message = MagicMock(name='pinned')
+    await handle_msg(rs)
     claude.assert_not_called()
     assert rs.replies == []
 

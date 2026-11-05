@@ -260,3 +260,31 @@ async def test_the_media_tool_saves_the_file_beside_what_it_shows(
     ]
     assert content[0] == {'type': 'text', 'text': f'Saved at ~/media/{USER_ID}_1.jpg.'}
     assert content[1]['type'] == 'image'
+
+
+LOCATION = {'latitude': 35.7, 'longitude': 139.7}
+
+
+@pytest.mark.parametrize(
+    ('extra', 'shown'),
+    [
+        ({'dice': {'emoji': '🎲', 'value': 6}}, {'dice': {'emoji': '🎲', 'value': 6}}),
+        (
+            {
+                'location': LOCATION,
+                'venue': {'location': LOCATION, 'title': 'Ca\u200bfe', 'address': 'Ueno'},
+            },
+            {
+                'location': LOCATION,
+                'venue': {'location': LOCATION, 'title': 'Cafe', 'address': 'Ueno'},
+            },
+        ),
+        ({'new_chat_title': 'Ne\u200bw'}, {'new_chat_title': 'New'}),
+    ],
+)
+def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
+    extra: dict[str, object], shown: dict[str, object]
+):
+    fields = history.describe(Message.de_json(message(3) | extra, None), '')
+    del fields['from']
+    assert fields == {'id': 3, 'text': '', **shown}

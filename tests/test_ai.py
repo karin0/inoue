@@ -49,7 +49,7 @@ from inoue.env import USER_ID
 from inoue.history import record
 from inoue.known import Known
 
-from .fakes import FakeResponder, settle, transcript
+from .fakes import FakeResponder, blank, settle, transcript
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Generator
@@ -152,9 +152,6 @@ def guest(text: str) -> tuple[FakeResponder, MagicMock]:
     msg.date = datetime(2026, 11, 4, 4, 10, tzinfo=UTC)
     msg.from_user.full_name = 'Host'
     msg.from_user.username = 'host'
-    msg.photo = ()
-    msg.document = msg.video = msg.audio = msg.voice = None
-    msg.animation = msg.sticker = msg.video_note = None
     msg.quote = msg.forward_origin = None
     return rs, msg
 
@@ -294,6 +291,7 @@ async def test_the_status_names_the_running_tool(monkeypatch: pytest.MonkeyPatch
 async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[FakeClient]):
     rs, msg = guest('!what is\u200b this')
     replied = msg.reply_to_message = MagicMock(name='replied')
+    blank(replied)
     replied.from_user.full_name = 'Gu\u202eest'
     replied.from_user.username = None
     replied.from_user.id = 5

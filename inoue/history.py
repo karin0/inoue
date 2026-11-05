@@ -21,9 +21,11 @@ from telegram import (
     MessageOriginUser,
     PhotoSize,
     Sticker,
+    TelegramObject,
     VideoNote,
     Voice,
 )
+from telegram.constants import MessageType
 
 from bot import bot
 
@@ -41,6 +43,7 @@ from .chat_tools import (
     listing,
     media,
     named,
+    raw,
     saved,
     show,
     stamp,
@@ -58,6 +61,12 @@ if TYPE_CHECKING:
     from .known import Known
 
     type Attachment = Animation | Audio | Document | PhotoSize | Sticker | Video | VideoNote | Voice
+
+
+# The fields of a message that `describe` shows as its `text` and its `media`.
+_SHOWN = frozenset(
+    ('text', 'photo', 'animation', 'document', 'video', 'audio', 'voice', 'sticker', 'video_note')
+)
 
 
 def attachment(m: Message) -> tuple[str, Attachment] | None:
@@ -128,7 +137,20 @@ def describe(m: Message, text: str) -> Fields:
     if (a := attachment(m)) is not None:
         kind, f = a
         fields['media'] = media(kind, *_file(f))
+    for t in MessageType:
+        if t not in _SHOWN and (v := getattr(m, t)):
+            fields[t.value] = raw(_dict(v))
     return fields
+
+
+def _dict(v: object) -> object:
+    match v:
+        case TelegramObject():
+            return v.to_dict()
+        case tuple():
+            return [_dict(x) for x in v]
+        case _:
+            return v
 
 
 def thread(m: Message) -> int:

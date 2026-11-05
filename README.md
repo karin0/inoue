@@ -142,10 +142,11 @@ In a guest message, a text that asks for a conversion keeps its usual handling
 too: a bare mention, a URL alone or followed by `q`, which downloads the video, a
 URL followed by `voice` or by the parameters of a voice conversion, the
 parameters of a voice conversion in reply to audio or video, and the `rembg` of
-a sticker conversion. In AI mode only commands convert, every text goes to
-Claude, and a message without text starts no turn, so the next turn finds it
-among the missed messages. Either way, a reply to a recent answer continues the
-conversation, so a message with text or media takes its media to Claude as well.
+a sticker conversion. A guest message that replies to a recent answer continues
+the conversation, so it goes to Claude with its media. In AI mode only commands
+convert, and every message with text or content, such as media, a location or a
+poll, goes to Claude, while a service message starts no turn and the next turn
+finds it among the missed messages.
 The answer starts as a status line that names the
 running tool and becomes the answer when the turn ends.
 
@@ -175,7 +176,9 @@ it, since a guest message carries no other context, and it states whether
 commands run in this turn. It also lists the latest messages
 of the chat since the one that the session's last successful turn answered,
 which `AiSession` records, so a turn that allows the shell reaches them too. The
-chat tool returns JSON as well. Every name and text that people wrote stays
+chat tool returns JSON as well, and it shows content other than text and files,
+such as a location, a poll or a service message, as the JSON that the Bot API
+or Telethon gives for it. Every name and text that people wrote stays
 inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
 sender ids, so no text or display name can forge a message or a role.
 

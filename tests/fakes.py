@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 from telegram import Message
+from telegram.constants import MessageAttachmentType, MessageType
 
 from bot import EditHandle, Responder, env
 from inoue.ctx import Sender, use_context
@@ -70,6 +71,19 @@ class FakeEditHandle(EditHandle):
         return self._responder
 
 
+def blank(msg: MagicMock):
+    '''Leaves the mocked `msg` without content and outside an album, where its
+    `effective_attachment` follows the attributes that a test sets.'''
+    for t in MessageType:
+        setattr(msg, t, None)
+    msg.photo = ()
+    msg.caption = msg.media_group_id = None
+    # A mock's class belongs to that mock alone.
+    type(msg).effective_attachment = property(
+        lambda m: next((v for t in MessageAttachmentType if (v := getattr(m, t))), None)
+    )
+
+
 class FakeResponder(Responder):
     '''Records every reply, and answers each one with `handle`, a handle on
     the message this responder wraps.'''
@@ -79,11 +93,11 @@ class FakeResponder(Responder):
     def __init__(self, text: str = '', *, message_id: int | None = None):
         super().__init__()
         self._msg = msg = MagicMock(name='message', spec=Message)
+        blank(msg)
         msg.chat_id = 0
         msg.message_id = next(_message_ids) if message_id is None else message_id
         msg.message_thread_id = None
         msg.text = text
-        msg.caption = None
         msg.reply_to_message = None
         msg.forum_topic_created = None
         msg.sender_chat = None
