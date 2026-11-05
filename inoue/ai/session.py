@@ -277,7 +277,7 @@ async def _turn(
                     # the later messages, while `post_tokens` estimates only
                     # the messages that remain.
                     log.info(
-                        'ai: %s: compacted (%s): %s -> %s tokens',
+                        'ai: %s: compacted (%s): %s tokens of context -> %s tokens of messages',
                         data['session_id'],
                         cause,
                         stats['pre_tokens'],

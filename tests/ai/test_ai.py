@@ -224,7 +224,9 @@ async def test_an_idle_session_compacts_a_large_context_and_resumes_later(
     assert clients[0].texts == ['a', '/compact']
     assert clients[0].disconnected
     tokens = ai.COMPACT_TOKENS + 1
-    assert compactions(caplog) == [f'ai: sid: compacted (idle): {tokens} -> {tokens // 2} tokens']
+    assert compactions(caplog) == [
+        f'ai: sid: compacted (idle): {tokens} tokens of context -> {tokens // 2} tokens of messages'
+    ]
 
     await ask('b')
     assert clients[1].options.resume == stored_session()
@@ -821,7 +823,9 @@ async def test_a_compaction_is_logged_with_its_cause_and_tokens(
     else:
         rs, msg = guest(text)
         await handle_compact(rs, msg)
-    assert compactions(caplog) == [f'ai: sid: compacted ({cause}): 800 -> 400 tokens']
+    assert compactions(caplog) == [
+        f'ai: sid: compacted ({cause}): 800 tokens of context -> 400 tokens of messages'
+    ]
 
 
 async def test_compact_fails_loud_when_the_cli_does_not_compact(
