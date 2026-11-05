@@ -239,7 +239,7 @@ Code with its hooks, sees a secret.
 | `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |
 | `DOC_OVERRIDE_DIR`, `DOC_SEARCH_PATH` | file lookup for documents, the second colon-separated |
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
-| `AI_CWD` | working directory of Claude's sessions and commands, which enables Claude and must hold `.claude/settings.json` |
+| `AI_CWD` | working directory of Claude's sessions and commands, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
 | `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three enabling Claude's chat tools outside the private chat of `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |

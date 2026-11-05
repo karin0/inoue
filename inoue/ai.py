@@ -55,7 +55,9 @@ if TYPE_CHECKING:
     from claude_agent_sdk import ContextUsageResponse, McpServerConfig
 
 CLAUDE = shutil.which('claude')
-CWD = os.environ.get('AI_CWD')
+# inoue shows Claude the paths under this directory, and Claude runs in it,
+# while `/session` prints it for a shell that runs anywhere.
+CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd)
 
 # The prompt cache lives for an hour, so a session closed before then compacts
 # its context on cached reads.
