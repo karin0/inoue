@@ -195,12 +195,28 @@ class Status:
 
 
 async def _turn(
-    client: ClaudeSDKClient, prompt: str, see: Callable[[Event], Awaitable[None]]
+    client: ClaudeSDKClient,
+    prompt: str,
+    see: Callable[[Event], Awaitable[None]],
+    *,
+    cause: str = 'auto',
 ) -> str:
+    '''Runs a turn of `prompt`, and logs a compaction in it as one that `cause`
+    started.'''
     await client.query(prompt)
     async with asyncio.timeout(TURN_SECS):
         async for m in client.receive_response():
             match m:
+                case SystemMessage(subtype='compact_boundary', data=data):
+                    stats = data['compact_metadata']
+                    log.info(
+                        'ai: %s: compacted (%s): %s -> %s tokens',
+                        data['session_id'],
+                        cause,
+                        stats['pre_tokens'],
+                        stats.get('post_tokens'),
+                    )
+                    await see(m)
                 case ResultMessage(is_error=True):
                     raise RuntimeError(f'{m.subtype}: {m.errors or m.result}')
                 case ResultMessage(result=result):
@@ -210,7 +226,7 @@ async def _turn(
     raise RuntimeError('Claude Code ended the turn without a result')
 
 
-async def _compact(client: ClaudeSDKClient) -> str | None:
+async def _compact(client: ClaudeSDKClient, cause: str) -> str | None:
     '''Returns the result of the turn when it did not compact. The CLI reports a
     failed compaction, such as one over the usage limit, only in the transcript.'''
     compacted = False
@@ -219,7 +235,7 @@ async def _compact(client: ClaudeSDKClient) -> str | None:
         nonlocal compacted
         compacted |= isinstance(event, SystemMessage) and event.subtype == 'compact_boundary'
 
-    result = await _turn(client, '/compact', see)
+    result = await _turn(client, '/compact', see, cause=cause)
     return None if compacted else result
 
 
@@ -326,7 +342,7 @@ class Session:
 
         async def compact(client: ClaudeSDKClient) -> tuple[int, int]:
             before = (await client.get_context_usage())['totalTokens']
-            if (result := await _compact(client)) is not None:
+            if (result := await _compact(client, 'command')) is not None:
                 raise RuntimeError(f'not compacted: {result}')
             return before, (await client.get_context_usage())['totalTokens']
 
@@ -391,7 +407,7 @@ class Session:
             if (
                 compact
                 and (await client.get_context_usage())['totalTokens'] > COMPACT_TOKENS
-                and (result := await _compact(client)) is not None
+                and (result := await _compact(client, 'idle')) is not None
             ):
                 log.warning('ai: %s: not compacted: %r', self._id, result)
         finally:

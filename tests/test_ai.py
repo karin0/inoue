@@ -66,7 +66,8 @@ DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
 class FakeClient:
     '''Answers each turn after `gate` opens, and fails a turn whose text is
     "fail". `texts` records the text of each turn, or the prompt itself when it is
-    a command. `/compact` compacts when `compacts` is set.'''
+    a command. `/compact` compacts when `compacts` is set, and a turn whose text
+    is "full" compacts as the CLI does when the context fills up.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
@@ -92,9 +93,13 @@ class FakeClient:
     ) -> AsyncIterator[AssistantMessage | SystemMessage | ResultMessage]:
         await self.gate.wait()
         text = self.texts[-1]
-        if text == '/compact' and self.compacts:
+        if text == '/compact' and self.compacts or text == 'full':
+            before = self.tokens
             type(self).tokens //= 2
-            yield SystemMessage('compact_boundary', {})
+            stats = {'trigger': 'manual', 'pre_tokens': before, 'post_tokens': self.tokens}
+            yield SystemMessage(
+                'compact_boundary', {'session_id': 'sid', 'compact_metadata': stats}
+            )
         yield AssistantMessage([ToolUseBlock('1', 'mcp__telegram__chat', {})], 'model')
         failed = text == 'fail'
         yield ResultMessage(
@@ -203,14 +208,17 @@ async def test_turns_of_a_session_wait_for_the_previous_answer(
 
 
 async def test_an_idle_session_compacts_a_large_context_and_resumes_later(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, clients: list[FakeClient]
 ):
+    caplog.set_level('INFO')
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
     await ask('a')
     await settle()
     assert clients[0].texts == ['a', '/compact']
     assert clients[0].disconnected
+    tokens = ai.COMPACT_TOKENS + 1
+    assert compactions(caplog) == [f'ai: sid: compacted (idle): {tokens} -> {tokens // 2} tokens']
 
     await ask('b')
     assert clients[1].options.resume == stored_session()
@@ -693,6 +701,25 @@ async def test_compact_compacts_the_session_now(
     await handle_compact(rs, msg)
     assert clients[0].texts == ['a', '/compact']
     assert rs.replies == [('Compacted 800 tokens to 400.', None, None)]
+
+
+def compactions(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if 'compacted (' in r.getMessage()]
+
+
+@pytest.mark.parametrize(('text', 'cause'), [('full', 'auto'), ('/compact', 'command')])
+async def test_a_compaction_is_logged_with_its_cause_and_tokens(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, text: str, cause: str
+):
+    caplog.set_level('INFO')
+    monkeypatch.setattr(FakeClient, 'tokens', 800)
+    await ask('a')
+    if text == 'full':
+        await ask(text)
+    else:
+        rs, msg = guest(text)
+        await handle_compact(rs, msg)
+    assert compactions(caplog) == [f'ai: sid: compacted ({cause}): 800 -> 400 tokens']
 
 
 async def test_compact_fails_loud_when_the_cli_does_not_compact(
