@@ -714,6 +714,8 @@ def test_every_turn_has_the_same_tools():
     }
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
     assert options.settings == '/ai/.claude/settings.json'
+    # A tool result appears twice in a line, with its image in base64.
+    assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
 
 
 @pytest.mark.parametrize(('chat_id', 'public'), [(USER_ID, False), (CHAT_ID, True)])

@@ -37,7 +37,7 @@ from bot import (
 from bot.payload import payload_has_input
 
 from . import shell
-from .chat_tools import SERVER, TOOLS, Fields, History, named, stamp
+from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, named, stamp
 from .db import db
 from .env import MAX_TEXT_LENGTH, USER_ID
 from .history import Record, describe, reply, thread
@@ -150,6 +150,9 @@ def _options(
         strict_mcp_config=True,
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         permission_mode='dontAsk',
+        # The CLI writes a tool result twice in one line of its output, and an
+        # image in it as base64.
+        max_buffer_size=3 * IMAGE_LIMIT,
         # The settings run the owner's hooks, which `--restricted` keeps along
         # with the settings passed here while it ignores every settings and
         # `CLAUDE.md` file that it would find by itself.
