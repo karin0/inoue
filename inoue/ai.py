@@ -272,6 +272,10 @@ async def _turn(
             match m:
                 case SystemMessage(subtype='compact_boundary', data=data):
                     stats = data['compact_metadata']
+                    # `pre_tokens` adds the usage of the last API call, which
+                    # holds the system prompt and the tools, to an estimate of
+                    # the later messages, while `post_tokens` estimates only
+                    # the messages that remain.
                     log.info(
                         'ai: %s: compacted (%s): %s -> %s tokens',
                         data['session_id'],
