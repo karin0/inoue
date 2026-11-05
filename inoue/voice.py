@@ -18,7 +18,6 @@ from bot import (
     create_task,
     escape,
 )
-from bot.inline_responder import InlineResponder
 
 from .ctx import get_context
 from .ffmpeg import encode_voice
@@ -197,7 +196,7 @@ class VoiceRequest:
 def convert(rs: Responder, req: VoiceRequest) -> Awaitable[None]:
     # No `InputMediaVoice` exists, so the voice cannot be edited onto an inline
     # message, and a guest message waits to send the voice alone once it is ready.
-    if isinstance(rs, InlineResponder) and rs.can_defer():
+    if rs.can_defer():
         return rs.defer_until(_convert(rs, req, finish=False))
     return _convert(rs, req, finish=True)
 

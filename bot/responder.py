@@ -99,6 +99,15 @@ class Responder(Protocol):
         '''Whether a reply can carry `media`.'''
         return True
 
+    def can_defer(self) -> bool:
+        '''Whether `defer_until` can hold the replies back.'''
+        return False
+
+    def defer_until[T](self, coro: Awaitable[T]) -> Awaitable[T]:
+        '''Holds the replies back until `coro` finishes and emits them at once,
+        which only a responder that `can_defer` does.'''
+        raise TypeError(f'Cannot defer: {self}')
+
     def get_message(self) -> Message | None:
         '''The incoming message, absent for a callback on an inline message and
         for a chosen inline result.'''
