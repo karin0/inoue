@@ -79,7 +79,7 @@ COMPACT_TOKENS = 20_000
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
-SHELL_MARK = '!'
+SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 
 _PERSONA = f'''You are a Telegram bot that answers your owner in chats you are not a \
 member of. When your owner mentions you in a message there, Telegram delivers it to you \
@@ -528,8 +528,8 @@ def _session(chat_id: int, *, create: bool) -> Session | None:
 
 
 async def handle_ai(rs: Responder, msg: Message, text: str):
-    if shell := text.startswith(SHELL_MARK):
-        text = text.removeprefix(SHELL_MARK).lstrip()
+    if shell := text.startswith(SHELL_MARKS):
+        text = text[1:].lstrip()
     status = Status(await rs.reply('…'))
     s = _session(msg.chat_id, create=True)
     assert s is not None

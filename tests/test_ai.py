@@ -489,8 +489,9 @@ async def test_a_turn_without_the_shell_describes_media_without_downloading(
     }
 
 
+@pytest.mark.parametrize('mark', ['!', '\N{FULLWIDTH EXCLAMATION MARK}'])
 async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], mark: str
 ):
     allowed: list[bool] = []
 
@@ -505,7 +506,7 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
-    await ask('! a')
+    await ask(f'{mark} a')
     await ask('b')
     (client,) = clients
     assert client.texts == ['a', 'b']
