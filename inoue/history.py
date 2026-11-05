@@ -152,8 +152,8 @@ def describe(m: Message, text: str) -> Fields:
         fields['forwarded_from'] = named(*origin)
     if (a := attachment(m)) is not None:
         kind, f = a
-        pack = f.set_name if isinstance(f, Sticker) else None
-        fields['media'] = media(kind, *_file(f), pack, _seconds(f))
+        emoji, pack = (f.emoji, f.set_name) if isinstance(f, Sticker) else (None, None)
+        fields['media'] = media(kind, *_file(f), emoji=emoji, pack=pack, seconds=_seconds(f))
     for t in MessageType:
         if t not in _SHOWN and (v := getattr(m, t)):
             fields[t.value] = raw(_dict(v))

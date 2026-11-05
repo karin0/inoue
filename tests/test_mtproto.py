@@ -519,7 +519,7 @@ def sticker_message(id: int, sticker_set: object) -> MagicMock:
         photo=None,
         gif=None,
         sticker=MagicMock(id=id),
-        file=MagicMock(mime_type='image/webp', sticker_set=sticker_set),
+        file=MagicMock(mime_type='image/webp', sticker_set=sticker_set, emoji='🥰'),
         action=None,
     )
     m.file.name = None
@@ -551,14 +551,14 @@ def sticker_reader(*messages: MagicMock) -> mtproto.Mtproto:
     return reader
 
 
-async def test_a_history_entry_shows_the_pack_of_a_sticker_that_it_looks_up_once(
+async def test_a_history_entry_shows_the_emoji_and_the_pack_of_a_sticker_looking_the_pack_up_once(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     reader = sticker_reader(sticker_message(4, CATS), sticker_message(5, CATS))
     missed, _ = await reader.chat(42).missed(0, 6)
     assert [m['media'] for m in missed] == [
-        {'kind': 'sticker', 'mime': 'image/webp', 'pack': 'cats_by_bot'}
+        {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰', 'pack': 'cats_by_bot'}
     ] * 2
     (call,) = cast('MagicMock', reader.client).call_args_list
     assert call.args[0].stickerset == CATS

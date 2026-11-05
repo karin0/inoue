@@ -361,13 +361,19 @@ STICKER = {
     'is_video': False,
     'type': 'regular',
     'set_name': 'cats_by_bot',
+    'emoji': '🥰',
 }
 
 
-async def test_an_entry_shows_the_pack_of_a_sticker():
+async def test_an_entry_shows_the_emoji_and_the_pack_of_a_sticker():
     receive(message(1, sticker=STICKER))
     (entry,) = await read({})
-    assert entry['media'] == {'kind': 'sticker', 'mime': 'image/webp', 'pack': 'cats_by_bot'}
+    assert entry['media'] == {
+        'kind': 'sticker',
+        'mime': 'image/webp',
+        'emoji': '🥰',
+        'pack': 'cats_by_bot',
+    }
 
 
 @pytest.mark.parametrize(
