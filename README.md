@@ -138,7 +138,7 @@ in the CLI. The session runs in Claude Code's restricted mode, which loads no
 settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
-whole chat and show its senders' profile photos over MTProto as `USER_ID` through
+whole chat and show its senders' profiles over MTProto as `USER_ID` through
 `inoue/mtproto.py`, and run commands through
 `inoue/shell.py`. The tools stay the same in every turn, since a change in them
 would invalidate the prompt cache, and the shell tool runs a command only in a

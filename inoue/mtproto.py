@@ -6,8 +6,16 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 from telethon import TelegramClient
+from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import Channel, PeerUser, User
-from telethon.utils import get_display_name, get_peer, get_peer_id
+from telethon.utils import (
+    get_display_name,
+    get_input_channel,
+    get_input_user,
+    get_peer,
+    get_peer_id,
+)
 
 from bot import bot
 
@@ -22,6 +30,7 @@ if TYPE_CHECKING:
     from telethon.hints import EntityLike
     from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
+    from telethon.tl.types import TypeInputChannel
 
     from .known import Known
 
@@ -35,7 +44,7 @@ IMAGE_LIMIT = 5 << 20
 TEXT_LIMIT = 100_000
 
 SERVER = 'telegram'
-TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'avatar'))
+TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'profile'))
 
 type ToolResult = dict[str, Any]
 type Fields = dict[str, object]
@@ -186,6 +195,28 @@ class Mtproto:
             raise ValueError(f'Message {message_id} has no sender.')
         return peer
 
+    async def _profile(self, sender: EntityLike) -> Fields:
+        fields: Fields = {}
+        if not isinstance(get_peer(sender), PeerUser):
+            # pyright infers `None` from the end of the unannotated helper, which raises there.
+            channel = cast('TypeInputChannel', get_input_channel(sender))
+            r = await self.client(GetFullChannelRequest(channel))
+            if about := r.full_chat.about:
+                fields['bio'] = visible(about)
+            return fields
+        r = await self.client(GetFullUserRequest(get_input_user(sender)))
+        full = r.full_user
+        if full.about:
+            fields['bio'] = visible(full.about)
+        if (b := full.birthday) is not None:
+            fields['birthday'] = (
+                f'{b.year}-{b.month:02}-{b.day:02}' if b.year else f'{b.month:02}-{b.day:02}'
+            )
+        if (cid := full.personal_channel_id) is not None:
+            c = next(c for c in r.chats if isinstance(c, Channel) and c.id == cid)
+            fields['personal_channel'] = named(c.title, c.username, None)
+        return fields
+
     def server(self, chat_id: int, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
         client = self.client
 
@@ -265,21 +296,25 @@ class Mtproto:
             return _error(f'Unsupported media type: {mime or "unknown"}.')
 
         @tool(
-            'avatar',
-            'Show the profile photo of the sender of a message in the current chat.',
+            'profile',
+            'Show the profile of the sender of a message, with their profile photo.',
             MessageArgs,
         )
-        async def avatar(args: MessageArgs) -> ToolResult:
+        async def profile(args: MessageArgs) -> ToolResult:
             sender = await self._sender(chat_id, args['message_id'])
+            fields = await self._profile(sender)
+            content: list[Fields] = [
+                {'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}
+            ]
             # Telethon documents `bytes` as a `file` that returns the photo itself,
             # which its annotations leave out.
             data = cast('bytes | None', await client.download_profile_photo(sender, bytes))  # pyright: ignore[reportArgumentType]
-            if data is None:
-                return _error('The sender has no profile photo.')
             # Telegram keeps profile photos at 640 pixels or less, far below `IMAGE_LIMIT`.
-            return _image(data, 'image/jpeg')
+            if data is not None:
+                content += _image(data, 'image/jpeg')['content']
+            return {'content': content}
 
-        return create_sdk_mcp_server(SERVER, tools=[chat, media, avatar])
+        return create_sdk_mcp_server(SERVER, tools=[chat, media, profile])
 
 
 mtproto = (

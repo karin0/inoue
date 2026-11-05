@@ -6,7 +6,21 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from telethon.tl.types import InputPeerChannel, InputPeerUser, User
+from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.users import GetFullUserRequest
+from telethon.tl.types import (
+    Birthday,
+    Channel,
+    InputChannel,
+    InputPeerChannel,
+    InputPeerUser,
+    InputUser,
+    PeerNotifySettings,
+    PeerSettings,
+    User,
+    UserFull,
+)
+from telethon.tl.types.users import UserFull as UserFullResult
 
 from inoue import mtproto
 from inoue.env import USER_ID
@@ -99,15 +113,16 @@ def tools(
     client: MagicMock,
     chat: object = None,
     known: Known = NOTHING,
+    sender: object = SENDER,
 ) -> dict[str, SdkMcpTool[Any]]:
     '''The tools of the server for chat 42, read by Telethon through `client`,
-    where message 5 was sent by `SENDER`. `get_input_entity` returns `chat`, and
+    where message 5 was sent by `sender`. `get_input_entity` returns `chat`, and
     the session's context holds `known`.'''
     monkeypatch.setattr(mtproto, 'create_sdk_mcp_server', lambda _name, tools: tools)
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=chat)
-    sent = MagicMock(get_input_sender=AsyncMock(return_value=SENDER))
+    sent = MagicMock(get_input_sender=AsyncMock(return_value=sender))
     client.get_messages = AsyncMock(side_effect=lambda _chat, ids: sent if ids == 5 else None)
 
     async def read() -> Known:
@@ -202,25 +217,57 @@ async def test_the_chat_tool_refers_to_a_message_that_the_context_holds(
     assert json.loads(content[0]['text'])[1] == {'id': 2}
 
 
-async def test_the_avatar_tool_shows_the_profile_photo_of_a_sender(
+async def test_the_profile_tool_shows_what_a_user_set_and_their_photo(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    client = MagicMock(download_profile_photo=AsyncMock(return_value=b'jpeg'))
-    avatar = tools(monkeypatch, client)['avatar']
-    assert await avatar.handler({'message_id': 5}) == {
-        'content': [{'type': 'image', 'data': 'anBlZw==', 'mimeType': 'image/jpeg'}]
+    channel = MagicMock(spec=Channel, id=6, title='Bob\u200b\u2019s', username='bobs')
+    full = UserFullResult(
+        full_user=UserFull(
+            id=9,
+            settings=PeerSettings(),
+            notify_settings=PeerNotifySettings(),
+            common_chats_count=0,
+            about='cat\u200b person',
+            birthday=Birthday(day=2, month=1),
+            personal_channel_id=6,
+        ),
+        chats=[MagicMock(spec=Channel, id=5), channel],
+        users=[],
+    )
+    client = MagicMock(
+        side_effect=AsyncMock(return_value=full),
+        download_profile_photo=AsyncMock(return_value=b'jpeg'),
+    )
+    profile = tools(monkeypatch, client)['profile']
+    assert await profile.handler({'message_id': 5}) == {
+        'content': [
+            {
+                'type': 'text',
+                'text': '{"bio": "cat person", "birthday": "01-02", '
+                '"personal_channel": {"name": "Bob\u2019s", "username": "bobs"}}',
+            },
+            {'type': 'image', 'data': 'anBlZw==', 'mimeType': 'image/jpeg'},
+        ]
     }
+    assert client.call_args.args == (GetFullUserRequest(InputUser(9, 0)),)
     client.download_profile_photo.assert_awaited_once_with(SENDER, bytes)
 
 
-async def test_the_avatar_tool_reports_a_sender_without_a_profile_photo(
+async def test_the_profile_tool_shows_the_bio_of_a_channel_without_a_photo(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    client = MagicMock(download_profile_photo=AsyncMock(return_value=None))
-    assert (await tools(monkeypatch, client)['avatar'].handler({'message_id': 5}))['is_error']
+    client = MagicMock(
+        side_effect=AsyncMock(return_value=MagicMock(full_chat=MagicMock(about='news'))),
+        download_profile_photo=AsyncMock(return_value=None),
+    )
+    profile = tools(monkeypatch, client, sender=InputPeerChannel(3, 0))['profile']
+    assert await profile.handler({'message_id': 5}) == {
+        'content': [{'type': 'text', 'text': '{"bio": "news"}'}]
+    }
+    assert client.call_args.args == (GetFullChannelRequest(InputChannel(3, 0)),)
 
 
-async def test_the_avatar_tool_fails_on_a_missing_message(monkeypatch: pytest.MonkeyPatch):
-    avatar = tools(monkeypatch, MagicMock())['avatar']
+async def test_the_profile_tool_fails_on_a_missing_message(monkeypatch: pytest.MonkeyPatch):
+    profile = tools(monkeypatch, MagicMock())['profile']
     with pytest.raises(ValueError, match='No message 6'):
-        await avatar.handler({'message_id': 6})
+        await profile.handler({'message_id': 6})
