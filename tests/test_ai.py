@@ -364,7 +364,7 @@ async def test_missed_leaves_out_the_message_that_reply_to_holds(
     assert 'missed' not in prompt
 
 
-async def test_a_turn_refers_to_the_messages_that_the_context_holds(
+async def test_a_turn_refers_to_the_messages_that_the_context_holds_and_misses_no_answer(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
 ):
     monkeypatch.setattr(ai, 'mtproto', FakeMtproto())
@@ -385,7 +385,8 @@ async def test_a_turn_refers_to_the_messages_that_the_context_holds(
         ),
         ('assistant', [{'type': 'text', 'text': 'answer to a'}]),
     )
-    monkeypatch.setattr(FakeMtproto, 'missed', AsyncMock(return_value=([missed], False)))
+    answer = {'id': a.message_id + 3, 'from': {'name': 'Bot', 'role': 'bot'}, 'text': 'answer to a'}
+    monkeypatch.setattr(FakeMtproto, 'missed', AsyncMock(return_value=([missed, answer], False)))
     rs, msg = guest('b')
     _, msg.reply_to_message = guest('answer to a')
     msg.reply_to_message.message_id = a.message_id + 2
