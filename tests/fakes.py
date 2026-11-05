@@ -33,9 +33,10 @@ _message_ids = itertools.count(10, 10)
 
 class FakeEditHandle(EditHandle):
     '''Records each edit in `edits`, the media of an edit that has one in
-    `media`, and whether the reply was deleted in `deleted`.'''
+    `media`, and whether the reply was deleted in `deleted`, and returns
+    `message` as the message it sent.'''
 
-    __slots__ = ('_key', '_responder', 'edits', 'media', 'deleted')
+    __slots__ = ('_key', '_responder', 'edits', 'media', 'deleted', 'message')
 
     def __init__(self, key: str, responder: Responder | None) -> None:
         self._key = key
@@ -43,6 +44,7 @@ class FakeEditHandle(EditHandle):
         self.edits: list[Sent] = []
         self.media: list[MediaPayload] = []
         self.deleted = False
+        self.message: Message | None = None
 
     async def edit(
         self,
@@ -72,6 +74,9 @@ class FakeEditHandle(EditHandle):
 
     def get_message_key(self) -> str:
         return self._key
+
+    def get_message(self) -> Message | None:
+        return self.message
 
     def as_responder(self) -> Responder | None:
         return self._responder

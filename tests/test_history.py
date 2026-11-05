@@ -15,8 +15,9 @@ from bot.request import Request
 from inoue import chat_tools, history
 from inoue.db import db
 from inoue.env import USER_ID
-from inoue.known import Known
+from inoue.known import Known, _messages
 from inoue.mtproto import Mtproto
+from inoue.send import send_tool
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -388,6 +389,17 @@ STICKER = {
     'set_name': 'cats_by_bot',
     'emoji': '🥰',
 }
+
+
+async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Path):
+    respond(m := message(2, sender=BOT, sticker=STICKER))
+    (tmp_path / 'a.webp').write_bytes(b'webp')
+    deliver = AsyncMock(return_value=Message.de_json(m, None))
+    tool = send_tool(str(tmp_path), USER_ID, None, lambda: False, deliver)
+    result = await tool.handler({'path': 'a.webp'})
+    described = json.loads(result['content'][0]['text'])
+    known = Known({}, {id: (text, media) for id, text, media in _messages(described)})
+    assert await read({}, known=known) == [{'id': 2}]
 
 
 async def test_an_entry_shows_the_emoji_and_the_pack_of_a_sticker():

@@ -1,3 +1,4 @@
+import json
 import mimetypes
 
 from pathlib import Path
@@ -17,6 +18,7 @@ from bot import (
 
 from . import packs
 from .chat_tools import ToolResult, error
+from .history import describe
 from .log import log
 from .text import tilde
 
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from claude_agent_sdk import SdkMcpTool
+    from telegram import Message
 
     from .chat_tools import History
 
@@ -53,7 +56,7 @@ def send_tool(
     chat_id: int,
     history: History | None,
     allowed: Callable[[], bool],
-    deliver: Callable[[Mapping[str, object], MediaPayload], Awaitable[None]],
+    deliver: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
 ) -> SdkMcpTool[SendArgs]:
     root = Path(cwd).resolve()
 
@@ -70,11 +73,10 @@ def send_tool(
 
     @tool(
         'send',
-        'Send media to the chat: a file on the host by its '
-        '`path`, absolute or relative to your working directory, where the file must lie in '
-        'a turn without the shell, the media of a message by its `message_id`, or a sticker '
-        'that the stickers tool shows, as `<pack>/<number>`. Telegram shows a WebP file as a '
-        'sticker.',
+        'Send media to the chat: a file on the host by its `path`, absolute or relative to '
+        'your working directory, where the file must lie in a turn without the shell, the '
+        'media of a message by its `message_id`, or a sticker that the stickers tool shows, '
+        'as `<pack>/<number>`. A WebP file is sent as a sticker.',
         SendArgs,
     )
     async def send(args: SendArgs) -> ToolResult:
@@ -89,8 +91,16 @@ def send_tool(
                 media = await packs.sticker(address)
             case _:
                 return error('Give one of `path`, `message_id` and `sticker`.')
-        await deliver(args, media)
+        sent = await deliver(args, media)
         log.info('send: %d: %s', chat_id, args)
-        return {'content': [{'type': 'text', 'text': 'Sent.'}]}
+        # The description lets a later prompt refer to the message by its id, and
+        # only an edit of an inline message, which the Bot API answers with no
+        # message, leaves none to describe.
+        text = (
+            'Edited into the inline message.'
+            if sent is None
+            else json.dumps(describe(sent, ''), ensure_ascii=False)
+        )
+        return {'content': [{'type': 'text', 'text': text}]}
 
     return send

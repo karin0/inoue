@@ -147,7 +147,7 @@ def _options(
     prompt: str,
     history: History | None,
     shell_allowed: Callable[[], bool],
-    send: Callable[[Mapping[str, object], MediaPayload], Awaitable[None]],
+    send: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
 ) -> ClaudeAgentOptions:
@@ -224,7 +224,7 @@ class Reply:
         self._texts.append(text)
         self._sent = True
 
-    async def send(self, args: Mapping[str, object], media: MediaPayload):
+    async def send(self, args: Mapping[str, object], media: MediaPayload) -> Message | None:
         '''Sends `media` for the send call with `args`. The CLI writes the call
         before it runs the tool, but the SDK runs the tool beside `see`, which may
         still be sending the texts before the call.'''
@@ -233,8 +233,9 @@ class Reply:
             self._sends.remove(args)
         if not self._rs.takes_media(media):
             raise ValueError('This answer is one inline message, which carries at most one media.')
-        await self._rs.reply(media=media)
+        handle = await self._rs.reply(media=media)
         self._sent = True
+        return handle.get_message()
 
     async def finish(self):
         # The answer to a guest message joins every text into one message.
@@ -403,7 +404,7 @@ class Session:
 
         await self._use(turn)
 
-    def _send(self, args: Mapping[str, object], media: MediaPayload) -> Awaitable[None]:
+    def _send(self, args: Mapping[str, object], media: MediaPayload) -> Awaitable[Message | None]:
         # The send tool runs only inside a turn.
         assert self._reply is not None
         return self._reply.send(args, media)

@@ -282,6 +282,10 @@ class EditHandle(Protocol):
     def get_message_key(self) -> str | None:
         return None
 
+    def get_message(self) -> Message | None:
+        '''The message that this handle sent, as the Bot API returned it.'''
+        return None
+
     def as_responder(self) -> Responder | None:
         return None
 

@@ -140,6 +140,9 @@ class MessageEditHandle(BotEditHandle[Message | Literal[False]]):
             f'msg={self._msg!r})'
         )
 
+    def get_message(self) -> Message | None:
+        return self._msg
+
     def as_responder(self) -> MessageResponder | None:
         if self._msg is not None:
             return MessageResponder(self._msg)

@@ -54,3 +54,9 @@ async def test_not_modified_yields_false_only_when_allowed(bot: MagicMock):
 async def test_edit_without_content_is_refused(bot: MagicMock):
     with pytest.raises(TypeError):
         await InlineMessageEditHandle('abc').edit()
+
+
+def test_a_handle_returns_the_message_that_it_sent():
+    sent = MagicMock(spec=Message, text='hi')
+    assert MessageEditHandle.from_message(sent).get_message() is sent
+    assert InlineMessageEditHandle('abc').get_message() is None

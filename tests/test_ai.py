@@ -640,7 +640,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _prompt: str,
         _history: object,
         _allowed: object,
-        send: Callable[[Mapping[str, object], MediaPayload], Awaitable[None]],
+        send: Callable[[Mapping[str, object], MediaPayload], Awaitable[TgMessage | None]],
         _known: object,
         _latest: object,
     ):
@@ -701,6 +701,15 @@ async def test_media_that_a_reply_cannot_take_fails_the_send():
     with pytest.raises(ValueError, match='one inline message'):
         await reply.send(args, STICKER)
     assert rs.output == []
+
+
+async def test_a_send_returns_the_message_that_it_sent():
+    rs, _ = guest('a')
+    rs.handle.message = message = MagicMock(name='message')
+    reply = ai.Reply(rs, CHAT_ID, rs.handle)
+    args = {'sticker': 'cats_by_bot/0'}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await reply.send(args, STICKER) is message
 
 
 def sent(text: str | None, caption: str | None = None, chat_id: int = CHAT_ID) -> MagicMock:

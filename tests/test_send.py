@@ -20,6 +20,8 @@ from inoue.send import payload, send_tool
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
+    from telegram import Message
+
 
 def sticker(i: int) -> Sticker:
     return Sticker(f'f{i}', f'u{i}', 512, 512, False, False, Sticker.REGULAR)
@@ -45,11 +47,11 @@ def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
 
 
 def attacher() -> tuple[
-    list[MediaPayload], Callable[[Mapping[str, object], MediaPayload], Awaitable[None]]
+    list[MediaPayload], Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]]
 ]:
     attached: list[MediaPayload] = []
 
-    async def attach(_args: Mapping[str, object], media: MediaPayload):
+    async def attach(_args: Mapping[str, object], media: MediaPayload) -> None:
         attached.append(media)
 
     return attached, attach
@@ -72,7 +74,9 @@ async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(
     assert [m.content for m in attached] == [cwd / 'a.png']
 
     allowed = True
-    assert not (await tool.handler({'path': str(outside)})).get('is_error')
+    # The Bot API returns no message for an edit of an inline message.
+    result = await tool.handler({'path': str(outside)})
+    assert result['content'][0]['text'] == 'Edited into the inline message.'
     assert not (await tool.handler({'path': 'link.png'})).get('is_error')
     assert [m.content for m in attached] == [cwd / 'a.png', outside, cwd / 'link.png']
 
