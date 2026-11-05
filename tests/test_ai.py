@@ -11,8 +11,10 @@ import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    ContentBlock,
     ResultMessage,
     SystemMessage,
+    TextBlock,
     ToolUseBlock,
 )
 from telegram import (
@@ -28,10 +30,8 @@ from telegram import (
 )
 from telegram import Message as TgMessage
 from telegram.constants import ChatType
-from telegram.error import BadRequest
 
-from bot import MediaPayload, StickerPayload, env
-from bot.payload import open_content
+from bot import MediaPayload, StickerPayload
 from inoue import ai
 from inoue.ai import (
     handle_ai,
@@ -47,12 +47,18 @@ from inoue.db import db
 from inoue.env import USER_ID
 from inoue.history import record
 from inoue.known import Known
-from inoue.send import payload
 
 from .fakes import FakeResponder, blank, settle, transcript
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Coroutine, Generator
+    from collections.abc import (
+        AsyncIterator,
+        Awaitable,
+        Callable,
+        Coroutine,
+        Generator,
+        Mapping,
+    )
     from pathlib import Path
 
 CHAT_ID = 42
@@ -103,6 +109,8 @@ class FakeClient:
             )
         yield AssistantMessage([ToolUseBlock('1', 'mcp__telegram__chat', {})], 'model')
         failed = text == 'fail'
+        if not failed:
+            yield AssistantMessage([TextBlock(f'answer to {text}')], 'model')
         yield ResultMessage(
             'error_during_execution' if failed else 'success',
             0,
@@ -153,7 +161,7 @@ def guest(text: str) -> tuple[FakeResponder, MagicMock]:
     msg.date = datetime(2026, 11, 4, 4, 10, tzinfo=UTC)
     msg.from_user.full_name = 'Host'
     msg.from_user.username = 'host'
-    msg.quote = msg.forward_origin = None
+    msg.quote = msg.forward_origin = msg.guest_query_id = None
     return rs, msg
 
 
@@ -170,8 +178,9 @@ async def spin():
         await asyncio.sleep(0)
 
 
-def answer(rs: FakeResponder) -> str | None:
-    return rs.handle.edits[-1][0]
+def answer(rs: FakeResponder) -> object:
+    '''The last reply of the turn that `rs` answers.'''
+    return rs.output[-1]
 
 
 def stored_session() -> str | None:
@@ -276,7 +285,8 @@ async def test_a_failed_turn_shows_the_error_and_the_next_turn_resumes(
     rs, msg = guest('fail')
     with pytest.raises(RuntimeError):
         await handle_ai(rs, msg, 'fail')
-    assert answer(rs) == "RuntimeError: error_during_execution: ['boom']"
+    assert rs.handle.edits[-1][0] == "RuntimeError: error_during_execution: ['boom']"
+    assert not rs.handle.deleted
     assert clients[0].disconnected
 
     await ask('a')
@@ -286,7 +296,9 @@ async def test_a_failed_turn_shows_the_error_and_the_next_turn_resumes(
 async def test_the_status_names_the_running_tool(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, 'STATUS_SECS', 0)
     rs = await ask('a')
-    assert [e[0] for e in rs.handle.edits] == ['chat · 0s', 'answer to a']
+    assert [e[0] for e in rs.handle.edits] == ['chat · 0s']
+    assert rs.output == ['…', 'answer to a']
+    assert rs.handle.deleted
 
 
 async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[FakeClient]):
@@ -317,6 +329,23 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[F
             'media': {'kind': 'photo', 'mime': 'image/jpeg'},
         },
     }
+
+
+async def test_the_message_that_loads_a_session_decides_its_system_prompt(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    prompts: list[str] = []
+
+    def options(_cwd: str, _chat_id: int, prompt: str, *_: object) -> ClaudeAgentOptions:
+        prompts.append(prompt)
+        return ClaudeAgentOptions()
+
+    monkeypatch.setattr(ai, '_options', options)
+    rs, msg = guest('a')
+    msg.guest_query_id = 'guest'
+    await handle_ai(rs, msg, 'a')
+    assert prompts == [ai.system_prompt(msg)]
+    assert 'one inline message' in prompts[0]
 
 
 async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
@@ -548,10 +577,12 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
     def options(
         _cwd: str,
         _chat_id: int,
+        _prompt: str,
         _history: object,
         shell_allowed: Callable[[], bool],
         _attach: object,
         _known: object,
+        _latest: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -569,49 +600,107 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
     assert allowed == [True, False]
 
 
-def attaching(monkeypatch: pytest.MonkeyPatch, media: MediaPayload) -> list[MediaPayload]:
-    '''Makes the session of each turn whose text is "send" attach `media`, and
-    staging return a photo.'''
-    staged: list[MediaPayload] = []
+async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    seen: list[int] = []
 
     def options(
         _cwd: str,
         _chat_id: int,
+        _prompt: str,
         _history: object,
         _allowed: object,
-        attach: Callable[[MediaPayload], bool],
+        _attach: object,
         _known: object,
+        latest: Callable[[], int],
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
-            if self.texts[-1] == 'send':
-                assert attach(media)
-                assert not attach(media)
-            yield ResultMessage('success', 0, 0, False, 1, 'id', result='caption')
+            seen.append(latest())
+            yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
         return ClaudeAgentOptions()
 
-    async def stage_media(payload: MediaPayload, *, caption: str | None) -> MagicMock:
-        staged.append(payload)
-        return MagicMock(photo=(PhotoSize('f', 'u', 1, 1),))
+    monkeypatch.setattr(ai, '_options', options)
+    a = await ask_message('a')
+    b = await ask_message('b')
+    assert seen == [a.message_id, b.message_id]
+
+
+def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
+    '''Makes each turn write the text of each event that is a string and send
+    the media of every other event, in their order. A send call shares its
+    message with the texts before it, and the SDK runs it before the reply sees
+    the message.'''
+
+    def options(
+        _cwd: str,
+        _chat_id: int,
+        _prompt: str,
+        _history: object,
+        _allowed: object,
+        send: Callable[[Mapping[str, object], MediaPayload], Awaitable[None]],
+        _known: object,
+        _latest: object,
+    ):
+        async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
+            blocks: list[ContentBlock] = []
+            for i, e in enumerate(events):
+                if isinstance(e, str):
+                    blocks.append(TextBlock(e))
+                    continue
+                args = {'sticker': f'cats_by_bot/{i}'}
+                call = asyncio.ensure_future(send(args, e))
+                await asyncio.sleep(0)
+                yield AssistantMessage([*blocks, ToolUseBlock(str(i), ai.SEND_TOOL, args)], 'model')
+                blocks = []
+                await call
+            if blocks:
+                yield AssistantMessage(blocks, 'model')
+            yield ResultMessage('success', 0, 0, False, 1, 'id', result='')
+
+        monkeypatch.setattr(FakeClient, 'receive_response', see)
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
-    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
-    return staged
 
 
-async def test_a_turn_sends_the_file_it_attached_with_the_answer_as_its_caption(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+STICKER = StickerPayload('s')
+
+
+async def test_each_text_and_media_of_a_turn_is_a_reply_in_their_order(
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    staged = attaching(monkeypatch, payload(file := tmp_path / 'a.png'))
-    rs = await ask('send')
-    assert [p.content for p in staged] == [file]
-    assert answer(rs) == 'caption'
-    (media,) = rs.handle.media
-    assert media.content.file_id == 'f'
-    rs = await ask('again')
-    assert answer(rs) == 'caption'
-    assert len(staged) == 1
+    answering(monkeypatch, 'before', STICKER, ' ', 'after')
+    rs = await ask('a')
+    assert rs.output == ['…', 'before', STICKER, 'after']
+    assert rs.handle.deleted
+
+
+async def test_a_turn_can_answer_with_media_alone(monkeypatch: pytest.MonkeyPatch):
+    answering(monkeypatch, STICKER)
+    rs = await ask('a')
+    assert rs.output == ['…', STICKER]
+    assert rs.handle.deleted
+
+
+async def test_a_turn_without_a_reply_says_so(monkeypatch: pytest.MonkeyPatch):
+    answering(monkeypatch)
+    rs = await ask('a')
+    assert rs.output == ['…']
+    assert rs.handle.edits[-1][0] == '(empty answer)'
+
+
+async def test_media_that_a_reply_cannot_take_fails_the_send():
+    rs, _ = guest('a')
+    rs.takes = False
+    reply = ai.Reply(rs, CHAT_ID, rs.handle)
+    args = {'sticker': 'cats_by_bot/0'}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    with pytest.raises(ValueError, match='one inline message'):
+        await reply.send(args, STICKER)
+    assert rs.output == []
 
 
 def sent(text: str | None, caption: str | None = None, chat_id: int = CHAT_ID) -> MagicMock:
@@ -631,12 +720,14 @@ async def test_the_bot_knows_its_answers_by_their_text():
     assert not is_answer(None)
 
 
-async def test_the_bot_knows_an_answer_with_a_file_by_its_caption(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+async def test_the_bot_knows_each_text_of_an_answer_and_all_of_them_joined(
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    attaching(monkeypatch, payload(tmp_path / 'a.png'))
-    await ask('send')
-    assert is_answer(sent(None, 'caption'))
+    answering(monkeypatch, 'one', 'two')
+    await ask('a')
+    assert is_answer(sent('one'))
+    assert is_answer(sent('two'))
+    assert is_answer(sent(None, 'one\n\ntwo'))
 
 
 def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
@@ -644,71 +735,11 @@ def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
     assert is_answer(sent(None, 'x' * 1023 + '…'))
 
 
-async def test_a_file_that_fails_to_stage_leaves_the_answer_with_the_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    attaching(monkeypatch, payload(tmp_path / 'a.png'))
-
-    async def stage_media(_payload: object, *, caption: str | None) -> MagicMock:
-        raise BadRequest('Photo_invalid_dimensions')
-
-    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
-    rs = await ask('send')
-    assert answer(rs) == 'caption\n\n(a.png: Photo_invalid_dimensions)'
-    assert rs.handle.media == []
-
-
-async def test_a_file_removed_before_the_answer_leaves_the_answer_with_the_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    attaching(monkeypatch, payload(tmp_path / 'a.png'))
-
-    async def stage_media(payload: MediaPayload, *, caption: str | None) -> MagicMock:
-        # The payload opens its file to upload it.
-        with open_content(payload.content):
-            raise AssertionError
-
-    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
-    rs = await ask('send')
-    assert (answer(rs) or '').startswith('caption\n\n(a.png: [Errno 2] No such file')
-
-
-@pytest.fixture
-def send_sticker(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    attaching(monkeypatch, StickerPayload('s'))
-    monkeypatch.setattr(ai.bot, 'send_sticker', send := AsyncMock())
-    return send
-
-
-async def test_a_sticker_follows_the_answer_in_a_reply_of_its_own(send_sticker: AsyncMock):
-    rs = await ask('send')
-    assert answer(rs) == 'caption'
-    assert rs.handle.media == []
-    send_sticker.assert_awaited_once()
-    assert send_sticker.call_args.args == (CHAT_ID, 's')
-    reply = send_sticker.call_args.kwargs['reply_parameters']
-    assert reply.message_id == rs.get_message().message_id
-    assert is_answer(sent('caption'))
-
-
-async def test_the_answer_to_a_guest_message_carries_no_sticker(send_sticker: AsyncMock):
-    rs, msg = guest('send')
-    msg.guest_query_id = 'g'
-    await handle_ai(rs, msg, 'send')
-    assert answer(rs) == 'caption\n\n(sticker: not sent)'
-    send_sticker.assert_not_awaited()
-
-
-async def test_a_sticker_that_fails_to_send_leaves_the_answer_with_the_error(
-    send_sticker: AsyncMock,
-):
-    send_sticker.side_effect = BadRequest('Sticker_invalid')
-    rs = await ask('send')
-    assert answer(rs) == 'caption\n\n(sticker: Sticker_invalid)'
-
-
 def test_every_turn_has_the_same_tools():
-    options = OPTIONS('/ai', CHAT_ID, MagicMock(), lambda: False, lambda _: False, AsyncMock())
+    options = OPTIONS(
+        '/ai', CHAT_ID, 'prompt', MagicMock(), lambda: False, AsyncMock(), AsyncMock(), lambda: 1
+    )
+    assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read']
     assert set(options.allowed_tools) == {
         'WebSearch',
@@ -723,14 +754,18 @@ def test_every_turn_has_the_same_tools():
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
 
 
-@pytest.mark.parametrize(('chat_id', 'public'), [(USER_ID, False), (CHAT_ID, True)])
-def test_only_answers_outside_the_private_chat_of_the_owner_hide_private_details(
-    chat_id: int, public: bool
+@pytest.mark.parametrize(
+    ('chat_id', 'guest_query_id', 'public', 'inline'),
+    [(USER_ID, None, False, False), (CHAT_ID, None, True, False), (CHAT_ID, 'guest', True, True)],
+)
+def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_gets_one_message(
+    chat_id: int, guest_query_id: str | None, public: bool, inline: bool
 ):
-    options = OPTIONS('/ai', chat_id, None, lambda: False, lambda _: False, AsyncMock())
-    prompt = cast('str', options.system_prompt)
+    prompt = ai.system_prompt(MagicMock(chat_id=chat_id, guest_query_id=guest_query_id))
     assert ('everyone in the chat' in prompt) == public
     assert ('Leave out secret values' in prompt) == public
+    assert ('one inline message' in prompt) == inline
+    assert ('a message of their own' in prompt) != inline
 
 
 async def test_clear_without_a_session_says_so(clients: list[FakeClient]):

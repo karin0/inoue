@@ -58,6 +58,12 @@ class DriverImpl(DataStore, Driver):
         record(message)
 
     @staticmethod
+    def on_deleted(chat_id: int, message_id: int, /):
+        from .history import forget
+
+        forget(chat_id, message_id)
+
+    @staticmethod
     def message_key(chat_id: int, message_id: int) -> str:
         return f'{encode_id(chat_id)}-{message_id}'
 

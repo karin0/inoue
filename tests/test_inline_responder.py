@@ -1,11 +1,13 @@
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from telegram import Chat, Message, MessageEntity, PhotoSize
+from telegram.constants import MessageLimit
 
-from bot import env, inline_responder
+from bot import PhotoPayload, StickerPayload, env, inline_responder
 from bot.inline_responder import InlineResponder
 
 BOLD = (MessageEntity(MessageEntity.BOLD, 0, 4),)
@@ -49,3 +51,58 @@ async def test_a_copied_caption_keeps_its_formatting(
     (call,) = answer.await_args_list
     result = call.args[1]
     assert (result.caption, result.parse_mode) == ('<b>bold</b> text', 'HTML')
+
+
+@pytest.fixture
+def edit(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    edit = AsyncMock(return_value=True)
+    monkeypatch.setattr(inline_responder.bot, 'edit_message_text', edit)
+    return edit
+
+
+async def test_a_deleted_fragment_leaves_the_others(answer: AsyncMock, edit: AsyncMock):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    status = await rs.reply('…')
+    assert answer.call_args.args[1].input_message_content.message_text == '…'
+    await rs.reply('a')
+    assert edit.call_args.args[0] == '…\n\na'
+    assert await status.delete()
+    assert edit.call_args.args[0] == 'a'
+
+
+async def test_the_only_fragment_with_text_stays(answer: AsyncMock, edit: AsyncMock):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    status = await rs.reply('…')
+    await rs.reply('')
+    assert not await status.delete()
+    edit.assert_not_awaited()
+
+
+async def test_a_long_plain_text_is_cut_to_the_limit_of_a_message(
+    answer: AsyncMock, edit: AsyncMock
+):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply('a' * 3000)
+    await rs.reply('b' * 3000)
+    assert len(edit.call_args.args[0]) == MessageLimit.MAX_TEXT_LENGTH
+
+
+async def test_media_without_input_media_reaches_only_the_answer_to_a_guest(
+    monkeypatch: pytest.MonkeyPatch, answer: AsyncMock
+):
+    monkeypatch.setattr(inline_responder.bot, 'edit_message_media', edit := AsyncMock())
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    sticker, photo = StickerPayload('s'), PhotoPayload(Path('a.png'))
+    assert rs.takes_media(sticker)
+    await rs.reply('…')
+    assert not rs.takes_media(sticker)
+    assert rs.takes_media(photo)
+
+    # An edit of an inline message carries the staged file.
+    staged = Message(1, datetime.now(UTC), CHAT, photo=(PhotoSize('file', 'unique', 1, 1),))
+    stage_media = AsyncMock(return_value=staged)
+    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
+    await rs.reply(media=photo)
+    assert stage_media.call_args.args == (photo,)
+    assert edit.call_args.args[0].media == 'file'
+    assert not rs.takes_media(photo)

@@ -126,6 +126,11 @@ class MessageEditHandle(BotEditHandle[Message | Literal[False]]):
     def _target(self) -> tuple[int, int, None]:
         return self.chat_id, self.message_id, None
 
+    async def delete(self) -> bool:
+        if deleted := await bot.delete_message(self.chat_id, self.message_id):
+            env.driver.on_deleted(self.chat_id, self.message_id)
+        return deleted
+
     def get_message_key(self) -> str:
         return env.driver.message_key(self.chat_id, self.message_id)
 
@@ -149,6 +154,10 @@ class InlineMessageEditHandle(BotEditHandle[bool]):
 
     def _target(self) -> tuple[None, None, str]:
         return None, None, self.inline_message_id
+
+    async def delete(self) -> bool:
+        log.debug('InlineMessageEditHandle: kept: %s', self.inline_message_id)
+        return False
 
     def get_message_key(self) -> str:
         return self.inline_message_id

@@ -18,7 +18,7 @@ from inoue import packs, send
 from inoue.send import payload, send_tool
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
 
 def sticker(i: int) -> Sticker:
@@ -44,12 +44,13 @@ def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
     assert type(payload(Path(name))) is kind
 
 
-def attacher() -> tuple[list[MediaPayload], Callable[[MediaPayload], bool]]:
+def attacher() -> tuple[
+    list[MediaPayload], Callable[[Mapping[str, object], MediaPayload], Awaitable[None]]
+]:
     attached: list[MediaPayload] = []
 
-    def attach(media: MediaPayload) -> bool:
+    async def attach(_args: Mapping[str, object], media: MediaPayload):
         attached.append(media)
-        return True
 
     return attached, attach
 
@@ -80,23 +81,9 @@ async def test_send_writes_the_home_directory_as_a_tilde(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setenv('HOME', str(tmp_path))
-    tool = send_tool(str(tmp_path / 'cwd'), 42, None, lambda: True, lambda _: True)
+    tool = send_tool(str(tmp_path / 'cwd'), 42, None, lambda: True, AsyncMock())
     with pytest.raises(ValueError, match=r'^No file at ~/a\.png\.$'):
         await tool.handler({'path': '~/a.png'})
-
-
-async def test_send_attaches_one_media_a_turn(tmp_path: Path):
-    (tmp_path / 'a.png').write_bytes(b'png')
-    attached: list[MediaPayload] = []
-
-    def attach(media: MediaPayload) -> bool:
-        attached.append(media)
-        return len(attached) == 1
-
-    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach)
-    assert not (await tool.handler({'path': 'a.png'})).get('is_error')
-    assert (await tool.handler({'path': 'a.png'}))['is_error']
-    assert len(attached) == 2
 
 
 async def test_send_rejects_a_file_over_the_upload_limit(

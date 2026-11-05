@@ -95,6 +95,10 @@ class Responder(Protocol):
         finally:
             task.cancel()
 
+    def takes_media(self, media: MediaPayload) -> bool:
+        '''Whether a reply can carry `media`.'''
+        return True
+
     def get_message(self) -> Message | None:
         '''The incoming message, absent for a callback on an inline message and
         for a chosen inline result.'''
@@ -269,6 +273,11 @@ class EditHandle(Protocol):
     def edit_reply_markup(
         self, reply_markup: InlineKeyboardMarkup | None = None
     ) -> Awaitable[Message | bool]: ...
+
+    def delete(self) -> Awaitable[bool]:
+        '''Removes the reply, and returns False when Telegram keeps it, as it
+        keeps every inline message.'''
+        ...
 
     def get_message_key(self) -> str | None:
         return None

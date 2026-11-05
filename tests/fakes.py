@@ -32,16 +32,17 @@ _message_ids = itertools.count(10, 10)
 
 
 class FakeEditHandle(EditHandle):
-    '''Records each edit in `edits`, and the media of an edit that has one in
-    `media`.'''
+    '''Records each edit in `edits`, the media of an edit that has one in
+    `media`, and whether the reply was deleted in `deleted`.'''
 
-    __slots__ = ('_key', '_responder', 'edits', 'media')
+    __slots__ = ('_key', '_responder', 'edits', 'media', 'deleted')
 
     def __init__(self, key: str, responder: Responder | None) -> None:
         self._key = key
         self._responder = responder
         self.edits: list[Sent] = []
         self.media: list[MediaPayload] = []
+        self.deleted = False
 
     async def edit(
         self,
@@ -65,6 +66,10 @@ class FakeEditHandle(EditHandle):
     async def edit_reply_markup(self, reply_markup=None) -> bool:
         return await self.edit(reply_markup=reply_markup)
 
+    async def delete(self) -> bool:
+        self.deleted = True
+        return True
+
     def get_message_key(self) -> str:
         return self._key
 
@@ -86,10 +91,11 @@ def blank(msg: MagicMock):
 
 
 class FakeResponder(Responder):
-    '''Records every reply, and answers each one with `handle`, a handle on
-    the message this responder wraps.'''
+    '''Records every reply in `replies`, and its text or its media in `output`,
+    and answers each one with `handle`, a handle on the message this responder
+    wraps. A reply takes media while `takes` holds.'''
 
-    __slots__ = ('_msg', 'replies', 'handle')
+    __slots__ = ('_msg', 'replies', 'output', 'handle', 'takes')
 
     def __init__(self, text: str = '', *, message_id: int | None = None):
         super().__init__()
@@ -105,7 +111,9 @@ class FakeResponder(Responder):
         msg.guest_query_id = None
         msg.from_user.id = USER_ID
         self.replies: list[Sent] = []
+        self.output: list[str | MediaPayload | None] = []
         self.handle = FakeEditHandle(self.get_message_key(), self)
+        self.takes = True
 
     async def reply(
         self,
@@ -120,7 +128,11 @@ class FakeResponder(Responder):
     ) -> FakeEditHandle:
         if not self._try_capture(text, parse_mode):
             self.replies.append((text, parse_mode, reply_markup))
+            self.output.append(text if media is None else media)
         return self.handle
+
+    def takes_media(self, media) -> bool:
+        return self.takes
 
     def reply_copy(self, from_chat_id: int, message_id: int):
         raise NotImplementedError

@@ -150,8 +150,11 @@ finds it among the missed messages. The messages of an album come to one turn,
 which waits until no more of them arrive. In a supergroup, once a message of an
 album mentions the bot or replies to it, the messages of the album that arrive
 after it go to Claude as well.
-The answer starts as a status line that names the
-running tool and becomes the answer when the turn ends.
+Each text that Claude writes in a turn, before or after a tool call, and each
+media that it sends goes out at once as a reply of its own, while a status
+message above them names the running tool until the turn ends. The answer to a
+guest message is one inline message, which joins the replies and carries at most
+one media with an `InputMedia` type.
 
 Each chat or topic has one session, recorded in the `AiSession` table and run
 in `AI_CWD`, and the guest messages of a chat share one. Sent in the chat, `/clear` starts a new session, `/compact` compacts
@@ -163,12 +166,8 @@ settings or `CLAUDE.md` file by itself, and inoue passes it
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read the files of its working directory with Claude Code's
 Read tool, and run commands through `inoue/shell.py`. Through `inoue/send.py`,
-they send with the answer a file of the host, the media of a message or a
-sticker, which `inoue/packs.py` shows by its pack. The answer becomes the
-caption of the media, except that a sticker or a voice message follows the
-answer in a reply of its own, since Telegram edits no message into one, and the
-answer to a guest message, which is the only message the bot can send there,
-carries neither. The `AiStickerPack` table keeps the packs that Claude saves for
+they send a file of the host, the media of a message or a sticker, which
+`inoue/packs.py` shows by its pack. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
 and a file outside `AI_CWD` is sent, only in a turn whose text starts with `!`
@@ -179,13 +178,18 @@ make the session act on the machine.
 The system prompt asks Claude to leave secret values, file paths and other
 private details out of an answer that `USER_ID` did not ask to show, except in
 the private chat of `USER_ID` with the bot, where nobody else reads the answer.
+Only the bot that is no member of a chat answers a guest message there, so the
+session of the guest messages of a chat has a system prompt of its own, which
+describes an answer as one inline message.
 
 Each prompt is a JSON object that describes the message and the context around
 it, since a guest message carries no other context, and it states whether
 commands run in this turn. It also lists the latest messages
 of the chat since the one that the session's last successful turn answered,
 which `AiSession` records, so a turn that allows the shell reaches them too. The
-chat tool returns JSON as well, and it shows content other than text and files,
+chat tools read the chat only up to the message that the turn answers, which
+leaves out the status message and the replies of the turn, and the next turn
+lists the messages that arrived meanwhile. The chat tool returns JSON as well, and it shows content other than text and files,
 such as a location, a poll or a service message, as the JSON that the Bot API
 or Telethon gives for it. Every name and text that people wrote stays
 inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
@@ -203,7 +207,7 @@ profile over MTProto by its id, which Telethon resolves only from its cache, so
 an account missing from the cache resolves by its username or after fetching
 the dialogs. inoue records there every message of that
 chat that the bot receives, sends or edits, from the request layer of
-`bot/request.py`, and keeps it. The record holds no message from before inoue
+`bot/request.py`, and keeps it until the bot deletes it. The record holds no message from before inoue
 started recording, and it keeps a message that `USER_ID` deleted, since the bot
 learns of no deletion in a private chat. It misses the messages of a downtime
 longer than a day, for which Telegram keeps no updates, and a message that the

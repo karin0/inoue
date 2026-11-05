@@ -298,7 +298,9 @@ class MtprotoChat:
             )
         return StickerPayload(await self.mtproto.sticker(doc.id, s))
 
-    def tools(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> list[Tool]:
+    def tools(
+        self, cwd: str, known: Callable[[], Awaitable[Known]], latest: Callable[[], int]
+    ) -> list[Tool]:
         client = self.client
         chat_id = self.chat_id
         save_dir = Path(cwd, SAVE_DIR)
@@ -306,7 +308,7 @@ class MtprotoChat:
         @tool(
             'chat',
             'Read messages of the current chat, oldest first, ending before `before_id` '
-            'or at the latest message. With `query`, read only the messages that '
+            'or at the message you answer. With `query`, read only the messages that '
             "Telegram's search matches with it, and with `from_message_id`, only those "
             'of the sender of that message.',
             ChatArgs,
@@ -323,7 +325,8 @@ class MtprotoChat:
                 if not isinstance(get_peer(entity), PeerUser):
                     from_user = peer
             msgs: list[Message] = []
-            offset = args.get('before_id', 0)
+            end = latest() + 1
+            offset = min(args.get('before_id', end), end)
             cut = False
             for _ in range(SCAN_CHUNKS):
                 chunk = cast(

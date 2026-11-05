@@ -226,11 +226,12 @@ def tools(
     sender: object = SENDER,
     cwd: str = '/ai',
     forward: object = None,
+    latest: int = 1000,
 ) -> dict[str, SdkMcpTool[Any]]:
     '''The tools of the server for chat 42, read by Telethon through `client`,
     where message 5 was sent by `sender` with the `forward` header.
     `get_input_entity` returns `chat`, and the session's context holds `known`,
-    and whose working directory is `cwd`.'''
+    whose working directory is `cwd`, and whose turn answers message `latest`.'''
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=chat)
@@ -240,7 +241,10 @@ def tools(
     async def read() -> Known:
         return known
 
-    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.chat(42).tools(cwd, read))}
+    return {
+        t.name: t
+        for t in cast('list[SdkMcpTool[Any]]', reader.chat(42).tools(cwd, read, lambda: latest))
+    }
 
 
 def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
@@ -254,7 +258,7 @@ def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
         if 'ids' in kwargs:
             return sent
         calls.append(kwargs)
-        top = kwargs['offset_id'] or len(senders) + 1
+        top = min(kwargs['offset_id'], len(senders) + 1)
         return [
             MagicMock(
                 id=i,
@@ -279,10 +283,11 @@ async def chat_tool(
     senders: list[int],
     args: dict[str, object],
     known: Known = NOTHING,
+    latest: int = 1000,
 ) -> tuple[list[dict[str, Any]], list[dict[str, object]]]:
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     client = MagicMock()
-    chat_tool = tools(monkeypatch, client, chat, known)['chat']
+    chat_tool = tools(monkeypatch, client, chat, known, latest=latest)['chat']
     client.get_messages, calls = history(senders)
     return (await chat_tool.handler(args))['content'], calls
 
@@ -298,7 +303,16 @@ async def test_the_chat_tool_reads_past_a_chunk_without_the_sender_in_a_private_
     assert [m['id'] for m in json.loads(content[0]['text'])] == [4, 5, 51, 52, 53]
     assert len(content) == 1
     assert len(calls) == 2
-    assert calls[0] == {'limit': 100, 'offset_id': 0, 'search': None, 'from_user': None}
+    assert calls[0] == {'limit': 100, 'offset_id': 1001, 'search': None, 'from_user': None}
+
+
+@pytest.mark.parametrize('args', [{}, {'before_id': 9}])
+async def test_the_chat_tool_reads_up_to_the_message_that_the_turn_answers(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, object]
+):
+    content, calls = await chat_tool(monkeypatch, InputPeerChannel(42, 0), [9] * 5, args, latest=3)
+    assert [m['id'] for m in json.loads(content[0]['text'])] == [1, 2, 3]
+    assert calls[0]['offset_id'] == 4
 
 
 async def test_the_chat_tool_lets_telegram_search_the_sender_in_a_group(
@@ -308,7 +322,7 @@ async def test_the_chat_tool_lets_telegram_search_the_sender_in_a_group(
         monkeypatch, InputPeerChannel(42, 0), [9] * 3, {'query': 'cat', 'from_message_id': 5}
     )
     assert [m['id'] for m in json.loads(content[0]['text'])] == [1, 2, 3]
-    assert calls == [{'limit': 100, 'offset_id': 0, 'search': 'cat', 'from_user': SENDER}]
+    assert calls == [{'limit': 100, 'offset_id': 1001, 'search': 'cat', 'from_user': SENDER}]
 
 
 async def test_the_chat_tool_stops_after_scanning_its_limit_of_chunks(
@@ -316,7 +330,7 @@ async def test_the_chat_tool_stops_after_scanning_its_limit_of_chunks(
 ):
     senders = [9] * 5 + [8] * (mtproto.SCAN_CHUNKS * mtproto.CHUNK)
     content, calls = await chat_tool(
-        monkeypatch, InputPeerUser(42, 0), senders, {'from_message_id': 5}
+        monkeypatch, InputPeerUser(42, 0), senders, {'from_message_id': 5}, latest=len(senders)
     )
     assert json.loads(content[0]['text']) == []
     assert len(calls) == mtproto.SCAN_CHUNKS

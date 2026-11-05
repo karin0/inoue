@@ -188,6 +188,11 @@ def record(m: Message):
         db.save_message(m.chat.id, m.message_id, thread(m), m.to_json())
 
 
+def forget(chat_id: int, message_id: int):
+    if chat_id == USER_ID:
+        db.delete_message(chat_id, message_id)
+
+
 def _entry(m: Message) -> Fields:
     fields = describe(m, m.text or m.caption or '')
     fields['date'] = stamp(m.date)
@@ -237,13 +242,15 @@ class Record:
             raise ValueError(f'The {kind} of message {message_id} cannot be sent.')
         return cls(f.file_id)
 
-    def tools(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> list[Tool]:
+    def tools(
+        self, cwd: str, known: Callable[[], Awaitable[Known]], latest: Callable[[], int]
+    ) -> list[Tool]:
         save_dir = Path(cwd, SAVE_DIR)
 
         @tool(
             'chat',
             'Read messages of the current chat, oldest first, ending before `before_id` '
-            'or at the latest message. With `query`, read only the messages whose text '
+            'or at the message you answer. With `query`, read only the messages whose text '
             'contains it, and with `from_message_id`, only those of the sender of that '
             'message.',
             ChatArgs,
@@ -252,10 +259,11 @@ class Record:
             sender_id = None
             if (id := args.get('from_message_id')) is not None:
                 _, _, sender_id = _sender(self._message(id))
+            end = latest() + 1
             rows = db.find_messages(
                 self.chat_id,
                 self.thread_id,
-                before=args.get('before_id'),
+                before=min(args.get('before_id', end), end),
                 limit=min(args.get('limit', 50), HISTORY_LIMIT),
                 query=args.get('query'),
                 sender_id=sender_id,

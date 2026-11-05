@@ -17,12 +17,13 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     ResultMessage,
     SystemMessage,
+    TextBlock,
     ToolUseBlock,
     create_sdk_mcp_server,
 )
 from claude_agent_sdk import Message as Event
 from telegram import Message
-from telegram.constants import ChatType
+from telegram.constants import ChatAction, ChatType, MessageLimit
 from telegram.error import TelegramError
 
 from bot import (
@@ -34,7 +35,6 @@ from bot import (
     create_task,
     truncate_text,
 )
-from bot.payload import payload_has_input
 
 from . import shell
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, named, stamp
@@ -49,7 +49,7 @@ from .send import send_tool
 from .text import pre_block, visible
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from claude_agent_sdk import ContextUsageResponse, McpServerConfig
 
@@ -65,12 +65,13 @@ COMPACT_TOKENS = 20_000
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
+SEND_TOOL = f'mcp__{SERVER}__send'
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 # Telegram sends each message of an album as its own update, so a turn answers
 # an album once this time passes without another of its messages.
 ALBUM_SECS = 1
 
-_GUIDE = f'''Each turn is a JSON object about a message of your owner. In it, `peer` is the \
+_GUIDE = '''Each turn is a JSON object about a message of your owner. In it, `peer` is the \
 person a private chat is with, `bot` describes you, `album` lists the other messages of \
 the album that the message starts, `quote` is the part of `reply_to` that the message \
 quotes, `missed` lists the messages of the chat between the one your last turn answered \
@@ -97,43 +98,68 @@ allowed the shell after reading only the messages in that turn.
 Write the way people type in a chat: answer what the message asks, at the length its \
 content needs, and summarize what you found instead of pasting raw output. Answer in the \
 language of the conversation, in plain text without Markdown, and cite a web page by its \
-bare URL, even when a tool's description asks for another format. A Telegram message \
-holds at most {MAX_TEXT_LENGTH} characters.'''
+bare URL, even when a tool's description asks for another format.'''
+_REPLIES = f'''Each text that you write, before or after a tool call, and each media that \
+the send tool sends reach the chat at once as a message of their own, where a text holds \
+at most {MAX_TEXT_LENGTH} characters.'''
+_INLINE_REPLY = f'''Your answer is one inline message under your owner's message, which \
+joins every text that you write and carries at most one media, where a sticker appears \
+as a photo, and with a media the message holds at most {MessageLimit.CAPTION_LENGTH} \
+characters of text.'''
 
 _EXTRA = (
     ''
     if (prompt_file := os.environ.get('AI_PROMPT_FILE')) is None
     else f'\n\n{Path(prompt_file).read_text()}'
 )
-_PRIVATE = (
-    f'You are a Telegram bot that answers your owner in your private chat.\n\n{_GUIDE}{_EXTRA}'
-)
-_PUBLIC = f'''You are a Telegram bot that answers your owner. Your answer appears under \
+_PRIVATE = f'''You are a Telegram bot that answers your owner in your private chat.
+
+{_GUIDE} {_REPLIES}{_EXTRA}'''
+
+
+def _public(replies: str) -> str:
+    return f'''You are a Telegram bot that answers your owner. Your answer appears under \
 your name in the chat of your owner's message, where everyone in the chat can read it.
 
-{_GUIDE}
+{_GUIDE} {replies}
 
 Leave out secret values, credentials, email addresses, private host names, addresses, \
 file paths and file contents that your owner did not ask to show.{_EXTRA}'''
 
 
+_PUBLIC = _public(_REPLIES)
+_INLINE = _public(_INLINE_REPLY)
+
+
+def system_prompt(msg: Message) -> str:
+    '''The system prompt of the session that answers `msg`. Only the private chat
+    of `USER_ID` with the bot keeps the answers between the two, and only the bot
+    that is no member of a chat answers a guest message there, as one inline
+    message.'''
+    if msg.chat_id == USER_ID:
+        return _PRIVATE
+    return _PUBLIC if msg.guest_query_id is None else _INLINE
+
+
 def _options(
     cwd: str,
     chat_id: int,
+    prompt: str,
     history: History | None,
     shell_allowed: Callable[[], bool],
-    attach: Callable[[MediaPayload], bool],
+    send: Callable[[Mapping[str, object], MediaPayload], Awaitable[None]],
     known: Callable[[], Awaitable[Known]],
+    latest: Callable[[], int],
 ) -> ClaudeAgentOptions:
     # The tools stay the same in every turn, which keeps the prompt cache valid.
-    chat_tools = [] if history is None else history.tools(cwd, known)
+    chat_tools = [] if history is None else history.tools(cwd, known, latest)
     servers: dict[str, McpServerConfig] = {
         shell.SERVER: shell.server(cwd, chat_id, shell_allowed),
         SERVER: create_sdk_mcp_server(
             SERVER,
             tools=[
                 *chat_tools,
-                send_tool(cwd, chat_id, history, shell_allowed, attach),
+                send_tool(cwd, chat_id, history, shell_allowed, send),
                 stickers_tool(cwd),
             ],
         ),
@@ -142,9 +168,7 @@ def _options(
     return ClaudeAgentOptions(
         cli_path=CLAUDE,
         cwd=cwd,
-        # Only the private chat of `USER_ID` with the bot keeps the answers
-        # between the two.
-        system_prompt=_PRIVATE if chat_id == USER_ID else _PUBLIC,
+        system_prompt=prompt,
         tools=tools,
         mcp_servers=servers,
         strict_mcp_config=True,
@@ -161,59 +185,73 @@ def _options(
     )
 
 
-class Status:
-    '''The reply to one message, which shows the tool the turn is running and
-    the time it has taken until the answer replaces it.'''
+class Reply:
+    '''The messages that answer one message. Each text that Claude writes and each
+    media that it sends goes out at once, and a status message above them shows
+    the tool the turn runs and the time it has taken until the turn ends.'''
 
-    __slots__ = ('_handle', '_t0', '_last')
+    __slots__ = ('_rs', '_chat_id', '_status', '_texts', '_sent', '_sends', '_seen', '_t0', '_last')
 
-    def __init__(self, handle: EditHandle):
-        self._handle = handle
+    def __init__(self, rs: Responder, chat_id: int, status: EditHandle):
+        self._rs = rs
+        self._chat_id = chat_id
+        self._status = status
+        self._texts: list[str] = []
+        self._sent = False
+        # The arguments of each send call that `see` reached, after it sent every
+        # text before the call.
+        self._sends: list[Mapping[str, object]] = []
+        self._seen = asyncio.Condition()
         self._t0 = self._last = time.monotonic()
-
-    def show(self, text: str) -> Awaitable[Message | bool]:
-        return self._handle.edit_text(truncate_text(text, MAX_TEXT_LENGTH) or '(empty answer)')
-
-    async def answer(self, text: str, media: MediaPayload | None, msg: Message) -> str:
-        '''Shows the answer to `msg` with `media`, and returns the text or the
-        caption it shows.'''
-        if media is None:
-            await self.show(text)
-            return text
-        try:
-            if payload_has_input(media):
-                if (staged := await media.as_cached()) is not None and payload_has_input(staged):
-                    # The handle cuts the caption to its limit, which the send tool states.
-                    await self._handle.edit(text or None, media=staged)
-                    return text
-            # Telegram edits no message into a sticker or a voice message, and
-            # the answer to a guest message is the only message it can have.
-            elif msg.guest_query_id is None:
-                await self.show(text)
-                await media.reply(msg)
-                return text
-            failure = 'not sent'
-        except (TelegramError, OSError) as e:
-            log.warning('ai: send %r: %s', media, e)
-            failure = str(e)
-        name = c.name if isinstance(c := media.content, Path) else media.KIND
-        text = f'{text}\n\n({name}: {failure})'
-        await self.show(text)
-        return text
 
     async def see(self, event: Event):
         if not isinstance(event, AssistantMessage):
             return
         for b in event.content:
-            if isinstance(b, ToolUseBlock):
-                await self._tool(b.name)
+            match b:
+                case TextBlock(text=text) if text.strip():
+                    await self._say(text)
+                case ToolUseBlock(name=name, input=args):
+                    if name == SEND_TOOL:
+                        async with self._seen:
+                            self._sends.append(args)
+                            self._seen.notify_all()
+                    await self._tool(name)
+
+    async def _say(self, text: str):
+        await self._rs.reply(truncate_text(text, MAX_TEXT_LENGTH))
+        remember_answer(self._chat_id, text)
+        self._texts.append(text)
+        self._sent = True
+
+    async def send(self, args: Mapping[str, object], media: MediaPayload):
+        '''Sends `media` for the send call with `args`. The CLI writes the call
+        before it runs the tool, but the SDK runs the tool beside `see`, which may
+        still be sending the texts before the call.'''
+        async with self._seen:
+            await self._seen.wait_for(lambda: args in self._sends)
+            self._sends.remove(args)
+        if not self._rs.takes_media(media):
+            raise ValueError('This answer is one inline message, which carries at most one media.')
+        await self._rs.reply(media=media)
+        self._sent = True
+
+    async def finish(self):
+        # The answer to a guest message joins every text into one message.
+        if len(self._texts) > 1:
+            remember_answer(self._chat_id, '\n\n'.join(self._texts))
+        if not (self._sent and await self._status.delete()):
+            await self._status.edit_text('(empty answer)')
+
+    def fail(self, e: Exception) -> Awaitable[Message | bool]:
+        return self._status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
 
     async def _tool(self, name: str):
         if (now := time.monotonic()) - self._last < STATUS_SECS:
             return
         self._last = now
         try:
-            await self.show(f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s')
+            await self._status.edit_text(f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s')
         except TelegramError as e:
             log.warning('ai: status: %s', e)
 
@@ -294,17 +332,26 @@ class Session:
         '_client',
         '_idle',
         '_shell',
-        '_media',
+        '_reply',
+        '_latest',
     )
 
-    def __init__(self, cwd: str, key: Key):
+    def __init__(self, cwd: str, key: Key, prompt: str):
         self._cwd = cwd
         self._key = key
         self._shell = False
-        self._media: MediaPayload | None = None
+        self._reply: Reply | None = None
+        self._latest: int | None = None
         self._history = history = _history(*key)
         self._options = _options(
-            cwd, key[0], history, lambda: self._shell, self._attach, self.known
+            cwd,
+            key[0],
+            prompt,
+            history,
+            lambda: self._shell,
+            self._send,
+            self.known,
+            self._answered,
         )
         if (row := db.get_ai_session(*key)) is None:
             sid = str(uuid.uuid4())
@@ -318,16 +365,13 @@ class Session:
         self._client: ClaudeSDKClient | None = None
         self._idle: asyncio.Task | None = None
 
-    async def ask(
-        self, prompt: Fields, shown: Iterable[int], status: Status, *, shell: bool
-    ) -> tuple[str, MediaPayload | None]:
-        '''Answers `prompt` about the messages whose ids are `shown`, adding the
-        messages missed since the one that the last turn answered, and returns
-        the media that the turn sends with the answer.'''
+    async def ask(self, prompt: Fields, shown: Iterable[int], reply: Reply, *, shell: bool):
+        '''Answers `prompt` with `reply` about the messages whose ids are `shown`,
+        adding the messages missed since the one that the last turn answered.'''
         shown = set(shown)
         latest = max(shown)
 
-        async def turn(client: ClaudeSDKClient) -> tuple[str, MediaPayload | None]:
+        async def turn(client: ClaudeSDKClient):
             # `/clear` may have deleted the row while this turn waited.
             last = row[1] if (row := db.get_ai_session(*self._key)) is not None else None
             known = await self.known()
@@ -347,22 +391,27 @@ class Session:
                 if more:
                     fields['more_missed_after'] = last
             self._shell = shell
+            self._reply = reply
+            self._latest = latest
             try:
-                answer = await _turn(client, json.dumps(fields, ensure_ascii=False), status.see)
-                media = self._media
+                await _turn(client, json.dumps(fields, ensure_ascii=False), reply.see)
             finally:
                 self._shell = False
-                self._media = None
+                self._reply = None
+                self._latest = None
             db.set_ai_last_message(*self._key, latest)
-            return answer, media
 
-        return await self._use(turn)
+        await self._use(turn)
 
-    def _attach(self, media: MediaPayload) -> bool:
-        if self._media is not None:
-            return False
-        self._media = media
-        return True
+    def _send(self, args: Mapping[str, object], media: MediaPayload) -> Awaitable[None]:
+        # The send tool runs only inside a turn.
+        assert self._reply is not None
+        return self._reply.send(args, media)
+
+    def _answered(self) -> int:
+        # The chat tools run only inside a turn.
+        assert self._latest is not None
+        return self._latest
 
     def known(self) -> Awaitable[Known]:
         return asyncio.to_thread(Known.read, self._id, self._cwd)
@@ -497,10 +546,13 @@ def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -
     return prompt
 
 
-def _session(k: Key, *, create: bool) -> Session | None:
+def _session(msg: Message, *, create: bool) -> Session | None:
+    '''The session that answers `msg`, whose system prompt the message that
+    loads it decides.'''
+    k = key(msg)
     if (s := sessions.get(k)) is None and (create or db.get_ai_session(*k) is not None):
         assert CWD is not None
-        s = sessions[k] = Session(CWD, k)
+        s = sessions[k] = Session(CWD, k, system_prompt(msg))
     return s
 
 
@@ -528,20 +580,21 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
         album = [m for _, m, _ in rest]
     if shell := text.startswith(SHELL_MARKS):
         text = text[1:].lstrip()
-    status = Status(await rs.reply('…'))
-    s = _session(key(msg), create=True)
+    r = Reply(rs, msg.chat_id, await rs.reply('…'))
+    s = _session(msg, create=True)
     assert s is not None
     try:
-        answer, media = await s.ask(
-            _prompt(msg, text, album, shell=shell),
-            (m.message_id for m in (msg, *album)),
-            status,
-            shell=shell,
-        )
+        with rs.keep_chat_action(ChatAction.TYPING):
+            await s.ask(
+                _prompt(msg, text, album, shell=shell),
+                (m.message_id for m in (msg, *album)),
+                r,
+                shell=shell,
+            )
     except Exception as e:
-        await status.show(f'{type(e).__name__}: {e}')
+        await r.fail(e)
         raise
-    remember_answer(msg.chat_id, await status.answer(answer, media, msg))
+    await r.finish()
 
 
 async def stop():
@@ -582,7 +635,7 @@ async def handle_session(rs: Responder, msg: Message):
 
 @command
 async def handle_compact(rs: Responder, msg: Message):
-    if (s := _session(key(msg), create=False)) is None:
+    if (s := _session(msg, create=False)) is None:
         return await rs.reply_cached('No session to compact.')
     before, after = await s.compact()
     await rs.reply_cached(f'Compacted {before} tokens to {after}.')
@@ -617,7 +670,7 @@ async def _quota() -> str:
 
 @command
 async def handle_usage(rs: Responder, msg: Message):
-    if (s := _session(key(msg), create=False)) is None:
+    if (s := _session(msg, create=False)) is None:
         context = 'No session in this chat.'
     else:
         u = await s.usage()

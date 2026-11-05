@@ -85,6 +85,10 @@ handle can name a position in output that has not been sent yet. Editing it
 rewrites one fragment and re-emits the whole message. This keeps the
 reply-then-edit contract true where the API allows one answer.
 
+`EditHandle.delete` removes the reply. Telegram deletes no inline message, so
+the handle of a whole inline message keeps it and returns False, and a fragment
+is removed from its message unless nothing else would be left.
+
 `EditHandle.as_responder` converts back, so that output can become the
 destination of the next output. `RenderContext._reply_to_rs` is the only caller:
 a document that sends a new message must attach it to the message the document
@@ -95,7 +99,10 @@ that carries no `Message` converts to `None`, and the caller falls back.
 ## Media kinds
 
 Where implementations differ in capability, the caller asks before acting, as
-with `can_defer()` above and `payload_has_input` for media.
+with `can_defer()` above, `payload_has_input` for media and `takes_media` for
+whether a reply can still carry a media. An inline message holds one media,
+which after the first answer must have an `InputMedia` type and a `file_id`,
+so `InlineEmitter` stages a local file before the edit.
 
 The split between `MediaPayload` and `MediaPayloadWithInput` follows which kinds
 have an `InputMedia` class in python-telegram-bot. Photos, documents, videos and

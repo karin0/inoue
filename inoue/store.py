@@ -340,6 +340,12 @@ class DataStore:
                 (chat_id, message_id, thread_id, data),
             )
 
+    def delete_message(self, chat_id: int, message_id: int):
+        with self.conn:
+            self.conn.execute(
+                'DELETE FROM Message WHERE chat_id = ? AND message_id = ?;', (chat_id, message_id)
+            )
+
     def get_message(self, chat_id: int, message_id: int) -> str | None:
         cursor = self.conn.execute(
             'SELECT data FROM Message WHERE chat_id = ? AND message_id = ?;', (chat_id, message_id)

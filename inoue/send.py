@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
-from telegram.constants import MessageLimit
 
 from bot import (
     UPLOAD_LIMIT,
@@ -22,7 +21,7 @@ from .log import log
 from .text import tilde
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from claude_agent_sdk import SdkMcpTool
 
@@ -54,7 +53,7 @@ def send_tool(
     chat_id: int,
     history: History | None,
     allowed: Callable[[], bool],
-    attach: Callable[[MediaPayload], bool],
+    deliver: Callable[[Mapping[str, object], MediaPayload], Awaitable[None]],
 ) -> SdkMcpTool[SendArgs]:
     root = Path(cwd).resolve()
 
@@ -71,14 +70,11 @@ def send_tool(
 
     @tool(
         'send',
-        'Send media with your answer: a file on the host by its `path`, absolute or relative '
-        'to your working directory, where the file must lie in a turn without the shell, the '
-        'media of a message by its `message_id`, or a sticker that the stickers tool shows, '
-        'as `<pack>/<number>`. The answer becomes the caption of the media, which holds at '
-        f'most {MessageLimit.CAPTION_LENGTH} characters. A sticker, a WebP file, which '
-        'Telegram shows as a sticker, and a voice message follow the answer in a message of '
-        'their own, which the answer to a guest message cannot have. A turn sends at most '
-        'one of them.',
+        'Send media to the chat: a file on the host by its '
+        '`path`, absolute or relative to your working directory, where the file must lie in '
+        'a turn without the shell, the media of a message by its `message_id`, or a sticker '
+        'that the stickers tool shows, as `<pack>/<number>`. Telegram shows a WebP file as a '
+        'sticker.',
         SendArgs,
     )
     async def send(args: SendArgs) -> ToolResult:
@@ -93,9 +89,8 @@ def send_tool(
                 media = await packs.sticker(address)
             case _:
                 return error('Give one of `path`, `message_id` and `sticker`.')
-        if not attach(media):
-            return error('This turn already sends media.')
+        await deliver(args, media)
         log.info('send: %d: %s', chat_id, args)
-        return {'content': [{'type': 'text', 'text': 'It will be sent with the answer.'}]}
+        return {'content': [{'type': 'text', 'text': 'Sent.'}]}
 
     return send

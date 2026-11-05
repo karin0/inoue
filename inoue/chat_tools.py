@@ -63,8 +63,11 @@ class History(Protocol):
         and whether earlier ones were left out.'''
         ...
 
-    def tools(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> list[Tool]:
-        '''The tools that read the chat.'''
+    def tools(
+        self, cwd: str, known: Callable[[], Awaitable[Known]], latest: Callable[[], int]
+    ) -> list[Tool]:
+        '''The tools that read the chat up to the message `latest` returns, which
+        the turn answers, so a turn reads none of its own replies.'''
         ...
 
     def payload(self, message_id: int) -> Awaitable[MediaPayload]:

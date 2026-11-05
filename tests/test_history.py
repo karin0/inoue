@@ -9,7 +9,8 @@ import pytest
 from telegram import Message
 from telethon.tl.types import InputPeerUser
 
-from bot import PhotoPayload, StickerPayload, VoicePayload
+from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
+from bot.message_responder import MessageEditHandle
 from bot.request import Request
 from inoue import chat_tools, history
 from inoue.db import db
@@ -70,14 +71,20 @@ def respond(result: object) -> dict[str, object]:
     return Request.parse_json_payload(json.dumps({'ok': True, 'result': result}).encode())
 
 
-def tools(thread: int = 0, known: Known = NOTHING, cwd: str = '/ai') -> dict[str, Any]:
+def tools(
+    thread: int = 0, known: Known = NOTHING, cwd: str = '/ai', latest: int = 100
+) -> dict[str, Any]:
     '''The tools of the record of `thread`, whose session's context holds
-    `known`, and whose working directory is `cwd`.'''
+    `known`, whose working directory is `cwd`, and whose turn answers message
+    `latest`.'''
 
     async def read() -> Known:
         return known
 
-    tools = cast('list[SdkMcpTool[Any]]', history.Record(USER_ID, thread, None).tools(cwd, read))
+    tools = cast(
+        'list[SdkMcpTool[Any]]',
+        history.Record(USER_ID, thread, None).tools(cwd, read, lambda: latest),
+    )
     return {t.name: t for t in tools}
 
 
@@ -155,6 +162,24 @@ async def test_the_chat_tool_reads_the_current_topic_before_an_id():
     )
     assert [m['id'] for m in await read({'before_id': 4}, thread=10)] == [1, 3]
     assert [m['id'] for m in await read({'limit': 1})] == [2]
+
+
+async def test_the_chat_tool_reads_up_to_the_message_that_the_turn_answers():
+    receive(message(1, 'hi'), message(2, 'question'))
+    respond(message(3, '…', sender=BOT))
+    receive(message(4, 'more'))
+    assert [m['id'] for m in await read({}, latest=2)] == [1, 2]
+    assert [m['id'] for m in await read({'before_id': 4}, latest=2)] == [1, 2]
+    assert [m['id'] for m in await read({'before_id': 2}, latest=2)] == [1]
+
+
+async def test_the_record_forgets_a_deleted_message(monkeypatch: pytest.MonkeyPatch):
+    respond(message(1, '…', sender=BOT))
+    respond(message(2, 'answer', sender=BOT))
+    bot = MagicMock(delete_message=AsyncMock(return_value=True))
+    monkeypatch.setattr(message_responder, 'bot', bot)
+    assert await MessageEditHandle(USER_ID, 1).delete()
+    assert [m['id'] for m in await read({})] == [2]
 
 
 async def test_the_chat_tool_keeps_the_latest_messages_within_the_limit():
@@ -330,7 +355,7 @@ async def test_the_profile_tool_resolves_the_author_over_mtproto(
     )
     entity = AsyncMock(return_value=InputPeerUser(11, 0))
     monkeypatch.setattr(Mtproto, 'entity', entity)
-    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock())
+    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock(), lambda: 3)
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
     await profile.handler({'message_id': 3})
     entity.assert_awaited_once_with(*peer)
@@ -346,7 +371,7 @@ async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author():
     origin = {'type': 'hidden_user', 'date': 1, 'sender_user_name': 'B'}
     receive(message(3, 'hi', forward_origin=origin))
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock())
+    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock(), lambda: 3)
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
     with pytest.raises(ValueError, match='message 3 is hidden'):
         await profile.handler({'message_id': 3})

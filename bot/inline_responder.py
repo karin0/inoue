@@ -174,6 +174,12 @@ class InlineResponder(Responder):
     def reply_forward(self, from_chat_id: int, message_id: int) -> Awaitable[InlineFragmentHandle]:
         return self.reply_copy(from_chat_id, message_id)
 
+    def takes_media(self, media: MediaPayload) -> bool:
+        # Only the answer to a guest message carries media without `InputMedia`.
+        return self._media is None and (
+            isinstance(self._emitter, GuestEmitter) or payload_has_input(media)
+        )
+
     def can_defer(self) -> bool:
         return isinstance(self._emitter, GuestEmitter) and not self._emitter._deferred
 
@@ -215,14 +221,18 @@ class InlineEmitter(Emitter):
         return InlineMessageEditHandle(self._inline_message_id)
 
     async def extract_media(self, payload: MediaPayload) -> MediaPayloadWithInput | None:
-        if payload_has_input(payload):
-            log.debug('InlineEmitter: media: %s', payload)
-            return payload
-        log.warning(
-            'InlineEmitter: inline message sent but InputMedia is unavailable, '
-            'for guest queries declare a RequireDefer parameter: %s',
-            payload,
-        )
+        if not payload_has_input(payload):
+            log.warning(
+                'InlineEmitter: inline message sent but InputMedia is unavailable, '
+                'for guest queries declare a RequireDefer parameter: %s',
+                payload,
+            )
+            return None
+        # An edit of an inline message takes no upload.
+        if (staged := await payload.as_cached()) is not None and payload_has_input(staged):
+            log.debug('InlineEmitter: media: %s', staged)
+            return staged
+        return None
 
     async def emit(self, rs: InlineResponder) -> bool:
         mid = self._inline_message_id
@@ -297,21 +307,17 @@ class GuestEmitter(Emitter):
 def _collapse_fragments(
     fragments: list[tuple[str, str | None]], is_text_only: bool
 ) -> tuple[str, str | None]:
-    all_parse_modes = {p for _, p in fragments}
-    if len(all_parse_modes) == 1:
-        parse_mode = all_parse_modes.pop()
-        text = '\n\n'.join(t for t, _ in fragments if t)
-        return text, parse_mode
-
-    all_parse_modes.discard(None)
-    if len(all_parse_modes) == 1:
-        parse_mode = all_parse_modes.pop()
+    modes = {p for _, p in fragments}
+    marked = modes - {None}
+    if len(marked) == 1 and None in modes:
+        parse_mode = marked.pop()
         escaper = html_escape if parse_mode == 'HTML' else escape
-        text = '\n\n'.join(escaper(t) if m is None else t for t, m in fragments if t)
-        return text, parse_mode
-
-    # Markdown and HTML mixed: fallback to plain text.
+        return '\n\n'.join(escaper(t) if m is None else t for t, m in fragments if t), parse_mode
     text = '\n\n'.join(t for t, _ in fragments if t)
+    if len(modes) == 1 and (parse_mode := modes.pop()) is not None:
+        return text, parse_mode
+    # Plain text, or Markdown and HTML mixed into plain text, is cut to its limit,
+    # where cutting marked-up text could break its markup.
     limit = MessageLimit.MAX_TEXT_LENGTH if is_text_only else MessageLimit.CAPTION_LENGTH
     return truncate_text(text, limit), None
 
@@ -371,6 +377,16 @@ class InlineFragmentHandle(EditHandle):
             r._reply_markup = None
             return await r.emit()
         return True
+
+    async def delete(self) -> bool:
+        r = self._rs
+        # The inline message keeps the fragment when it holds nothing else.
+        if r._media is None and not any(
+            t for i, (t, _) in enumerate(r._fragments) if i != self._idx
+        ):
+            return False
+        r._fragments[self._idx] = ('', None)
+        return await r.emit()
 
     def get_message_key(self) -> str:
         return self._rs.get_message_key()
