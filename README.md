@@ -1,6 +1,6 @@
 # inoue
 
-A single-user Telegram bot built around one idea: a message is a display that a
+A personal Telegram bot built around one idea: a message is a display that a
 program rewrites in place. A command replies once and then keeps editing that
 reply, so streamed subprocess output, a paged log viewer and a turn-based game
 are the same mechanism seen from different angles.
