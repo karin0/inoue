@@ -88,11 +88,20 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "*/cli.py" = ["T20"]
 "{bot,tests}/**" = ["TID251"]
+"inoue/ai/**" = ["TID251"]
 
 # `inoue` reaches the concrete responders only through the protocols of `bot`.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "bot.inline_responder".msg = "Use a capability of `Responder` or `EditHandle`."
 "bot.message_responder".msg = "Use a capability of `Responder` or `EditHandle`."
+"inoue.ai.chat_tools".msg = "Use a name that `inoue.ai` exports."
+"inoue.ai.history".msg = "Use a name that `inoue.ai` exports."
+"inoue.ai.known".msg = "Use a name that `inoue.ai` exports."
+"inoue.ai.mtproto".msg = "Use a name that `inoue.ai` exports."
+"inoue.ai.packs".msg = "Use a name that `inoue.ai` exports."
+"inoue.ai.send".msg = "Use a name that `inoue.ai` exports."
+"inoue.ai.session".msg = "Use a name that `inoue.ai` exports."
+"inoue.ai.shell".msg = "Use a name that `inoue.ai` exports."
 
 [tool.ruff.format]
 quote-style = "preserve"

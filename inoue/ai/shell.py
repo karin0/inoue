@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from .env import ME_LOWER
-from .log import log
-from .text import tilde
+from inoue.env import ME_LOWER
+from inoue.log import log
+from inoue.text import tilde
 
 if TYPE_CHECKING:
     from collections.abc import Callable

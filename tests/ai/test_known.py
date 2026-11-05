@@ -4,9 +4,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from inoue.known import Known
-
-from .fakes import COMPACT, transcript
+from inoue.ai.known import Known
+from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
     from pathlib import Path

@@ -11,7 +11,7 @@ from PIL import Image
 from telegram import PhotoSize, Sticker, StickerSet
 from telegram.error import BadRequest
 
-from inoue import packs
+from inoue.ai import packs
 from inoue.db import db
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from claude_agent_sdk import SdkMcpTool
 
-    from inoue.packs import StickersArgs
+    from inoue.ai.packs import StickersArgs
 
 
 def webp(color: str) -> bytes:

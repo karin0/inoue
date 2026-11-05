@@ -15,12 +15,12 @@ from bot import (
     StickerPayload,
     VideoPayload,
 )
+from inoue.log import log
+from inoue.text import tilde
 
 from . import packs
 from .chat_tools import ToolResult, error
 from .history import describe
-from .log import log
-from .text import tilde
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping

@@ -15,12 +15,11 @@ from telegram.constants import ChatType, MessageEntityType
 from bot import CallbackData, Responder, VoicePayload, bot, callback_query, shorten
 
 from .ai import CWD as AI_CWD
-from .ai import handle_ai, is_answer, joins_album
+from .ai import handle_ai, is_answer, joins_album, thread
 from .commands import dispatch_cmd, handle_help
 from .ctx import Sender, get_context, is_admin
 from .db import db
 from .env import CHAN_ID, GROUP_ID, USER_ID
-from .history import thread
 from .inoue import render_receipt
 from .log import log
 from .merge import check_merge

@@ -30,6 +30,9 @@ from telegram.constants import MessageType
 
 from bot import bot, download
 from bot.payload import ALL_PAYLOAD
+from inoue.db import db
+from inoue.env import USER_ID
+from inoue.text import visible
 
 from .chat_tools import (
     HISTORY_LIMIT,
@@ -50,9 +53,6 @@ from .chat_tools import (
     show,
     stamp,
 )
-from .db import db
-from .env import USER_ID
-from .text import visible
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable

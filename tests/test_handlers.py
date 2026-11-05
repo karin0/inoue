@@ -5,8 +5,9 @@ import pytest
 
 from telegram.constants import ChatType
 
-from inoue import ai, handlers, sticker, voice, ytdlp
-from inoue.ai import remember_answer
+from inoue import handlers, sticker, voice, ytdlp
+from inoue.ai import session as ai
+from inoue.ai.session import remember_answer
 from inoue.ctx import use_context
 from inoue.db import db
 from inoue.env import USER_ID

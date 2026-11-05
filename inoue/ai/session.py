@@ -35,18 +35,18 @@ from bot import (
     create_task,
     truncate_text,
 )
+from inoue.db import db
+from inoue.env import MAX_TEXT_LENGTH, USER_ID
+from inoue.log import log
+from inoue.text import pre_block, visible
 
 from . import shell
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, named, stamp
-from .db import db
-from .env import MAX_TEXT_LENGTH, USER_ID
 from .history import Record, describe, reply, thread
 from .known import Known
-from .log import log
 from .mtproto import mtproto
 from .packs import stickers_tool
 from .send import send_tool
-from .text import pre_block, visible
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -602,8 +602,15 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     await r.finish()
 
 
+async def start():
+    if mtproto is not None:
+        await mtproto.start()
+
+
 async def stop():
     await asyncio.gather(*(s.retire() for s in sessions.values()))
+    if mtproto is not None:
+        await mtproto.stop()
 
 
 @command('ai')

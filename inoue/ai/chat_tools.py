@@ -5,9 +5,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
 
 from bot import bot
-
-from .env import USER_ID
-from .text import tilde, visible
+from inoue.env import USER_ID
+from inoue.text import tilde, visible
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable

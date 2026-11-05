@@ -26,6 +26,7 @@ from telethon.utils import (
 )
 
 from bot import StickerPayload, bot
+from inoue.text import visible
 
 from .chat_tools import (
     HISTORY_LIMIT,
@@ -48,7 +49,6 @@ from .chat_tools import (
     show,
     stamp,
 )
-from .text import visible
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable

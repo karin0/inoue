@@ -14,8 +14,8 @@ from bot import (
     StickerPayload,
     VideoPayload,
 )
-from inoue import packs, send
-from inoue.send import payload, send_tool
+from inoue.ai import packs, send
+from inoue.ai.send import payload, send_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping

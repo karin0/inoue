@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from inoue import shell
+from inoue.ai import shell
 
 if TYPE_CHECKING:
     from pathlib import Path

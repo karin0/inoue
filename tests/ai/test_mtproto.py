@@ -35,9 +35,9 @@ from telethon.tl.types import (
 )
 from telethon.tl.types.users import UserFull as UserFullResult
 
-from inoue import chat_tools, mtproto
+from inoue.ai import chat_tools, mtproto
+from inoue.ai.known import Known
 from inoue.env import USER_ID
-from inoue.known import Known
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator

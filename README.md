@@ -39,6 +39,8 @@ modules. `render.py` handles commands, buttons and callbacks, `render_ctx.py`
 holds one render's execution state and trust level, `render_context.py` holds
 the variable mapping and the `pm.` store, `render_bridge.py` is the language's
 standard library, and `render_lib.py` provides promises and background tasks.
+Its Claude half is the subpackage `inoue/ai/`, and the rest of `inoue/` uses
+only the names that `inoue/ai/__init__.py` exports.
 
 ## Commands as language functions
 
@@ -137,7 +139,7 @@ the list omits.
 ## Claude
 
 When `USER_ID` mentions the bot in a chat the bot is not a member of, Telegram
-delivers a guest message, and `inoue/ai.py` answers the text with Claude Code
+delivers a guest message, and `inoue/ai/` answers the text with Claude Code
 through claude-agent-sdk, on the subscription that the system `claude` is logged
 in with. `/ai` turns the same answering on or off for the messages of `USER_ID`
 in the current chat or topic, which can be the private chat with the bot or a
@@ -170,9 +172,9 @@ settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read the files of its working directory with Claude Code's
-Read tool, and run commands through `inoue/shell.py`. Through `inoue/send.py`,
+Read tool, and run commands through `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
 they send a file of the host, the media of a message or a sticker, which
-`inoue/packs.py` shows by its pack. The `AiStickerPack` table keeps the packs that Claude saves for
+`inoue/ai/packs.py` shows by its pack. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
 and a file outside `AI_CWD` is sent, only in a turn whose text starts with `!`
@@ -200,13 +202,13 @@ or Telethon gives for it. Every name and text that people wrote stays
 inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
 sender ids, so no text or display name can forge a message or a role.
 
-The chat tools read a chat over MTProto as `USER_ID` through `inoue/mtproto.py`,
+The chat tools read a chat over MTProto as `USER_ID` through `inoue/ai/mtproto.py`,
 and also show the profile of the sender of a message, or of the original author
 of a forwarded one. Telegram identifies a file by the account that reads it, so
 the bot sends again only a sticker of such a message, which it finds in the
 Bot API's copy of the pack at the position it has over MTProto. In a private chat each account numbers the messages on its
 own, so in the private chat of `USER_ID` with the bot those ids differ from the
-bot's, and the tools read the `Message` table through `inoue/history.py`
+bot's, and the tools read the `Message` table through `inoue/ai/history.py`
 instead. The profile tool there finds the account in that table and reads its
 profile over MTProto by its id, which Telethon resolves only from its cache, so
 an account missing from the cache resolves by its username or after fetching

@@ -32,8 +32,10 @@ from telegram import Message as TgMessage
 from telegram.constants import ChatType
 
 from bot import MediaPayload, StickerPayload
-from inoue import ai
-from inoue.ai import (
+from inoue.ai import session as ai
+from inoue.ai.history import record
+from inoue.ai.known import Known
+from inoue.ai.session import (
     handle_ai,
     handle_clear,
     handle_compact,
@@ -45,10 +47,7 @@ from inoue.ai import (
 )
 from inoue.db import db
 from inoue.env import USER_ID
-from inoue.history import record
-from inoue.known import Known
-
-from .fakes import FakeResponder, blank, settle, transcript
+from tests.fakes import FakeResponder, blank, settle, transcript
 
 if TYPE_CHECKING:
     from collections.abc import (

@@ -12,12 +12,12 @@ from telethon.tl.types import InputPeerUser
 from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
-from inoue import chat_tools, history
+from inoue.ai import chat_tools, history
+from inoue.ai.known import Known, _messages
+from inoue.ai.mtproto import Mtproto
+from inoue.ai.send import send_tool
 from inoue.db import db
 from inoue.env import USER_ID
-from inoue.known import Known, _messages
-from inoue.mtproto import Mtproto
-from inoue.send import send_tool
 
 if TYPE_CHECKING:
     from collections.abc import Generator

@@ -13,10 +13,10 @@ from PIL import Image, ImageDraw, ImageFont
 from telegram.error import TelegramError
 
 from bot import StickerPayload, bot, download
+from inoue.db import db
+from inoue.text import visible
 
 from .chat_tools import ToolResult, error, image
-from .db import db
-from .text import visible
 
 if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool

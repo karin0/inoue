@@ -18,6 +18,7 @@ except RuntimeError:
 from bot import Responder, app, shorten
 
 from . import media, merge, misc, run  # noqa: F401
+from .ai import record
 from .commands import handle_help
 from .ctx import Sender, use_context
 from .env import (
@@ -38,7 +39,6 @@ from .handlers import (
     handle_msg,
     handle_post,
 )
-from .history import record
 from .log import log, notify
 
 

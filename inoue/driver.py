@@ -9,7 +9,6 @@ from bot import Driver, MediaPayload, Responder, bot, register
 from .ctx import get_context
 from .env import ME, MEDIA_STAGING_CHAT_ID, MEDIA_STAGING_MESSAGE_THREAD_ID, USER_ID, encode_id
 from .log import do_notify, is_debug, log, notify
-from .mtproto import mtproto
 from .store import DataStore
 
 if TYPE_CHECKING:
@@ -22,12 +21,11 @@ class DriverImpl(DataStore, Driver):
     __slots__ = ()
 
     def post_init(self):
+        from . import ai
         from .commands import set_commands, stats
 
         log.info('%s initiated: %s', ME, bot.bot)
-        tasks: list[Awaitable] = [set_commands(bot)]
-        if mtproto is not None:
-            tasks.append(mtproto.start())
+        tasks: list[Awaitable] = [set_commands(bot), ai.start()]
         if not is_debug:
             tasks.append(do_notify(*stats(bot.bot, f'{ME} initiated')))
         return asyncio.gather(*tasks)
@@ -36,8 +34,6 @@ class DriverImpl(DataStore, Driver):
         from .ai import stop
 
         await stop()
-        if mtproto is not None:
-            await mtproto.stop()
         self.close()
         log.info('%s stopped.', ME)
 
@@ -53,13 +49,13 @@ class DriverImpl(DataStore, Driver):
 
     @staticmethod
     def on_sent(message: Message, /):
-        from .history import record
+        from .ai import record
 
         record(message)
 
     @staticmethod
     def on_deleted(chat_id: int, message_id: int, /):
-        from .history import forget
+        from .ai import forget
 
         forget(chat_id, message_id)
 
