@@ -13,6 +13,7 @@ from bot import UPLOAD_LIMIT
 
 from .env import ME_LOWER
 from .log import log
+from .text import tilde
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -151,10 +152,10 @@ def _result(text: str, *, error: bool = False) -> dict[str, Any]:
 def shell_tool(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> SdkMcpTool[ShellArgs]:
     @tool(
         'shell',
-        f'Run a bash command on the host in {cwd}, with stdin closed, and return its '
-        'stdout and stderr. The turn waits for the command, which is killed after '
+        'Run a bash command on the host in your working directory, with stdin closed, and '
+        'return its stdout and stderr. The turn waits for the command, which is killed after '
         f'`timeout` seconds, {DEFAULT_SECS} by default and at most {MAX_SECS}, and every '
-        f'process it leaves behind is killed when it exits. {sys.executable} is the '
+        f'process it leaves behind is killed when it exits. {tilde(sys.executable)} is the '
         'interpreter running this bot, with its packages such as Pillow, NumPy and yt-dlp. '
         'Install nothing into it.',
         ShellArgs,
@@ -183,19 +184,19 @@ def send_tool(
 
     @tool(
         'send',
-        f'Send a file on the host with your answer, by its path relative to {cwd} or '
-        f'absolute, which must lie in {cwd} in a turn without the shell. The answer becomes '
-        f'the caption of the file, which holds at most {MessageLimit.CAPTION_LENGTH} '
+        'Send a file on the host with your answer, by its path, absolute or relative to your '
+        'working directory, where the file must lie in a turn without the shell. The answer '
+        f'becomes the caption of the file, which holds at most {MessageLimit.CAPTION_LENGTH} '
         'characters, and a turn sends at most one file.',
         SendArgs,
     )
     async def send(args: SendArgs) -> dict[str, Any]:
-        path = Path(cwd, args['path'])
+        path = Path(cwd, Path(args['path']).expanduser())
         if not (allowed() or path.resolve().is_relative_to(root)):
             log.warning('send: %d: refused: %s', chat_id, path)
-            return _result(f'This turn sends only a file in {cwd}.', error=True)
+            return _result('This turn sends only a file in your working directory.', error=True)
         if not path.is_file():
-            return _result(f'No file at {path}.', error=True)
+            return _result(f'No file at {tilde(path)}.', error=True)
         if (size := path.stat().st_size) > UPLOAD_LIMIT:
             return _result(
                 f'The file has {size} bytes, over the limit of {UPLOAD_LIMIT}.', error=True
@@ -203,7 +204,7 @@ def send_tool(
         if not attach(path):
             return _result('This turn already sends a file.', error=True)
         log.info('send: %d: %s', chat_id, path)
-        return _result(f'{path} will be sent with the answer.')
+        return _result(f'{tilde(path)} will be sent with the answer.')
 
     return send
 
@@ -211,6 +212,8 @@ def send_tool(
 def server(
     cwd: str, chat_id: int, allowed: Callable[[], bool], attach: Callable[[Path], bool]
 ) -> McpSdkServerConfig:
+    '''The tools of a session that runs in `cwd`, which their descriptions call
+    its working directory.'''
     return create_sdk_mcp_server(
         SERVER, tools=[shell_tool(cwd, chat_id, allowed), send_tool(cwd, chat_id, allowed, attach)]
     )

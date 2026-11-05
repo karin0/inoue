@@ -1,6 +1,8 @@
 import re
 import unicodedata
 
+from pathlib import Path
+
 from bot import truncate_text
 
 from .env import MAX_TEXT_LENGTH
@@ -18,6 +20,13 @@ type Content = tuple[str, str | None]
 # the text a person sees.
 def visible(s: str) -> str:
     return ''.join(c for c in s if unicodedata.category(c) != 'Cf')
+
+
+def tilde(path: str | Path) -> str:
+    '''`path` with the home directory written as `~`, which bash and the Read
+    tool of Claude Code expand.'''
+    p, home = Path(path), Path.home()
+    return f'~/{p.relative_to(home)}' if p.is_relative_to(home) else str(p)
 
 
 def pre_block_raw(s: str, *, lang: str = '') -> str:

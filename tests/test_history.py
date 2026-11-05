@@ -250,12 +250,13 @@ async def test_the_media_tool_fails_on_a_message_without_media():
 
 
 async def test_the_media_tool_saves_the_file_beside_what_it_shows(
-    files: dict[str, bytes], tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes], tmp_path: Path
 ):
+    monkeypatch.setenv('HOME', str(tmp_path))
     files['p'] = b'jpeg'
     receive(message(1, photo=[photo('p', 4)]))
     content = (await tools(cwd=str(tmp_path))['media'].handler({'message_id': 1, 'save': True}))[
         'content'
     ]
-    assert content[0] == {'type': 'text', 'text': f'Saved at {tmp_path}/media/{USER_ID}_1.jpg.'}
+    assert content[0] == {'type': 'text', 'text': f'Saved at ~/media/{USER_ID}_1.jpg.'}
     assert content[1]['type'] == 'image'

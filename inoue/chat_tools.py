@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
 from bot import bot
 
 from .env import USER_ID
-from .text import visible
+from .text import tilde, visible
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -115,7 +115,9 @@ async def show(
 
 
 def saved(path: object, shown: ToolResult) -> ToolResult:
-    return {'content': [{'type': 'text', 'text': f'Saved at {path}.'}, *shown['content']]}
+    return {
+        'content': [{'type': 'text', 'text': f'Saved at {tilde(str(path))}.'}, *shown['content']]
+    }
 
 
 def stamp(t: datetime) -> str:

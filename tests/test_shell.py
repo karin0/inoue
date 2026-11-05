@@ -117,6 +117,16 @@ async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(
     assert attached == [cwd / 'a.png', outside, cwd / 'link.png']
 
 
+async def test_send_reads_and_writes_the_home_directory_as_a_tilde(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    (tmp_path / 'a.png').write_bytes(b'png')
+    send = shell.send_tool(str(tmp_path / 'cwd'), 42, lambda: True, lambda _: True)
+    result = await send.handler({'path': '~/a.png'})
+    assert result['content'][0]['text'] == '~/a.png will be sent with the answer.'
+
+
 async def test_send_attaches_one_file_a_turn(tmp_path: Path):
     (tmp_path / 'a.png').write_bytes(b'png')
     attached: list[Path] = []

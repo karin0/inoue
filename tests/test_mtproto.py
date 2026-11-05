@@ -339,10 +339,11 @@ async def test_the_media_tool_fails_on_a_file_without_a_thumbnail(monkeypatch: p
 async def test_the_media_tool_saves_the_file_beside_what_it_shows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
+    monkeypatch.setenv('HOME', str(tmp_path))
     media = media_tool(monkeypatch, 'application/zip', None, str(tmp_path))
     assert await media.handler({'message_id': 5, 'save': True}) == {
         'content': [
-            {'type': 'text', 'text': f'Saved at {tmp_path}/media/42_5.mp4.'},
+            {'type': 'text', 'text': 'Saved at ~/media/42_5.mp4.'},
             {'type': 'text', 'text': 'Unsupported media type: application/zip.'},
         ]
     }
