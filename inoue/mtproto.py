@@ -276,7 +276,7 @@ class Mtproto:
 
         @tool(
             'media',
-            'Download an image or a text file of a message in the current chat.',
+            'Download an image or a text file of a message.',
             MessageArgs,
         )
         async def media(args: MessageArgs) -> ToolResult:

@@ -147,16 +147,14 @@ and the tools of `inoue/shell.py` work only in a turn whose text starts with
 what that turn can reach, because text that others wrote in the chat could
 otherwise make the session act on the machine.
 
-Each prompt is a JSON object that names the chat, the bot and the time beside
-the message, the message it replies to, the part of that message it quotes and
-the original sender of a forwarded message, since a guest message carries no
-other context, and it states whether the tools of `inoue/shell.py` work in this
-turn. It also lists the latest messages of the chat since the one that the
-session's last successful turn answered, which `AiSession` records, so a turn
-that allows the shell reaches them too. The chat tool returns JSON as well.
-Every name and text that people wrote stays inside a JSON string, and a `role`
-field marks the bot and `USER_ID` by their sender ids, so no text or display
-name can forge a message or a role.
+Each prompt is a JSON object that describes the message and the context around
+it, since a guest message carries no other context, and it states whether the
+tools of `inoue/shell.py` work in this turn. It also lists the latest messages
+of the chat since the one that the session's last successful turn answered,
+which `AiSession` records, so a turn that allows the shell reaches them too. The
+chat tool returns JSON as well. Every name and text that people wrote stays
+inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
+sender ids, so no text or display name can forge a message or a role.
 
 A message that the session's context already holds appears again as only its
 id, and an answer of the bot as its id and the id of the message it answered,
