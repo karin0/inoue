@@ -186,10 +186,14 @@ inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
 sender ids, so no text or display name can forge a message or a role.
 
 The chat tools read a chat over MTProto as `USER_ID` through `inoue/mtproto.py`,
-and also show the profiles of its senders. In a private chat each account
-numbers the messages on its own, so in the private chat of `USER_ID` with the
-bot those ids differ from the bot's, and the tools read the `Message` table
-through `inoue/history.py` instead. inoue records there every message of that
+and also show the profile of the sender of a message, or of the original author
+of a forwarded one. In a private chat each account numbers the messages on its
+own, so in the private chat of `USER_ID` with the bot those ids differ from the
+bot's, and the tools read the `Message` table through `inoue/history.py`
+instead. The profile tool there finds the account in that table and reads its
+profile over MTProto by its id, which Telethon resolves only from its cache, so
+an account missing from the cache resolves by its username or after fetching
+the dialogs. inoue records there every message of that
 chat that the bot receives, sends or edits, from the request layer of
 `bot/request.py`, and keeps it. The record holds no message from before inoue
 started recording, and it keeps a message that `USER_ID` deleted, since the bot
@@ -247,7 +251,7 @@ Code with its hooks, sees a secret.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | working directory of Claude's sessions and commands, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
-| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three enabling Claude's chat tools outside the private chat of `USER_ID` |
+| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three enabling Claude's chat tools outside the private chat of `USER_ID` and the profile tool in it |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |
 | `LOG_FILTER_WORDS` | space-separated substrings that drop a log record at INFO or below |

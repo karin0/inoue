@@ -255,7 +255,7 @@ def key(msg: Message) -> Key:
 
 def _history(chat_id: int, thread_id: int) -> History | None:
     if chat_id == USER_ID:
-        return Record(chat_id, thread_id)
+        return Record(chat_id, thread_id, mtproto)
     return None if mtproto is None else mtproto.chat(chat_id)
 
 

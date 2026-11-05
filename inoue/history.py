@@ -57,8 +57,10 @@ if TYPE_CHECKING:
 
     from claude_agent_sdk import McpSdkServerConfig
     from telegram import Animation, Audio, Document, Video
+    from telethon.hints import EntityLike
 
     from .known import Known
+    from .mtproto import Mtproto
 
     type Attachment = Animation | Audio | Document | PhotoSize | Sticker | Video | VideoNote | Voice
 
@@ -190,11 +192,12 @@ async def _download(file_id: str) -> bytes:
 class Record:
     '''The `History` of one topic of the recorded chat.'''
 
-    __slots__ = ('chat_id', 'thread_id')
+    __slots__ = ('chat_id', 'thread_id', 'mtproto')
 
-    def __init__(self, chat_id: int, thread_id: int):
+    def __init__(self, chat_id: int, thread_id: int, mtproto: Mtproto | None):
         self.chat_id = chat_id
         self.thread_id = thread_id
+        self.mtproto = mtproto
 
     async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
         rows = db.find_messages(
@@ -207,6 +210,13 @@ class Record:
         if (data := db.get_message(self.chat_id, message_id)) is None:
             raise ValueError(f'No message {message_id} in this chat.')
         return _load(data)
+
+    async def _author(self, mtproto: Mtproto, message_id: int) -> EntityLike:
+        m = self._message(message_id)
+        _, username, id = _sender(m) if (o := m.forward_origin) is None else _origin(o)
+        if id is None:
+            raise ValueError(f'The original author of message {message_id} is hidden.')
+        return await mtproto.entity(id, username)
 
     def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
         save_dir = Path(cwd, SAVE_DIR)
@@ -255,4 +265,7 @@ class Record:
             path = save_dir / f'{self.chat_id}_{m.message_id}{Path(file.file_path or "").suffix}'
             return saved(await file.download_to_drive(path), shown)
 
-        return create_sdk_mcp_server(SERVER, tools=[chat, media])
+        tools = [chat, media]
+        if (mtproto := self.mtproto) is not None:
+            tools.append(mtproto.profile_tool(lambda id: self._author(mtproto, id)))
+        return create_sdk_mcp_server(SERVER, tools=tools)

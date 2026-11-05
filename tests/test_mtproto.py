@@ -219,15 +219,17 @@ def tools(
     known: Known = NOTHING,
     sender: object = SENDER,
     cwd: str = '/ai',
+    forward: object = None,
 ) -> dict[str, SdkMcpTool[Any]]:
     '''The tools of the server for chat 42, read by Telethon through `client`,
-    where message 5 was sent by `sender`. `get_input_entity` returns `chat`, and
-    the session's context holds `known`, and whose working directory is `cwd`.'''
+    where message 5 was sent by `sender` with the `forward` header.
+    `get_input_entity` returns `chat`, and the session's context holds `known`,
+    and whose working directory is `cwd`.'''
     monkeypatch.setattr(mtproto, 'create_sdk_mcp_server', lambda _name, tools: tools)
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=chat)
-    sent = MagicMock(get_input_sender=AsyncMock(return_value=sender))
+    sent = MagicMock(get_input_sender=AsyncMock(return_value=sender), forward=forward)
     client.get_messages = AsyncMock(side_effect=lambda _chat, ids: sent if ids == 5 else None)
 
     async def read() -> Known:
@@ -324,6 +326,12 @@ async def test_the_chat_tool_refers_to_a_message_that_the_context_holds(
     assert json.loads(content[0]['text'])[1] == {'id': 2}
 
 
+EMPTY_PROFILE = MagicMock(
+    full_user=MagicMock(about=None, birthday=None, personal_channel_id=None),
+    full_chat=MagicMock(about=None),
+)
+
+
 async def test_the_profile_tool_shows_what_a_user_set_and_their_photo(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -372,6 +380,65 @@ async def test_the_profile_tool_shows_the_bio_of_a_channel_without_a_photo(
         'content': [{'type': 'text', 'text': '{"bio": "news"}'}]
     }
     assert client.call_args.args == (GetFullChannelRequest(InputChannel(3, 0)),)
+
+
+ORIGIN = InputPeerUser(11, 0)
+
+
+def forward(sender: object, chat: object = None) -> MagicMock:
+    return MagicMock(
+        get_input_sender=AsyncMock(return_value=sender), get_input_chat=AsyncMock(return_value=chat)
+    )
+
+
+@pytest.mark.parametrize(
+    ('header', 'peer'),
+    [(forward(ORIGIN), ORIGIN), (forward(None, InputPeerChannel(3, 0)), InputPeerChannel(3, 0))],
+)
+async def test_the_profile_tool_shows_the_original_author_of_a_forward(
+    monkeypatch: pytest.MonkeyPatch, header: MagicMock, peer: object
+):
+    client = MagicMock(
+        side_effect=AsyncMock(return_value=EMPTY_PROFILE),
+        download_profile_photo=AsyncMock(return_value=None),
+    )
+    profile = tools(monkeypatch, client, forward=header)['profile']
+    await profile.handler({'message_id': 5})
+    client.download_profile_photo.assert_awaited_once_with(peer, bytes)
+
+
+async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    profile = tools(monkeypatch, MagicMock(), forward=forward(None))['profile']
+    with pytest.raises(ValueError, match='message 5 is hidden'):
+        await profile.handler({'message_id': 5})
+
+
+@pytest.mark.parametrize(
+    ('cached', 'username', 'calls', 'dialogs'),
+    [
+        (True, None, [11], False),
+        (False, 'bob', [11, 'bob'], False),
+        (False, None, [11, 11], True),
+    ],
+)
+async def test_an_entity_resolves_from_the_cache_then_the_username_then_the_dialogs(
+    cached: bool, username: str | None, calls: list[object], dialogs: bool
+):
+    reader = object.__new__(mtproto.Mtproto)
+    seen: list[object] = []
+
+    async def get_input_entity(peer: object) -> object:
+        seen.append(peer)
+        if peer == 11 and not cached and len(seen) == 1:
+            raise ValueError(peer)
+        return ORIGIN
+
+    reader.client = MagicMock(get_input_entity=get_input_entity, get_dialogs=AsyncMock())
+    assert await reader.entity(11, username) == ORIGIN
+    assert seen == calls
+    assert reader.client.get_dialogs.called == dialogs
 
 
 async def test_the_profile_tool_fails_on_a_missing_message(monkeypatch: pytest.MonkeyPatch):

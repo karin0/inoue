@@ -7,12 +7,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from telegram import Message
+from telethon.tl.types import InputPeerUser
 
 from bot.request import Request
 from inoue import chat_tools, history
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.known import Known
+from inoue.mtproto import Mtproto
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -75,7 +77,7 @@ def tools(thread: int = 0, known: Known = NOTHING, cwd: str = '/ai') -> dict[str
     async def read() -> Known:
         return known
 
-    tools = cast('list[SdkMcpTool[Any]]', history.Record(USER_ID, thread).server(cwd, read))
+    tools = cast('list[SdkMcpTool[Any]]', history.Record(USER_ID, thread, None).server(cwd, read))
     return {t.name: t for t in tools}
 
 
@@ -182,10 +184,10 @@ async def test_the_chat_tool_fails_on_a_missing_message():
 
 async def test_missed_keeps_the_latest_messages_of_the_topic_between_the_ids():
     receive(*(message(i, str(i), thread=10) for i in range(1, 31)), message(31, 'x'))
-    missed, more = await history.Record(USER_ID, 10).missed(5, 31)
+    missed, more = await history.Record(USER_ID, 10, None).missed(5, 31)
     assert [m['id'] for m in missed] == list(range(31 - chat_tools.MISSED_LIMIT, 31))
     assert more
-    missed, more = await history.Record(USER_ID, 10).missed(25, 31)
+    missed, more = await history.Record(USER_ID, 10, None).missed(25, 31)
     assert [m['id'] for m in missed] == list(range(26, 31))
     assert not more
 
@@ -288,3 +290,63 @@ def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
     fields = history.describe(Message.de_json(message(3) | extra, None), '')
     del fields['from']
     assert fields == {'id': 3, 'text': '', **shown}
+
+
+@pytest.mark.parametrize(
+    ('extra', 'peer'),
+    [
+        ({}, (USER_ID, None)),
+        (
+            {
+                'forward_origin': {
+                    'type': 'user',
+                    'date': 1,
+                    'sender_user': {'id': 11, 'is_bot': False, 'first_name': 'B', 'username': 'b'},
+                }
+            },
+            (11, 'b'),
+        ),
+        (
+            {
+                'forward_origin': {
+                    'type': 'channel',
+                    'date': 1,
+                    'chat': {'id': -1003, 'type': 'channel', 'title': 'C'},
+                    'message_id': 4,
+                }
+            },
+            (-1003, None),
+        ),
+    ],
+)
+async def test_the_profile_tool_resolves_the_author_over_mtproto(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, object], peer: tuple[int, str | None]
+):
+    receive(message(3, 'hi') | extra)
+    reader = object.__new__(Mtproto)
+    reader.client = MagicMock(
+        side_effect=AsyncMock(return_value=EMPTY_PROFILE),
+        download_profile_photo=AsyncMock(return_value=None),
+    )
+    entity = AsyncMock(return_value=InputPeerUser(11, 0))
+    monkeypatch.setattr(Mtproto, 'entity', entity)
+    server = history.Record(USER_ID, 0, reader).server('/ai', AsyncMock())
+    profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
+    await profile.handler({'message_id': 3})
+    entity.assert_awaited_once_with(*peer)
+
+
+EMPTY_PROFILE = MagicMock(
+    full_user=MagicMock(about=None, birthday=None, personal_channel_id=None),
+    full_chat=MagicMock(about=None),
+)
+
+
+async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author():
+    origin = {'type': 'hidden_user', 'date': 1, 'sender_user_name': 'B'}
+    receive(message(3, 'hi', forward_origin=origin))
+    reader = object.__new__(Mtproto)
+    server = history.Record(USER_ID, 0, reader).server('/ai', AsyncMock())
+    profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
+    with pytest.raises(ValueError, match='message 3 is hidden'):
+        await profile.handler({'message_id': 3})

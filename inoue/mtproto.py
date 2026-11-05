@@ -43,7 +43,7 @@ from .text import visible
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from claude_agent_sdk import McpSdkServerConfig
+    from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool
     from telethon.hints import EntityLike
     from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
@@ -129,27 +129,83 @@ class Mtproto:
         await cast('Awaitable[None]', self.client.disconnect())
 
     def chat(self, chat_id: int) -> MtprotoChat:
-        return MtprotoChat(self.client, chat_id)
+        return MtprotoChat(self, chat_id)
+
+    async def entity(self, id: int, username: str | None = None) -> EntityLike:
+        '''The peer of a Bot API `id`, which Telethon resolves only from its cache
+        of access hashes, from `username`, or after fetching the dialogs fills
+        the cache.'''
+        try:
+            return await self.client.get_input_entity(id)
+        except ValueError:
+            if username:
+                return await self.client.get_input_entity(username)
+            await self.client.get_dialogs()
+            return await self.client.get_input_entity(id)
+
+    async def _profile(self, peer: EntityLike) -> Fields:
+        fields: Fields = {}
+        if not isinstance(get_peer(peer), PeerUser):
+            # pyright infers `None` from the end of the unannotated helper, which raises there.
+            channel = cast('TypeInputChannel', get_input_channel(peer))
+            r = await self.client(GetFullChannelRequest(channel))
+            if about := r.full_chat.about:
+                fields['bio'] = visible(about)
+            return fields
+        r = await self.client(GetFullUserRequest(get_input_user(peer)))
+        full = r.full_user
+        if full.about:
+            fields['bio'] = visible(full.about)
+        if (b := full.birthday) is not None:
+            fields['birthday'] = (
+                f'{b.year}-{b.month:02}-{b.day:02}' if b.year else f'{b.month:02}-{b.day:02}'
+            )
+        if (cid := full.personal_channel_id) is not None:
+            c = next(c for c in r.chats if isinstance(c, Channel) and c.id == cid)
+            fields['personal_channel'] = named(c.title, c.username, None)
+        return fields
+
+    def profile_tool(
+        self, author: Callable[[int], Awaitable[EntityLike]]
+    ) -> SdkMcpTool[MessageArgs]:
+        '''The tool that shows the profile of the peer that `author` finds for a
+        message id.'''
+
+        @tool(
+            'profile',
+            'Show the profile of the sender of a message, or of the original author of a '
+            'forwarded message, with their profile photo.',
+            MessageArgs,
+        )
+        async def profile(args: MessageArgs) -> ToolResult:
+            peer = await author(args['message_id'])
+            content: list[Fields] = [
+                {'type': 'text', 'text': json.dumps(await self._profile(peer), ensure_ascii=False)}
+            ]
+            # Telethon documents `bytes` as a `file` that returns the photo itself,
+            # which its annotations leave out.
+            data = cast('bytes | None', await self.client.download_profile_photo(peer, bytes))  # pyright: ignore[reportArgumentType]
+            # Telegram keeps profile photos at 640 pixels or less, far below `IMAGE_LIMIT`.
+            if data is not None:
+                content += image(data, 'image/jpeg')['content']
+            return {'content': content}
+
+        return profile
 
 
 class MtprotoChat:
     '''The `History` of one chat over MTProto, whose message ids are the ones
     that `USER_ID` sees.'''
 
-    __slots__ = ('client', 'chat_id')
+    __slots__ = ('mtproto', 'client', 'chat_id')
 
-    def __init__(self, client: TelegramClient, chat_id: int):
-        self.client = client
+    def __init__(self, mtproto: Mtproto, chat_id: int):
+        self.mtproto = mtproto
+        self.client = mtproto.client
         self.chat_id = chat_id
 
     async def _entity(self) -> EntityLike:
-        try:
-            return await self.client.get_input_entity(self.chat_id)
-        except ValueError:
-            # Telethon resolves a bare id only from its cache of access hashes,
-            # which fetching the dialogs fills.
-            await self.client.get_dialogs()
-            return await self.client.get_input_entity(self.chat_id)
+        return await self.mtproto.entity(self.chat_id)
 
     async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
         msgs = [
@@ -176,27 +232,12 @@ class MtprotoChat:
             raise ValueError(f'Message {message_id} has no sender.')
         return peer
 
-    async def _profile(self, sender: EntityLike) -> Fields:
-        fields: Fields = {}
-        if not isinstance(get_peer(sender), PeerUser):
-            # pyright infers `None` from the end of the unannotated helper, which raises there.
-            channel = cast('TypeInputChannel', get_input_channel(sender))
-            r = await self.client(GetFullChannelRequest(channel))
-            if about := r.full_chat.about:
-                fields['bio'] = visible(about)
-            return fields
-        r = await self.client(GetFullUserRequest(get_input_user(sender)))
-        full = r.full_user
-        if full.about:
-            fields['bio'] = visible(full.about)
-        if (b := full.birthday) is not None:
-            fields['birthday'] = (
-                f'{b.year}-{b.month:02}-{b.day:02}' if b.year else f'{b.month:02}-{b.day:02}'
-            )
-        if (cid := full.personal_channel_id) is not None:
-            c = next(c for c in r.chats if isinstance(c, Channel) and c.id == cid)
-            fields['personal_channel'] = named(c.title, c.username, None)
-        return fields
+    async def _author(self, message_id: int) -> EntityLike:
+        if (f := (await self._message(message_id)).forward) is None:
+            return await self._sender(message_id)
+        if (peer := await f.get_input_sender() or await f.get_input_chat()) is None:
+            raise ValueError(f'The original author of message {message_id} is hidden.')
+        return peer
 
     def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
         client = self.client
@@ -272,26 +313,9 @@ class MtprotoChat:
                 await m.download_media(file=str(save_dir / f'{chat_id}_{m.id}{f.ext}')), shown
             )
 
-        @tool(
-            'profile',
-            'Show the profile of the sender of a message, with their profile photo.',
-            MessageArgs,
+        return create_sdk_mcp_server(
+            SERVER, tools=[chat, media, self.mtproto.profile_tool(self._author)]
         )
-        async def profile(args: MessageArgs) -> ToolResult:
-            sender = await self._sender(args['message_id'])
-            fields = await self._profile(sender)
-            content: list[Fields] = [
-                {'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}
-            ]
-            # Telethon documents `bytes` as a `file` that returns the photo itself,
-            # which its annotations leave out.
-            data = cast('bytes | None', await client.download_profile_photo(sender, bytes))  # pyright: ignore[reportArgumentType]
-            # Telegram keeps profile photos at 640 pixels or less, far below `IMAGE_LIMIT`.
-            if data is not None:
-                content += image(data, 'image/jpeg')['content']
-            return {'content': content}
-
-        return create_sdk_mcp_server(SERVER, tools=[chat, media, profile])
 
 
 mtproto = (
