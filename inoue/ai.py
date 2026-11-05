@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import hashlib
 import json
 import mimetypes
 import os
@@ -162,21 +163,22 @@ class Status:
     def show(self, text: str) -> Awaitable[Message | bool]:
         return self._handle.edit_text(truncate_text(text, MAX_TEXT_LENGTH) or '(empty answer)')
 
-    async def answer(self, text: str, file: Path | None):
-        if file is None:
-            await self.show(text)
-            return
-        try:
-            media = await _payload(file).stage()
-        except (TelegramError, OSError) as e:
-            log.warning('ai: send %s: %s', file, e)
-            await self.show(f'{text}\n\n({file.name}: {e})')
-            return
-        if media is None or not payload_has_input(media):
-            await self.show(f'{text}\n\n({file.name}: not sent)')
-            return
-        # The handle cuts the caption to its limit, which the send tool states.
-        await self._handle.edit(text or None, media=media)
+    async def answer(self, text: str, file: Path | None) -> str:
+        '''Shows the answer, and returns the text or the caption it shows.'''
+        if file is not None:
+            try:
+                media = await _payload(file).stage()
+            except (TelegramError, OSError) as e:
+                log.warning('ai: send %s: %s', file, e)
+                text = f'{text}\n\n({file.name}: {e})'
+            else:
+                if media is not None and payload_has_input(media):
+                    # The handle cuts the caption to its limit, which the send tool states.
+                    await self._handle.edit(text or None, media=media)
+                    return text
+                text = f'{text}\n\n({file.name}: not sent)'
+        await self.show(text)
+        return text
 
     async def see(self, event: Event):
         if not isinstance(event, AssistantMessage):
@@ -383,11 +385,28 @@ class Session:
 sessions: dict[int, Session] = {}
 
 
-def bot_text(m: Message | None) -> str | None:
-    '''The text of `m` when the bot sent it as a text message.'''
-    if m is not None and (u := m.from_user) is not None and u.id == bot.bot.id:
-        return m.text
-    return None
+def _answer_key(chat_id: int, text: str) -> str:
+    # Telegram strips the text of a message, and the handle cuts a long answer to
+    # the limit of its message, which keeps the start of the answer.
+    head = text.strip()[:256]
+    return f'ai-{chat_id}-{hashlib.sha256(head.encode()).hexdigest()}'
+
+
+def remember_answer(chat_id: int, text: str):
+    '''Records an answer by its text, since the bot never learns the id of an
+    answer to a guest message. The KV store keeps only its latest keys.'''
+    db[_answer_key(chat_id, text)] = ''
+
+
+def is_answer(m: Message | None) -> bool:
+    '''Whether `m` is an answer that `remember_answer` recorded.'''
+    return (
+        m is not None
+        and (u := m.from_user) is not None
+        and u.id == bot.bot.id
+        and (text := m.text or m.caption) is not None
+        and db.get(_answer_key(m.chat_id, text)) is not None
+    )
 
 
 def attachment(m: Message) -> tuple[str, Attachment] | None:
@@ -521,7 +540,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     except Exception as e:
         await status.show(f'{type(e).__name__}: {e}')
         raise
-    await status.answer(answer, file)
+    remember_answer(msg.chat_id, await status.answer(answer, file))
 
 
 async def stop():

@@ -15,7 +15,7 @@ from telegram.constants import ChatType, MessageEntityType
 from bot import CallbackData, Responder, VoicePayload, bot, callback_query, shorten
 
 from .ai import CWD as AI_CWD
-from .ai import attachment, bot_text, handle_ai
+from .ai import attachment, handle_ai, is_answer
 from .commands import dispatch_cmd, handle_help
 from .ctx import Sender, get_context, is_admin
 from .env import CHAN_ID, GROUP_ID, USER_ID
@@ -109,12 +109,12 @@ async def handle_msg(rs: Responder, direct: bool = True):
         return None
 
     # The host's text in a chat of others goes to Claude when `AI_CWD` is set and
-    # the text asks for no conversion. A reply to a text of the bot continues the
+    # the text asks for no conversion. A reply to an answer continues the
     # conversation, so its text and media all go to Claude.
     chatting = AI_CWD is not None and msg.guest_query_id is not None and context.sender_is_host()
     request = classify(msg, text, chatting=chatting)
     if chatting and (
-        bot_text(msg.reply_to_message) is not None
+        is_answer(msg.reply_to_message)
         and (text or attachment(msg) is not None)
         or text
         and request is None

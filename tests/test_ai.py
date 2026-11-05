@@ -33,7 +33,15 @@ from telegram.error import BadRequest
 from bot import AudioPayload, DocumentPayload, MediaPayload, PhotoPayload, VideoPayload, env
 from bot.payload import open_content
 from inoue import ai
-from inoue.ai import handle_ai, handle_clear, handle_compact, handle_session, handle_usage
+from inoue.ai import (
+    handle_ai,
+    handle_clear,
+    handle_compact,
+    handle_session,
+    handle_usage,
+    is_answer,
+    remember_answer,
+)
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.known import Known
@@ -119,6 +127,7 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
     yield instances
     with db.conn:
         db.conn.execute('DELETE FROM AiSession;')
+        db.conn.execute("DELETE FROM KV WHERE key LIKE 'ai-%';")
 
 
 def guest(text: str) -> tuple[FakeResponder, MagicMock]:
@@ -527,6 +536,36 @@ async def test_a_turn_sends_the_file_it_attached_with_the_answer_as_its_caption(
     rs = await ask('again')
     assert answer(rs) == 'caption'
     assert len(staged) == 1
+
+
+def sent(text: str | None, caption: str | None = None, chat_id: int = CHAT_ID) -> MagicMock:
+    m = MagicMock(name='sent', text=text, caption=caption, chat_id=chat_id)
+    m.from_user.id = ai.bot.bot.id
+    return m
+
+
+async def test_the_bot_knows_its_answers_by_their_text():
+    await ask('a')
+    assert is_answer(sent(' answer to a\n'))
+    assert not is_answer(sent('answer to b'))
+    assert not is_answer(sent('answer to a', chat_id=CHAT_ID + 1))
+    (other := sent('answer to a')).from_user.id += 1
+    assert not is_answer(other)
+    assert not is_answer(sent(None))
+    assert not is_answer(None)
+
+
+async def test_the_bot_knows_an_answer_with_a_file_by_its_caption(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    attaching(monkeypatch, tmp_path / 'a.png')
+    await ask('send')
+    assert is_answer(sent(None, 'caption'))
+
+
+def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
+    remember_answer(CHAT_ID, 'x' * 2000)
+    assert is_answer(sent(None, 'x' * 1023 + '…'))
 
 
 async def test_a_file_that_fails_to_stage_leaves_the_answer_with_the_error(

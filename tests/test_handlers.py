@@ -6,6 +6,7 @@ from telegram import Message
 from telegram.constants import ChatType
 
 from inoue import handlers, sticker, voice, ytdlp
+from inoue.ai import remember_answer
 from inoue.ctx import use_context
 from inoue.env import USER_ID
 from inoue.handlers import SKIP_MARK, handle_msg
@@ -289,19 +290,45 @@ async def test_host_rembg_in_a_guest_chat_converts_the_sticker(
     assert request_of(make_sticker).rembg
 
 
-def reply_to_answer(text: str) -> FakeResponder:
-    answer = MagicMock(name='answer', text='an answer')
+def reply_to_answer(text: str, *, caption: bool = False) -> FakeResponder:
+    answer = MagicMock(name='answer', text=None, caption=None)
     _no_media(answer)
+    if caption:
+        answer.photo = [MagicMock(name='photo')]
+        answer.caption = 'an answer'
+    else:
+        answer.text = 'an answer'
     answer.from_user.id = handlers.bot.bot.id
+    answer.chat_id = 42
+    remember_answer(42, 'an answer')
     return host_guest(text, answer)
 
 
+@pytest.mark.parametrize('media', ['voice', 'sticker'])
+@pytest.mark.parametrize('caption', [False, True])
 @pytest.mark.parametrize('text', ['', 'rembg', 'nc 10-', URL])
-async def test_host_reply_to_an_answer_with_media_goes_to_claude(claude: AsyncMock, text: str):
-    rs = reply_to_answer(text)
-    rs.get_message().voice = MagicMock(name='voice', duration=3)
+async def test_host_reply_to_an_answer_with_media_goes_to_claude(
+    claude: AsyncMock, text: str, caption: bool, media: str
+):
+    rs = reply_to_answer(text, caption=caption)
+    setattr(rs.get_message(), media, MagicMock(name=media, duration=3))
     await handle_msg(rs, direct=False)
     claude.assert_awaited_once_with(rs, rs.get_message(), text)
+
+
+async def test_host_sticker_in_reply_to_a_converted_sticker_converts_it(
+    make_sticker: AsyncMock, claude: AsyncMock
+):
+    converted = MagicMock(name='converted', text=None, caption='😴')
+    _no_media(converted)
+    converted.document = MagicMock(name='document', mime_type='image/gif')
+    converted.from_user.id = handlers.bot.bot.id
+    converted.chat_id = 42
+    rs = host_guest('', converted)
+    rs.get_message().sticker = MagicMock(name='sticker')
+    await handle_msg(rs, direct=False)
+    claude.assert_not_called()
+    make_sticker.assert_called_once()
 
 
 async def test_host_bare_reply_to_an_answer_skips_claude(convert: AsyncMock, claude: AsyncMock):

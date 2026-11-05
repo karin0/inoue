@@ -125,7 +125,7 @@ in with. Commands keep their usual handling, and so does a text that asks for a
 conversion: a bare mention, a URL alone or followed by `q`, which downloads the
 video, a URL followed by `voice` or by the parameters of a voice conversion, the
 parameters of a voice conversion in reply to audio or video, and the `rembg` of
-a sticker conversion. The exception is a reply to a text of the bot, where a
+a sticker conversion. The exception is a reply to a recent answer, where a
 message with text or media continues the conversation and takes its media to
 Claude as well. The answer starts as a status line that names the
 running tool and becomes the answer when the turn ends.
