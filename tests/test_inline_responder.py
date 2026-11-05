@@ -96,6 +96,8 @@ async def test_media_without_input_media_reaches_only_the_answer_to_a_guest(
     assert rs.takes_media(sticker)
     await rs.reply('…')
     assert not rs.takes_media(sticker)
+    with pytest.raises(TypeError, match='No InputMedia'):
+        await rs.reply(media=sticker)
     assert rs.takes_media(photo)
 
     # An edit of an inline message carries the staged file.

@@ -222,12 +222,10 @@ class InlineEmitter(Emitter):
 
     async def extract_media(self, payload: MediaPayload) -> MediaPayloadWithInput | None:
         if not payload_has_input(payload):
-            log.warning(
-                'InlineEmitter: inline message sent but InputMedia is unavailable, '
-                'for guest queries declare a RequireDefer parameter: %s',
-                payload,
+            raise TypeError(
+                f'No InputMedia for an inline message that exists, so a guest answer '
+                f'must be deferred until the media is ready: {payload!r}'
             )
-            return None
         # An edit of an inline message takes no upload.
         if (staged := await payload.as_cached()) is not None and payload_has_input(staged):
             log.debug('InlineEmitter: media: %s', staged)
@@ -240,7 +238,8 @@ class InlineEmitter(Emitter):
         handle = InlineMessageEditHandle(mid)
         text, parse_mode = rs._collapse()
         if (media := rs._media) is not None and not payload_has_input(media):
-            # We have warned about this in `_set_media`.
+            # The first answer to a guest message carried this media, which no
+            # edit can carry again.
             media = None
         return await handle.edit(
             text or None,
