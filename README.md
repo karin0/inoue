@@ -237,7 +237,7 @@ resuming one session fork its transcript without an error. A session idle for
 most of the prompt cache's hour compacts a large context while the cache still
 holds it and closes, so the next turn resumes from the summary.
 
-The chat tools need a Telethon session file logged in as `USER_ID`, which this
+Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:
 
     set -a; . ./.env; set +a; uv run python -c "import os; from telethon.sync import TelegramClient; TelegramClient(os.environ['TELETHON_SESSION'], int(os.environ['TELETHON_API_ID']), os.environ['TELETHON_API_HASH']).start()"
@@ -270,7 +270,7 @@ Code with its hooks, sees a secret.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | working directory of Claude's sessions and commands, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
-| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three enabling Claude's chat tools outside the private chat of `USER_ID` and the profile tool in it |
+| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID` and the profiles of senders in every chat |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |
 | `LOG_FILTER_WORDS` | space-separated substrings that drop a log record at INFO or below |
