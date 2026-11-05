@@ -328,8 +328,8 @@ class Output:
         _, thumbnail = self._thumbnail()
 
         with open(dst, 'rb') as fp:
-            # XXX: This is not implemented as a MediaPayload yet, since it neither
-            # provides InputMedia nor InlineQueryResult.
+            # A video note is no MediaPayload, since Telegram has neither an InputMedia
+            # nor an InlineQueryResult for it.
             return await msg.reply_video_note(
                 fp,
                 duration=duration,
