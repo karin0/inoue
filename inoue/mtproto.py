@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 from telethon import TelegramClient
-from telethon.tl.types import Channel, User
-from telethon.utils import get_display_name
+from telethon.tl.types import Channel, PeerUser, User
+from telethon.utils import get_display_name, get_peer, get_peer_id
 
 from bot import bot
 
@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from telethon.tl.patched import Message
 
 HISTORY_LIMIT = 200
+# Telegram returns at most this many messages per request.
+CHUNK = 100
+SCAN_CHUNKS = 10
 MISSED_LIMIT = 20
 # The Claude API rejects larger images.
 IMAGE_LIMIT = 5 << 20
@@ -41,11 +44,6 @@ class ChatArgs(TypedDict):
     limit: NotRequired[int]
     query: NotRequired[str]
     from_message_id: NotRequired[int]
-
-
-class Search(TypedDict):
-    search: NotRequired[str]
-    from_user: NotRequired[EntityLike]
 
 
 class MessageArgs(TypedDict):
@@ -198,23 +196,47 @@ class Mtproto:
             ChatArgs,
         )
         async def chat(args: ChatArgs) -> ToolResult:
-            # Telethon's annotations leave the None default out of both arguments.
-            search: Search = {}
-            if (query := args.get('query')) is not None:
-                search['search'] = query
+            entity = await self._entity(chat_id)
+            limit = min(args.get('limit', 50), HISTORY_LIMIT)
+            sender = from_user = None
             if (id := args.get('from_message_id')) is not None:
-                search['from_user'] = await self._sender(chat_id, id)
-            msgs = [
-                m
-                async for m in client.iter_messages(
-                    await self._entity(chat_id),
-                    limit=min(args.get('limit', 50), HISTORY_LIMIT),
-                    offset_id=args.get('before_id', 0),
-                    **search,
+                peer = await self._sender(chat_id, id)
+                sender = get_peer_id(peer)
+                # In a private chat, Telethon leaves `from_user` out of the request,
+                # filters each chunk locally and stops at a chunk without a match.
+                if not isinstance(get_peer(entity), PeerUser):
+                    from_user = peer
+            msgs: list[Message] = []
+            offset = args.get('before_id', 0)
+            cut = False
+            for _ in range(SCAN_CHUNKS):
+                chunk = cast(
+                    'list[Message]',
+                    await client.get_messages(
+                        entity,
+                        limit=CHUNK,
+                        offset_id=offset,
+                        search=args.get('query'),
+                        from_user=from_user,
+                    ),
                 )
-            ]
-            text = json.dumps([_describe(m) for m in reversed(msgs)], ensure_ascii=False)
-            return {'content': [{'type': 'text', 'text': text}]}
+                msgs += (m for m in chunk if sender is None or m.sender_id == sender)
+                if len(msgs) >= limit or len(chunk) < CHUNK:
+                    break
+                offset = chunk[-1].id
+            else:
+                cut = True
+            text = json.dumps([_describe(m) for m in reversed(msgs[:limit])], ensure_ascii=False)
+            content = [{'type': 'text', 'text': text}]
+            if cut:
+                content.append(
+                    {
+                        'type': 'text',
+                        'text': f'Stopped at message {offset} after scanning '
+                        f'{SCAN_CHUNKS * CHUNK} messages, where `before_id` continues.',
+                    }
+                )
+            return {'content': content}
 
         @tool(
             'media',
