@@ -20,7 +20,16 @@ from bot import Responder, app, shorten
 from . import media, merge, misc, run  # noqa: F401
 from .commands import handle_help
 from .ctx import Sender, use_context
-from .env import CHAN_ID, GROUP_ID, IGNORE_CHAT_IDS, LOCK_FILE, ME, USER_ID, VISITOR_USER_IDS
+from .env import (
+    CHAN_ID,
+    GROUP_ID,
+    IGNORE_CHAT_IDS,
+    LOCK_FILE,
+    ME,
+    USER_ID,
+    VISITOR_USER_IDS,
+    confine,
+)
 from .handlers import (
     handle_callback_query,
     handle_chosen_inline,
@@ -163,6 +172,8 @@ def drop_lock():
 
 
 def main():
+    # Every module has read its configuration on import.
+    confine(os.environ)
     log.info('Starting %s...', ME)
     get_lock()
     init_app()

@@ -143,6 +143,7 @@ MAX_FILE_SIZE = min(UPLOAD_LIMIT, 100 << 20)
 MAX_MERGE_SIZE = MAX_FILE_SIZE * 97 // 100
 ASSETS_DIR = 'assets/yt'
 OUTTMPL = os.path.join(ASSETS_DIR, '%(title).120B [%(id)s].%(ext)s')
+COOKIE_FILE = os.environ.get('YT_DLP_COOKIE_FILE')
 
 # The thumbnail should be in JPEG format and less than 200 kB in size.
 # A thumbnail's width and height should not exceed 320.
@@ -413,12 +414,12 @@ def get_ytdlp(audio_only: bool) -> YoutubeDL:
         'allowed_extractors': ('default', '-generic', '-mediasite.*'),
     }
 
-    if file := os.environ.get('YT_DLP_COOKIE_FILE'):
-        if os.path.exists(file):
-            log.info('Using cookie file for yt-dlp: %s', file)
-            opts['cookiefile'] = file
+    if COOKIE_FILE:
+        if os.path.exists(COOKIE_FILE):
+            log.info('Using cookie file for yt-dlp: %s', COOKIE_FILE)
+            opts['cookiefile'] = COOKIE_FILE
         else:
-            log.error('Specified YT_DLP_COOKIE_FILE does not exist: %s', file)
+            log.error('Specified YT_DLP_COOKIE_FILE does not exist: %s', COOKIE_FILE)
 
     _instances[audio_only] = ydl = YoutubeDL(cast(Any, opts))
     return ydl

@@ -1,6 +1,12 @@
 import os
+import sys
+
+from typing import TYPE_CHECKING
 
 from telegram.constants import MessageLimit
+
+if TYPE_CHECKING:
+    from collections.abc import MutableMapping
 
 ME = os.environ['ME']
 ME_LOWER = ME.lower()
@@ -44,3 +50,17 @@ MAX_TEXT_LENGTH = MessageLimit.MAX_TEXT_LENGTH
 
 MEDIA_STAGING_CHAT_ID = int(os.environ['MEDIA_STAGING_CHAT_ID'])
 MEDIA_STAGING_MESSAGE_THREAD_ID = int(os.environ.get('MEDIA_STAGING_MESSAGE_THREAD_ID', 0)) or None
+
+_KEPT = frozenset(('PATH', 'HOME', 'USER', 'LANG', 'TZ', 'DBUS_SESSION_BUS_ADDRESS'))
+
+
+def confine(environ: MutableMapping[str, str]):
+    '''Keeps only the variables of the user's paths, locale and session bus,
+    since the rest of the configuration holds secrets and every child process
+    inherits the environment. It also removes the virtual environment of the
+    interpreter from `PATH`, so a child runs the system's Python.'''
+    for k in [k for k in environ if k not in _KEPT and not k.startswith(('XDG_', 'LC_'))]:
+        del environ[k]
+    if sys.prefix != sys.base_prefix:
+        venv = os.path.join(sys.prefix, 'bin')
+        environ['PATH'] = os.pathsep.join(p for p in environ['PATH'].split(os.pathsep) if p != venv)

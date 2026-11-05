@@ -75,7 +75,7 @@ class NotifyHandler(logging.Handler):
 
 class Formatter(logging.Formatter):
     __slots__ = ()
-    __BOT_TOKEN = os.environ.pop('TELEGRAM_BOT_TOKEN')
+    __BOT_TOKEN = os.environ['TELEGRAM_BOT_TOKEN']
 
     @override
     def format(self, record):

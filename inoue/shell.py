@@ -1,9 +1,7 @@
 import asyncio
-import os
 import time
 import uuid
 
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
@@ -25,12 +23,6 @@ MAX_SECS = 600
 # systemctl.
 GRACE_SECS = 10
 KEEP_BYTES = 15_000
-# The commands see the user's paths, locale and session bus, and none of the
-# secrets that inoue's own configuration puts in its environment.
-_ENV_NAMES = frozenset(('PATH', 'HOME', 'USER', 'LANG', 'TZ', 'DBUS_SESSION_BUS_ADDRESS'))
-ENV = MappingProxyType(
-    {k: v for k, v in os.environ.items() if k in _ENV_NAMES or k.startswith(('XDG_', 'LC_'))}
-)
 # `systemctl stop` exits with this when the scope already ended.
 NOT_LOADED = 5
 
@@ -90,7 +82,6 @@ async def stop_scope(unit: str):
         '--user',
         'stop',
         f'{unit}.scope',
-        env=ENV,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
@@ -118,7 +109,6 @@ async def run(command: str, secs: int, cwd: str) -> str:
     proc = await asyncio.create_subprocess_exec(
         *scope_argv(unit, secs, command),
         cwd=cwd,
-        env=ENV,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,

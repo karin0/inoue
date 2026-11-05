@@ -159,8 +159,7 @@ their sender ids, so no text or display name can forge a message or a role.
 Each command runs in a transient systemd user scope with a time limit, so systemd
 kills every process it started, including those started with `setsid`, even when
 inoue has crashed, and inoue stops the scope as soon as the command's shell
-exits. Of inoue's environment, which holds the bot token, the command receives
-only the variables that describe the user's paths, locale and session bus.
+exits.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session idle for
@@ -174,8 +173,11 @@ command creates once, asking for the login code on the terminal:
 
 ## Configuration
 
-Every value is read from the environment, and a missing required one crashes
-startup. Concrete values live in a gitignored `.env`.
+Every value is read from the environment when inoue starts, and a missing
+required one crashes startup. Concrete values live in a gitignored `.env`. Once
+started, inoue keeps only the variables of the user's paths, locale and session
+bus in its environment, so no process it starts, such as a command or Claude
+Code with its hooks, sees a secret.
 
 | Required | |
 | --- | --- |

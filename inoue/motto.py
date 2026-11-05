@@ -13,13 +13,15 @@ from .log import is_debug, log
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+MOTTO_FILE = os.environ.get('MOTTO_FILE')
+
 
 def sentences() -> Iterable[str]:
-    if not (file := os.environ.get('MOTTO_FILE')):
+    if not MOTTO_FILE:
         yield __name__
         return
 
-    with open(file, encoding='utf-8') as fp:
+    with open(MOTTO_FILE, encoding='utf-8') as fp:
         s = fp.read()
 
     for para in s.split():

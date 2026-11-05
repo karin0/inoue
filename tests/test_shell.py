@@ -88,8 +88,3 @@ async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs:
     tool = shell.shell_tool('/', 42, lambda: True)
     assert (await tool.handler({'command': 'true', 'timeout': secs}))['is_error']
     assert stopped == []
-
-
-def test_the_command_environment_keeps_paths_and_drops_secrets():
-    assert 'TELEGRAM_BOT_TOKEN' not in shell.ENV
-    assert shell.ENV['TZ'] == 'Asia/Tokyo'
