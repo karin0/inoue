@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -511,12 +511,17 @@ async def test_an_animation_is_described_as_an_animation(clients: list[FakeClien
     rs, msg = guest('what')
     # The Bot API sets `document` on an animation as well.
     msg.animation = msg.document = MagicMock(
-        spec=Animation, file_size=1, mime_type='video/mp4', file_name=None
+        spec=Animation,
+        file_size=1,
+        mime_type='video/mp4',
+        file_name=None,
+        duration=timedelta(seconds=3),
     )
     await handle_ai(rs, msg, 'what')
     assert json.loads(clients[0].prompts[0])['message']['media'] == {
         'kind': 'animation',
         'mime': 'video/mp4',
+        'seconds': 3,
     }
 
 

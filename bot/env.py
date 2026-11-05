@@ -1,4 +1,5 @@
 import logging
+import os
 
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -11,6 +12,9 @@ if TYPE_CHECKING:
     from .responder import Responder
 
 log = logging.getLogger('bot')
+
+# PTB reads every duration as a `timedelta` once a program opts in.
+os.environ['PTB_TIMEDELTA'] = 'true'
 
 
 class Driver(Protocol):

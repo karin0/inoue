@@ -188,7 +188,9 @@ async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest
     assert more
 
 
-def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.MonkeyPatch):
+def test_a_history_entry_describes_an_animation_by_its_kind_and_duration(
+    monkeypatch: pytest.MonkeyPatch,
+):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     m = MagicMock(
         id=3,
@@ -198,7 +200,8 @@ def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.
         reply_to=None,
         message='',
         photo=None,
-        file=MagicMock(mime_type='video/mp4'),
+        sticker=None,
+        file=MagicMock(mime_type='video/mp4', duration=2.6),
         action=None,
     )
     # `name` names the mock itself when it is passed to `MagicMock`.
@@ -207,6 +210,7 @@ def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.
         'kind': 'animation',
         'mime': 'video/mp4',
         'name': 'a.mp4',
+        'seconds': 3,
     }
 
 

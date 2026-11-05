@@ -165,9 +165,12 @@ def raw(v: object) -> object:
             return v
 
 
-def media(kind: str, mime: str | None, name: str | None, pack: str | None) -> Fields:
+def media(
+    kind: str, mime: str | None, name: str | None, pack: str | None, seconds: float | None
+) -> Fields:
     '''The `media` of a message in a prompt or in the history, where `pack` is
-    the name of the pack of a sticker.'''
+    the name of the pack of a sticker, and `seconds` the duration of a voice
+    message, an audio, a video or an animation.'''
     fields: Fields = {'kind': kind}
     if mime:
         fields['mime'] = mime
@@ -175,4 +178,6 @@ def media(kind: str, mime: str | None, name: str | None, pack: str | None) -> Fi
         fields['name'] = name
     if pack:
         fields['pack'] = pack
+    if seconds is not None:
+        fields['seconds'] = round(seconds)
     return fields

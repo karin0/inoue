@@ -51,14 +51,18 @@ MAX_TEXT_LENGTH = MessageLimit.MAX_TEXT_LENGTH
 MEDIA_STAGING_CHAT_ID = int(os.environ['MEDIA_STAGING_CHAT_ID'])
 MEDIA_STAGING_MESSAGE_THREAD_ID = int(os.environ.get('MEDIA_STAGING_MESSAGE_THREAD_ID', 0)) or None
 
-_KEPT = frozenset(('PATH', 'HOME', 'USER', 'LANG', 'TZ', 'DBUS_SESSION_BUS_ADDRESS'))
+# PTB reads `PTB_TIMEDELTA` on every access to a duration, after `confine` runs.
+_KEPT = frozenset(
+    ('PATH', 'HOME', 'USER', 'LANG', 'TZ', 'DBUS_SESSION_BUS_ADDRESS', 'PTB_TIMEDELTA')
+)
 
 
 def confine(environ: MutableMapping[str, str]):
     '''Keeps only the variables of the user's paths, locale and session bus,
-    since the rest of the configuration holds secrets and every child process
-    inherits the environment. It also removes the virtual environment of the
-    interpreter from `PATH`, so a child runs the system's Python.'''
+    and `PTB_TIMEDELTA`, since the rest of the configuration holds secrets and
+    every child process inherits the environment. It also removes the virtual
+    environment of the interpreter from `PATH`, so a child runs the system's
+    Python.'''
     for k in [k for k in environ if k not in _KEPT and not k.startswith(('XDG_', 'LC_'))]:
         del environ[k]
     if sys.prefix != sys.base_prefix:

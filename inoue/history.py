@@ -9,10 +9,11 @@ tools of a session there read the record, whose ids are the bot's.'''
 import json
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import tool
 from telegram import (
+    Document,
     Message,
     MessageOrigin,
     MessageOriginChannel,
@@ -56,8 +57,9 @@ from .text import visible
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from datetime import timedelta
 
-    from telegram import Animation, Audio, Document, Video
+    from telegram import Animation, Audio, Video
     from telethon.hints import EntityLike
 
     from bot import MediaPayload
@@ -111,6 +113,15 @@ def _file(f: Attachment) -> tuple[str | None, str | None]:
             return f.mime_type, f.file_name
 
 
+def _seconds(f: Attachment) -> float | None:
+    match f:
+        case Document() | PhotoSize() | Sticker():
+            return None
+        case _:
+            # `PTB_TIMEDELTA` makes every duration a `timedelta`.
+            return cast('timedelta', f.duration).total_seconds()
+
+
 type Person = tuple[str | None, str | None, int | None]
 
 
@@ -142,7 +153,7 @@ def describe(m: Message, text: str) -> Fields:
     if (a := attachment(m)) is not None:
         kind, f = a
         pack = f.set_name if isinstance(f, Sticker) else None
-        fields['media'] = media(kind, *_file(f), pack)
+        fields['media'] = media(kind, *_file(f), pack, _seconds(f))
     for t in MessageType:
         if t not in _SHOWN and (v := getattr(m, t)):
             fields[t.value] = raw(_dict(v))

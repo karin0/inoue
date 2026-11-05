@@ -16,6 +16,7 @@ def test_confine_keeps_paths_and_locale_and_drops_secrets_and_the_venv(
         'TZ': 'Asia/Tokyo',
         'LC_ALL': 'C.UTF-8',
         'XDG_RUNTIME_DIR': '/run/user/1000',
+        'PTB_TIMEDELTA': 'true',
         'TELEGRAM_BOT_TOKEN': 'token',
         'TELETHON_API_HASH': 'hash',
         'VIRTUAL_ENV': '/app/.venv',
@@ -27,6 +28,7 @@ def test_confine_keeps_paths_and_locale_and_drops_secrets_and_the_venv(
         'TZ': 'Asia/Tokyo',
         'LC_ALL': 'C.UTF-8',
         'XDG_RUNTIME_DIR': '/run/user/1000',
+        'PTB_TIMEDELTA': 'true',
     }
 
 

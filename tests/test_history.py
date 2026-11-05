@@ -371,6 +371,35 @@ async def test_an_entry_shows_the_pack_of_a_sticker():
 
 
 @pytest.mark.parametrize(
+    ('extra', 'shown'),
+    [
+        (
+            {'voice': {'file_id': 'v', 'file_unique_id': 'v', 'duration': 7}},
+            {'kind': 'voice', 'seconds': 7},
+        ),
+        (
+            {
+                'video': {
+                    'file_id': 'v',
+                    'file_unique_id': 'v',
+                    'width': 1,
+                    'height': 1,
+                    'duration': 90,
+                }
+            },
+            {'kind': 'video', 'seconds': 90},
+        ),
+    ],
+)
+async def test_an_entry_shows_the_duration_of_a_voice_message_or_a_video(
+    extra: dict[str, object], shown: dict[str, object]
+):
+    receive(message(1) | extra)
+    (entry,) = await read({})
+    assert entry['media'] == shown
+
+
+@pytest.mark.parametrize(
     ('extra', 'kind', 'file_id'),
     [
         ({'photo': [photo('small', 1), photo('big', 4)]}, PhotoPayload, 'big'),

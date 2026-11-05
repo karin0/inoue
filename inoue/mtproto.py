@@ -118,7 +118,8 @@ def _describe(m: Message, pack: str | None) -> Fields:
         ) if not topic or top is not None:
             fields['reply_to'] = id
     if (f := m.file) is not None:
-        fields['media'] = media(_kind(m), _mime(m, f), f.name, pack)
+        seconds = None if m.sticker else f.duration
+        fields['media'] = media(_kind(m), _mime(m, f), f.name, pack, seconds)
     # A link preview repeats the text's link.
     elif m.media is not None and not isinstance(m.media, MessageMediaWebPage):
         fields['content'] = raw(m.media.to_dict())
