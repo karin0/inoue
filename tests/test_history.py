@@ -108,6 +108,12 @@ async def test_the_record_keeps_what_the_owner_and_the_bot_send_in_their_private
     ]
 
 
+async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic():
+    root = message(1, thread=1, forum_topic_created={'name': 'New Chat', 'icon_color': 0})
+    receive(root, message(2, 'hi', thread=1, reply_to_message=root))
+    assert 'reply_to' not in (await read({}, thread=1))[1]
+
+
 async def test_an_edit_replaces_the_recorded_message():
     receive(message(1, 'hi'))
     respond(message(1, 'hi again', edit_date=1_762_229_500))

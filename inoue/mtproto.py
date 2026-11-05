@@ -8,7 +8,7 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 from telethon import TelegramClient
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.users import GetFullUserRequest
-from telethon.tl.types import Channel, PeerUser, User
+from telethon.tl.types import Channel, MessageReplyHeader, PeerUser, User
 from telethon.utils import (
     get_display_name,
     get_input_channel,
@@ -89,8 +89,13 @@ def _describe(m: Message) -> Fields:
     }
     if m.date is not None:
         fields['date'] = stamp(m.date)
-    if m.reply_to_msg_id is not None:
-        fields['reply_to'] = m.reply_to_msg_id
+    # In a forum topic, a message that replies to nothing replies to the topic's
+    # first message, and a reply to another message sets `reply_to_top_id`.
+    match m.reply_to:
+        case MessageReplyHeader(
+            reply_to_msg_id=int(id), forum_topic=topic, reply_to_top_id=top
+        ) if not topic or top is not None:
+            fields['reply_to'] = id
     if (f := m.file) is not None:
         fields['media'] = media(_kind(m), _mime(m, f), f.name)
     if m.message:

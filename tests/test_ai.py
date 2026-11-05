@@ -291,7 +291,7 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[F
     replied.from_user.id = 5
     replied.text = None
     replied.caption = 'look'
-    replied.forward_origin = None
+    replied.forward_origin = replied.forum_topic_created = None
     replied.message_id = 21
     photo = MagicMock(spec=PhotoSize, file_size=1, file_unique_id='u')
     replied.photo = (MagicMock(), photo)
@@ -310,6 +310,16 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[F
             'media': {'kind': 'photo', 'mime': 'image/jpeg'},
         },
     }
+
+
+async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
+    clients: list[FakeClient],
+):
+    rs, msg = guest('hi')
+    _, msg.reply_to_message = guest('')
+    msg.reply_to_message.forum_topic_created = MagicMock(name='forum_topic_created')
+    await handle_ai(rs, msg, 'hi')
+    assert 'reply_to' not in json.loads(clients[0].prompts[0])
 
 
 async def test_a_turn_postpones_the_idle_close(

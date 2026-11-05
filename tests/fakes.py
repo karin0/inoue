@@ -85,6 +85,7 @@ class FakeResponder(Responder):
         msg.text = text
         msg.caption = None
         msg.reply_to_message = None
+        msg.forum_topic_created = None
         msg.sender_chat = None
         msg.guest_query_id = None
         msg.from_user.id = USER_ID

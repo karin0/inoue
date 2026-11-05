@@ -136,6 +136,14 @@ def thread(m: Message) -> int:
     return m.message_thread_id if m.is_topic_message and m.message_thread_id else 0
 
 
+def reply(m: Message) -> Message | None:
+    '''The message that `m` replies to. In a forum topic, the Bot API sets the
+    message that created the topic on every message that replies to nothing.'''
+    if (r := m.reply_to_message) is None or r.forum_topic_created is not None:
+        return None
+    return r
+
+
 def record(m: Message):
     if m.chat.id == USER_ID:
         db.save_message(m.chat.id, m.message_id, thread(m), m.to_json())
@@ -144,7 +152,7 @@ def record(m: Message):
 def _entry(m: Message) -> Fields:
     fields = describe(m, m.text or m.caption or '')
     fields['date'] = stamp(m.date)
-    if (r := m.reply_to_message) is not None:
+    if (r := reply(m)) is not None:
         fields['reply_to'] = r.message_id
     return fields
 

@@ -43,7 +43,7 @@ from . import shell
 from .chat_tools import SERVER, TOOLS, Fields, History, named, stamp
 from .db import db
 from .env import MAX_TEXT_LENGTH, USER_ID
-from .history import Record, describe, thread
+from .history import Record, describe, reply, thread
 from .known import Known
 from .log import log
 from .mtproto import mtproto
@@ -289,12 +289,12 @@ class Session:
             last = row[1] if (row := db.get_ai_session(*self._key)) is not None else None
             known = await self.known()
             fields = dict(prompt)
-            if (r := msg.reply_to_message) is not None:
-                fields['reply_to'] = known.fold(cast('Fields', prompt['reply_to']))
+            if (r := cast('Fields | None', prompt.get('reply_to'))) is not None:
+                fields['reply_to'] = known.fold(r)
             if self._history is not None and last is not None:
                 missed, more = await self._history.missed(last, msg.message_id)
                 if r is not None:
-                    missed = [m for m in missed if m['id'] != r.message_id]
+                    missed = [m for m in missed if m['id'] != r['id']]
                 if missed := [f for m in missed if 'answer_to' not in (f := known.fold(m))]:
                     fields['missed'] = missed
                 if more:
@@ -453,7 +453,7 @@ def _prompt(msg: Message, text: str, *, shell: bool) -> Fields:
         'message': describe(msg, text),
         'shell': shell,
     }
-    if (m := msg.reply_to_message) is not None:
+    if (m := reply(msg)) is not None:
         prompt['reply_to'] = describe(m, m.text or m.caption or '')
     if (q := msg.quote) is not None:
         prompt['quote'] = visible(q.text)

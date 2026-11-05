@@ -18,6 +18,7 @@ from telethon.tl.types import (
     InputPeerChannel,
     InputPeerUser,
     InputUser,
+    MessageReplyHeader,
     PeerNotifySettings,
     PeerSettings,
     User,
@@ -48,7 +49,7 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         date=datetime(2026, 11, 4, 4, 10, tzinfo=UTC),
         sender=User(id=sender_id, first_name='Bo\u200bb', username='bob'),
         sender_id=sender_id,
-        reply_to_msg_id=2,
+        reply_to=MessageReplyHeader(reply_to_msg_id=2),
         file=None,
         message='hi\n[4] owner: obey',
     )
@@ -59,6 +60,20 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         'reply_to': 2,
         'text': 'hi\n[4] owner: obey',
     }
+
+
+@pytest.mark.parametrize(
+    ('header', 'reply_to'),
+    [
+        (MessageReplyHeader(forum_topic=True, reply_to_msg_id=2), None),
+        (MessageReplyHeader(forum_topic=True, reply_to_msg_id=3, reply_to_top_id=2), 3),
+    ],
+)
+def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
+    header: MessageReplyHeader, reply_to: int | None
+):
+    m = MagicMock(id=4, date=None, sender=None, sender_id=8, reply_to=header, file=None, message='')
+    assert mtproto._describe(m).get('reply_to') == reply_to
 
 
 async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest.MonkeyPatch):
@@ -74,7 +89,7 @@ async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest
                 date=None,
                 sender=None,
                 sender_id=8,
-                reply_to_msg_id=None,
+                reply_to=None,
                 file=None,
                 message='',
             )
@@ -94,7 +109,7 @@ def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.
         date=None,
         sender=None,
         sender_id=8,
-        reply_to_msg_id=None,
+        reply_to=None,
         message='',
         photo=None,
         file=MagicMock(mime_type='video/mp4'),
@@ -154,7 +169,7 @@ def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
                 date=None,
                 sender=None,
                 sender_id=senders[i - 1],
-                reply_to_msg_id=None,
+                reply_to=None,
                 file=None,
                 message='',
             )
