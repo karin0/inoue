@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 
 from datetime import UTC, datetime
@@ -6,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from PIL import Image
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import (
@@ -271,3 +274,41 @@ async def test_the_profile_tool_fails_on_a_missing_message(monkeypatch: pytest.M
     profile = tools(monkeypatch, MagicMock())['profile']
     with pytest.raises(ValueError, match='No message 6'):
         await profile.handler({'message_id': 6})
+
+
+def media_tool(monkeypatch: pytest.MonkeyPatch, mime: str, thumb: bytes | None) -> SdkMcpTool[Any]:
+    '''The media tool over message 5, an animation of `mime` whose thumbnail is
+    `thumb`.'''
+    client = MagicMock()
+    media = tools(monkeypatch, client)['media']
+    m = MagicMock(
+        photo=None,
+        file=MagicMock(mime_type=mime, size=1 << 30),
+        download_media=AsyncMock(side_effect=lambda **kw: thumb if kw.get('thumb') == -1 else b''),
+    )
+    client.get_messages = AsyncMock(side_effect=lambda _chat, ids: m if ids == 5 else None)
+    return media
+
+
+@pytest.mark.parametrize(('format', 'mime'), [('JPEG', 'image/jpeg'), ('WEBP', 'image/webp')])
+async def test_the_media_tool_shows_the_thumbnail_of_an_animation(
+    monkeypatch: pytest.MonkeyPatch, format: str, mime: str
+):
+    out = io.BytesIO()
+    Image.new('RGB', (1, 1)).save(out, format)
+    thumb = out.getvalue()
+    media = media_tool(monkeypatch, 'video/mp4', thumb)
+    assert await media.handler({'message_id': 5}) == {
+        'content': [
+            {'type': 'text', 'text': 'The thumbnail of this animation.'},
+            {'type': 'image', 'data': base64.b64encode(thumb).decode(), 'mimeType': mime},
+        ]
+    }
+
+
+async def test_the_media_tool_fails_on_a_file_without_a_thumbnail(monkeypatch: pytest.MonkeyPatch):
+    media = media_tool(monkeypatch, 'application/zip', None)
+    assert await media.handler({'message_id': 5}) == {
+        'content': [{'type': 'text', 'text': 'Unsupported media type: application/zip.'}],
+        'is_error': True,
+    }

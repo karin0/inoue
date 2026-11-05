@@ -276,7 +276,7 @@ class Mtproto:
 
         @tool(
             'media',
-            'Download an image or a text file of a message.',
+            'Download an image or a text file of a message, or the thumbnail of another file.',
             MessageArgs,
         )
         async def media(args: MessageArgs) -> ToolResult:
@@ -293,7 +293,18 @@ class Mtproto:
                     return _error(f'The file has {f.size} bytes, over the limit of {TEXT_LIMIT}.')
                 text = (await _download(m)).decode(errors='replace')
                 return {'content': [{'type': 'text', 'text': text}]}
-            return _error(f'Unsupported media type: {mime or "unknown"}.')
+            # Telegram keeps a thumbnail of a video, an animation, a sticker and
+            # many other files, as a JPEG or a WebP.
+            if (thumb := await m.download_media(file=bytes, thumb=-1)) is None:
+                return _error(f'Unsupported media type: {mime or "unknown"}.')
+            # A WebP file holds `WEBP` at bytes 8 to 12 of its RIFF header.
+            thumb_mime = 'image/webp' if thumb[8:12] == b'WEBP' else 'image/jpeg'
+            return {
+                'content': [
+                    {'type': 'text', 'text': f'The thumbnail of this {_kind(m)}.'},
+                    *_image(thumb, thumb_mime)['content'],
+                ]
+            }
 
         @tool(
             'profile',
