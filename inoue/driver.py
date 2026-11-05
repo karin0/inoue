@@ -52,6 +52,12 @@ class DriverImpl(DataStore, Driver):
             log.error('Unknown error: %s', e)
 
     @staticmethod
+    def on_sent(message: Message, /):
+        from .history import record
+
+        record(message)
+
+    @staticmethod
     def message_key(chat_id: int, message_id: int) -> str:
         return f'{encode_id(chat_id)}-{message_id}'
 

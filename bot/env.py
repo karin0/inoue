@@ -29,6 +29,10 @@ class Driver(Protocol):
     def on_error(e: Exception | None) -> None: ...
 
     @staticmethod
+    def on_sent(message: Message, /) -> None:
+        '''Receives each message that a Bot API call sends or edits.'''
+
+    @staticmethod
     def message_key(chat_id: int, message_id: int) -> str:
         return f'{chat_id}-{message_id}'
 

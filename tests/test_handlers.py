@@ -1,3 +1,4 @@
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,13 +9,17 @@ from telegram.constants import ChatType
 from inoue import handlers, sticker, voice, ytdlp
 from inoue.ai import remember_answer
 from inoue.ctx import use_context
+from inoue.db import db
 from inoue.env import USER_ID
 from inoue.handlers import SKIP_MARK, handle_msg
 from inoue.sticker import StickerRequest
 from inoue.voice import VoiceRequest
 from inoue.voice_args import VoiceArgs, parse_voice_args
 
-from .fakes import HOST, FakeResponder
+from .fakes import HOST, VISITOR, FakeResponder
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 URL = 'https://youtu.be/dQw4w9WgXcQ'
 
@@ -24,6 +29,7 @@ def _host():
     update = MagicMock(name='update')
     update.effective_chat.type = ChatType.PRIVATE
     update.effective_chat.id = USER_ID
+    update.edited_message = None
     with use_context(update, None, HOST):
         yield
 
@@ -389,3 +395,100 @@ async def test_inline_voice_request_offers_the_voice_alone():
 )
 def test_voice_args_read_back_from_their_words(args: VoiceArgs):
     assert parse_voice_args(str(args)) == args
+
+
+@pytest.fixture
+def ai_mode() -> Generator[None]:
+    '''Turns on AI mode in the chat of `FakeResponder` outside any topic.'''
+    db.toggle_ai_chat(0, 0)
+    yield
+    with db.conn:
+        db.conn.execute('DELETE FROM AiChat;')
+
+
+@pytest.fixture
+def rg(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    rg = AsyncMock()
+    monkeypatch.setattr(handlers, 'handle_rg', rg)
+    return rg
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_host_text_in_ai_mode_goes_to_claude(claude: AsyncMock, rg: AsyncMock):
+    rs = _private('what is this')
+    await handle_msg(rs)
+    claude.assert_awaited_once_with(rs, rs.get_message(), 'what is this')
+    rg.assert_not_called()
+
+
+@pytest.mark.usefixtures('ai_mode')
+@pytest.mark.parametrize('rs', [_private(URL), voice_with_caption('nc 10-')])
+async def test_host_text_in_ai_mode_asks_for_no_conversion(
+    run_ytdlp: AsyncMock, convert: AsyncMock, claude: AsyncMock, rs: FakeResponder
+):
+    await handle_msg(rs)
+    run_ytdlp.assert_not_called()
+    convert.assert_not_called()
+    claude.assert_awaited_once()
+
+
+@pytest.mark.usefixtures('ai_mode')
+@pytest.mark.parametrize('media', ['voice', 'photo'])
+async def test_host_media_without_text_in_ai_mode_is_left_alone(
+    convert: AsyncMock, make_sticker: AsyncMock, claude: AsyncMock, media: str
+):
+    rs = _private('')
+    setattr(rs.get_message(), media, getattr(_photo() if media == 'photo' else _voice(), media))
+    await handle_msg(rs)
+    convert.assert_not_called()
+    make_sticker.assert_not_called()
+    claude.assert_not_called()
+    assert rs.replies == []
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_host_media_in_reply_to_an_answer_in_ai_mode_goes_to_claude(claude: AsyncMock):
+    rs = reply_to_answer('')
+    msg = rs.get_message()
+    msg.guest_query_id = None
+    msg.voice = MagicMock(name='voice', duration=3)
+    await handle_msg(rs)
+    claude.assert_awaited_once_with(rs, msg, '')
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_host_command_in_ai_mode_converts(convert: AsyncMock, claude: AsyncMock):
+    await handle_msg(voice_with_caption('/voice nc'))
+    claude.assert_not_called()
+    assert request_of(convert).args == VoiceArgs(speed=1.5)
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_host_text_in_another_topic_stays_out_of_ai_mode(claude: AsyncMock, rg: AsyncMock):
+    rs = _private('what is this')
+    msg = rs.get_message()
+    msg.is_topic_message = True
+    msg.message_thread_id = 10
+    await handle_msg(rs)
+    claude.assert_not_called()
+    rg.assert_called_once()
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_visitor_text_in_ai_mode_stays_out_of_claude(claude: AsyncMock):
+    update = MagicMock(name='update')
+    update.edited_message = None
+    with use_context(update, None, VISITOR):
+        await handle_msg(_private('what is this'))
+    claude.assert_not_called()
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_host_edit_in_ai_mode_starts_no_turn(claude: AsyncMock, rg: AsyncMock):
+    update = MagicMock(name='update')
+    update.effective_chat.type = ChatType.PRIVATE
+    update.effective_chat.id = USER_ID
+    with use_context(update, None, HOST):
+        await handle_msg(_private('what is this'))
+    claude.assert_not_called()
+    rg.assert_not_called()

@@ -129,30 +129,35 @@ would be reachable from documents. A per-type attribute whitelist would close
 that, at the cost of breaking every document that reads an attribute of a type
 the list omits.
 
-## Claude in other chats
+## Claude
 
 When `USER_ID` mentions the bot in a chat the bot is not a member of, Telegram
 delivers a guest message, and `inoue/ai.py` answers the text with Claude Code
 through claude-agent-sdk, on the subscription that the system `claude` is logged
-in with. Commands keep their usual handling, and so does a text that asks for a
-conversion: a bare mention, a URL alone or followed by `q`, which downloads the
-video, a URL followed by `voice` or by the parameters of a voice conversion, the
+in with. `/ai` turns the same answering on or off for the messages of `USER_ID`
+in the current chat or topic, which can be the private chat with the bot or a
+supergroup, where only a message that mentions the bot or replies to it counts.
+An edit of a message starts no turn, and commands keep their usual handling.
+In a guest message, a text that asks for a conversion keeps its usual handling
+too: a bare mention, a URL alone or followed by `q`, which downloads the video, a
+URL followed by `voice` or by the parameters of a voice conversion, the
 parameters of a voice conversion in reply to audio or video, and the `rembg` of
-a sticker conversion. The exception is a reply to a recent answer, where a
-message with text or media continues the conversation and takes its media to
-Claude as well. The answer starts as a status line that names the
+a sticker conversion. In AI mode only commands convert, every text goes to
+Claude, and a message without text starts no turn, so the next turn finds it
+among the missed messages. Either way, a reply to a recent answer continues the
+conversation, so a message with text or media takes its media to Claude as well.
+The answer starts as a status line that names the
 running tool and becomes the answer when the turn ends.
 
-Each chat has one session, recorded in the `AiSession` table and run in
-`AI_CWD`. Sent in the chat, `/clear` starts a new session, `/compact` compacts
+Each chat or topic has one session, recorded in the `AiSession` table and run
+in `AI_CWD`, and the guest messages of a chat share one. Sent in the chat, `/clear` starts a new session, `/compact` compacts
 its context at once, `/usage` shows the size of its context and the
 subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI. The session runs in Claude Code's restricted mode, which loads no
 settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
-whole chat and show its senders' profiles over MTProto as `USER_ID` through
-`inoue/mtproto.py`, read the files of its working directory with Claude Code's
+chat, read the files of its working directory with Claude Code's
 Read tool, and run commands and send a file of the host with the answer, which
 becomes its caption, through `inoue/shell.py`. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
@@ -160,6 +165,10 @@ and a file outside `AI_CWD` is sent, only in a turn whose text starts with `!`
 or `！`. `USER_ID` should start a message with either only after reading what
 that turn can reach, because text that others wrote in the chat could otherwise
 make the session act on the machine.
+
+The system prompt asks Claude to leave secret values, file paths and other
+private details out of an answer that `USER_ID` did not ask to show, except in
+the private chat of `USER_ID` with the bot, where nobody else reads the answer.
 
 Each prompt is a JSON object that describes the message and the context around
 it, since a guest message carries no other context, and it states whether
@@ -169,6 +178,19 @@ which `AiSession` records, so a turn that allows the shell reaches them too. The
 chat tool returns JSON as well. Every name and text that people wrote stays
 inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
 sender ids, so no text or display name can forge a message or a role.
+
+The chat tools read a chat over MTProto as `USER_ID` through `inoue/mtproto.py`,
+and also show the profiles of its senders. In a private chat each account
+numbers the messages on its own, so in the private chat of `USER_ID` with the
+bot those ids differ from the bot's, and the tools read the `Message` table
+through `inoue/history.py` instead. inoue records there every message of that
+chat that the bot receives, sends or edits, from the request layer of
+`bot/request.py`, and keeps it. The record holds no message from before inoue
+started recording, and it keeps a message that `USER_ID` deleted, since the bot
+learns of no deletion in a private chat. It misses the messages of a downtime
+longer than a day, for which Telegram keeps no updates, and a message that the
+bot copies, such as one that `/play` replays, since `copyMessage` returns only
+the id of the copy.
 
 A message that the session's context already holds appears again as only its
 id, and an answer of the bot as its id and the id of the message it answered,
@@ -219,7 +241,7 @@ Code with its hooks, sees a secret.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | working directory of Claude's sessions and commands, which enables Claude and must hold `.claude/settings.json` |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
-| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three enabling Claude's chat tools |
+| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three enabling Claude's chat tools outside the private chat of `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |
 | `LOG_FILTER_WORDS` | space-separated substrings that drop a log record at INFO or below |
@@ -235,7 +257,7 @@ replaces the default `/help`.
 on `PATH` for animated sticker conversion, `bash` for `/run`, `sh` for the
 `system` and `communicate` builtins, a `run.sh` in `UPDATE_CWD` for
 `/update`, and `claude` and `systemd-run` with a running systemd user instance
-for Claude in other chats.
+for Claude.
 
 ## Running
 

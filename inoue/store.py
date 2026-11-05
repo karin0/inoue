@@ -57,10 +57,29 @@ class DataStore:
                 );
 
                 CREATE TABLE IF NOT EXISTS AiSession (
-                    chat_id         INTEGER PRIMARY KEY NOT NULL,
+                    chat_id         INTEGER NOT NULL,
+                    thread_id       INTEGER NOT NULL,
                     session_id      TEXT    NOT NULL,
-                    last_message_id INTEGER
+                    last_message_id INTEGER,
+                    PRIMARY KEY (chat_id, thread_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS AiChat (
+                    chat_id   INTEGER NOT NULL,
+                    thread_id INTEGER NOT NULL,
+                    PRIMARY KEY (chat_id, thread_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS Message (
+                    chat_id    INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    thread_id  INTEGER NOT NULL,
+                    data       TEXT    NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS Message_thread
+                ON Message (chat_id, thread_id, message_id);
                 ''')
         log.debug('Connected to db: %s', DB_FILE)
 
@@ -243,27 +262,104 @@ class DataStore:
                 self.conn.execute('DELETE FROM Media WHERE id = ?;', (id,))
         return row
 
-    def get_ai_session(self, chat_id: int) -> tuple[str, int | None] | None:
+    def get_ai_session(self, chat_id: int, thread_id: int) -> tuple[str, int | None] | None:
         '''The session id and the message its last turn answered.'''
         cursor = self.conn.execute(
-            'SELECT session_id, last_message_id FROM AiSession WHERE chat_id = ?;', (chat_id,)
+            '''SELECT session_id, last_message_id FROM AiSession
+               WHERE chat_id = ? AND thread_id = ?;''',
+            (chat_id, thread_id),
         )
         return cursor.fetchone()
 
-    def add_ai_session(self, chat_id: int, session_id: str):
+    def add_ai_session(self, chat_id: int, thread_id: int, session_id: str):
         with self.conn:
             self.conn.execute(
-                'INSERT INTO AiSession (chat_id, session_id) VALUES (?, ?);', (chat_id, session_id)
+                'INSERT INTO AiSession (chat_id, thread_id, session_id) VALUES (?, ?, ?);',
+                (chat_id, thread_id, session_id),
             )
 
-    def set_ai_last_message(self, chat_id: int, message_id: int):
+    def set_ai_last_message(self, chat_id: int, thread_id: int, message_id: int):
         with self.conn:
             self.conn.execute(
-                'UPDATE AiSession SET last_message_id = ? WHERE chat_id = ?;',
-                (message_id, chat_id),
+                '''UPDATE AiSession SET last_message_id = ?
+                   WHERE chat_id = ? AND thread_id = ?;''',
+                (message_id, chat_id, thread_id),
             )
 
-    def delete_ai_session(self, chat_id: int) -> bool:
+    def delete_ai_session(self, chat_id: int, thread_id: int) -> bool:
         with self.conn:
-            r = self.conn.execute('DELETE FROM AiSession WHERE chat_id = ?;', (chat_id,))
+            r = self.conn.execute(
+                'DELETE FROM AiSession WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
+            )
             return r.rowcount > 0
+
+    def is_ai_chat(self, chat_id: int, thread_id: int) -> bool:
+        cursor = self.conn.execute(
+            'SELECT 1 FROM AiChat WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
+        )
+        return cursor.fetchone() is not None
+
+    def toggle_ai_chat(self, chat_id: int, thread_id: int) -> bool:
+        '''Whether the chat is an AI chat after the toggle.'''
+        with self.conn:
+            r = self.conn.execute(
+                'DELETE FROM AiChat WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
+            )
+            if r.rowcount:
+                return False
+            self.conn.execute(
+                'INSERT INTO AiChat (chat_id, thread_id) VALUES (?, ?);', (chat_id, thread_id)
+            )
+        return True
+
+    def save_message(self, chat_id: int, message_id: int, thread_id: int, data: str):
+        with self.conn:
+            self.conn.execute(
+                '''INSERT INTO Message (chat_id, message_id, thread_id, data) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(chat_id, message_id)
+                   DO UPDATE SET thread_id = excluded.thread_id, data = excluded.data;''',
+                (chat_id, message_id, thread_id, data),
+            )
+
+    def get_message(self, chat_id: int, message_id: int) -> str | None:
+        cursor = self.conn.execute(
+            'SELECT data FROM Message WHERE chat_id = ? AND message_id = ?;', (chat_id, message_id)
+        )
+        if row := cursor.fetchone():
+            return row[0]
+        return None
+
+    def find_messages(
+        self,
+        chat_id: int,
+        thread_id: int,
+        *,
+        after: int = 0,
+        before: int | None = None,
+        limit: int,
+        query: str | None = None,
+        sender_id: int | None = None,
+    ) -> list[str]:
+        '''The latest `limit` messages of the thread between the two ids, whose
+        text or caption contains `query`, ignoring the case of ASCII letters, and
+        whose sender is `sender_id`, newest first.'''
+        cursor = self.conn.execute(
+            '''SELECT data FROM Message
+               WHERE chat_id = :chat AND thread_id = :thread AND message_id > :after
+               AND (:before IS NULL OR message_id < :before)
+               AND (:query IS NULL OR instr(
+                   lower(coalesce(data ->> '$.text', data ->> '$.caption', '')), lower(:query)
+               ))
+               AND (:sender IS NULL OR data ->> '$.from.id' = :sender)
+               ORDER BY message_id DESC LIMIT :limit;''',
+            {
+                'chat': chat_id,
+                'thread': thread_id,
+                'after': after,
+                'before': before,
+                'query': query,
+                'sender': sender_id,
+                'limit': limit,
+            },
+        )
+        return [row[0] for row in cursor]

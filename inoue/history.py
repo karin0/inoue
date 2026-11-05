@@ -1,0 +1,228 @@
+'''The messages that the Bot API shows, and the record of the private chat of
+`USER_ID` with the bot.
+
+The Bot API reads no history, and in a private chat each account numbers the
+messages on its own, so the ids that `USER_ID` sees over MTProto differ from the
+bot's. inoue records every message of that chat as the bot sees it, and the
+tools of a session there read the record, whose ids are the bot's.'''
+
+import json
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from claude_agent_sdk import create_sdk_mcp_server, tool
+from telegram import (
+    Message,
+    MessageOrigin,
+    MessageOriginChannel,
+    MessageOriginChat,
+    MessageOriginHiddenUser,
+    MessageOriginUser,
+    PhotoSize,
+    Sticker,
+    VideoNote,
+    Voice,
+)
+
+from bot import bot
+
+from .chat_tools import (
+    HISTORY_LIMIT,
+    MEDIA_DESCRIPTION,
+    MISSED_LIMIT,
+    SAVE_DIR,
+    SERVER,
+    ChatArgs,
+    Fields,
+    MediaArgs,
+    ToolResult,
+    error,
+    listing,
+    media,
+    named,
+    saved,
+    show,
+    stamp,
+)
+from .db import db
+from .env import USER_ID
+from .text import visible
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from claude_agent_sdk import McpSdkServerConfig
+    from telegram import Animation, Audio, Document, Video
+
+    from .known import Known
+
+    type Attachment = Animation | Audio | Document | PhotoSize | Sticker | Video | VideoNote | Voice
+
+
+def attachment(m: Message) -> tuple[str, Attachment] | None:
+    if m.photo:
+        return 'photo', m.photo[-1]
+    # The Bot API sets `document` on an animation as well.
+    for kind, f in (
+        ('animation', m.animation),
+        ('document', m.document),
+        ('video', m.video),
+        ('audio', m.audio),
+        ('voice', m.voice),
+        ('sticker', m.sticker),
+        ('video_note', m.video_note),
+    ):
+        if f is not None:
+            return kind, f
+    return None
+
+
+def _file(f: Attachment) -> tuple[str | None, str | None]:
+    '''The MIME type and the name of `f`, in the forms that Telethon reports.'''
+    match f:
+        case PhotoSize():
+            return 'image/jpeg', None
+        case Sticker(is_video=True):
+            return 'video/webm', None
+        case Sticker(is_animated=True):
+            return 'application/x-tgsticker', None
+        case Sticker():
+            return 'image/webp', None
+        case VideoNote():
+            return 'video/mp4', None
+        case Voice():
+            return f.mime_type, None
+        case _:
+            return f.mime_type, f.file_name
+
+
+type Person = tuple[str | None, str | None, int | None]
+
+
+def _sender(m: Message) -> Person:
+    if (u := m.from_user) is not None:
+        return u.full_name, u.username, u.id
+    if (c := m.sender_chat) is not None:
+        return c.title, c.username, c.id
+    return None, None, None
+
+
+def _origin(o: MessageOrigin) -> Person:
+    match o:
+        case MessageOriginUser(sender_user=u):
+            return u.full_name, u.username, u.id
+        case MessageOriginHiddenUser(sender_user_name=name):
+            return name, None, None
+        case MessageOriginChat(sender_chat=c) | MessageOriginChannel(chat=c):
+            return c.title, c.username, c.id
+        case _:
+            raise TypeError(f'unknown forward origin: {o.type}')
+
+
+def describe(m: Message, text: str) -> Fields:
+    sender = _sender(m)
+    fields: Fields = {'id': m.message_id, 'from': named(*sender), 'text': visible(text)}
+    if (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
+        fields['forwarded_from'] = named(*origin)
+    if (a := attachment(m)) is not None:
+        kind, f = a
+        fields['media'] = media(kind, *_file(f))
+    return fields
+
+
+def thread(m: Message) -> int:
+    '''The topic of `m`, or 0 in a chat without topics.'''
+    return m.message_thread_id if m.is_topic_message and m.message_thread_id else 0
+
+
+def record(m: Message):
+    if m.chat.id == USER_ID:
+        db.save_message(m.chat.id, m.message_id, thread(m), m.to_json())
+
+
+def _entry(m: Message) -> Fields:
+    fields = describe(m, m.text or m.caption or '')
+    fields['date'] = stamp(m.date)
+    if (r := m.reply_to_message) is not None:
+        fields['reply_to'] = r.message_id
+    return fields
+
+
+def _load(data: str) -> Message:
+    return Message.de_json(json.loads(data), None)
+
+
+async def _download(file_id: str) -> bytes:
+    return bytes(await (await bot.get_file(file_id)).download_as_bytearray())
+
+
+class Record:
+    '''The `History` of one topic of the recorded chat.'''
+
+    __slots__ = ('chat_id', 'thread_id')
+
+    def __init__(self, chat_id: int, thread_id: int):
+        self.chat_id = chat_id
+        self.thread_id = thread_id
+
+    async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
+        rows = db.find_messages(
+            self.chat_id, self.thread_id, after=after, before=before, limit=MISSED_LIMIT + 1
+        )
+        entries = [_entry(_load(data)) for data in reversed(rows[:MISSED_LIMIT])]
+        return entries, len(rows) > MISSED_LIMIT
+
+    def _message(self, message_id: int) -> Message:
+        if (data := db.get_message(self.chat_id, message_id)) is None:
+            raise ValueError(f'No message {message_id} in this chat.')
+        return _load(data)
+
+    def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
+        save_dir = Path(cwd, SAVE_DIR)
+
+        @tool(
+            'chat',
+            'Read messages of the current chat, oldest first, ending before `before_id` '
+            'or at the latest message. With `query`, read only the messages whose text '
+            'contains it, and with `from_message_id`, only those of the sender of that '
+            'message.',
+            ChatArgs,
+        )
+        async def chat(args: ChatArgs) -> ToolResult:
+            sender_id = None
+            if (id := args.get('from_message_id')) is not None:
+                _, _, sender_id = _sender(self._message(id))
+            rows = db.find_messages(
+                self.chat_id,
+                self.thread_id,
+                before=args.get('before_id'),
+                limit=min(args.get('limit', 50), HISTORY_LIMIT),
+                query=args.get('query'),
+                sender_id=sender_id,
+            )
+            entries = (_entry(_load(data)) for data in reversed(rows))
+            return {'content': [listing(entries, await known())]}
+
+        @tool('media', MEDIA_DESCRIPTION, MediaArgs)
+        async def media(args: MediaArgs) -> ToolResult:
+            m = self._message(args['message_id'])
+            if (a := attachment(m)) is None:
+                return error('The message has no media.')
+            kind, f = a
+            thumb = None if isinstance(f, PhotoSize | Voice) else f.thumbnail
+
+            async def thumbnail() -> bytes | None:
+                return None if thumb is None else await _download(thumb.file_id)
+
+            shown = await show(
+                kind, _file(f)[0], f.file_size, lambda: _download(f.file_id), thumbnail
+            )
+            if not args.get('save'):
+                return shown
+            file = await bot.get_file(f.file_id)
+            save_dir.mkdir(exist_ok=True)
+            path = save_dir / f'{self.chat_id}_{m.message_id}{Path(file.file_path or "").suffix}'
+            return saved(await file.download_to_drive(path), shown)
+
+        return create_sdk_mcp_server(SERVER, tools=[chat, media])

@@ -1,9 +1,8 @@
-import base64
 import json
 import os
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 from telethon import TelegramClient
@@ -18,14 +17,30 @@ from telethon.utils import (
     get_peer_id,
 )
 
-from bot import bot
-
-from .env import USER_ID
+from .chat_tools import (
+    HISTORY_LIMIT,
+    MEDIA_DESCRIPTION,
+    MISSED_LIMIT,
+    SAVE_DIR,
+    SERVER,
+    ChatArgs,
+    Fields,
+    MediaArgs,
+    MessageArgs,
+    ToolResult,
+    error,
+    image,
+    listing,
+    media,
+    named,
+    saved,
+    show,
+    stamp,
+)
 from .text import visible
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-    from datetime import datetime
 
     from claude_agent_sdk import McpSdkServerConfig
     from telethon.hints import EntityLike
@@ -35,78 +50,15 @@ if TYPE_CHECKING:
 
     from .known import Known
 
-HISTORY_LIMIT = 200
 # Telegram returns at most this many messages per request.
 CHUNK = 100
 SCAN_CHUNKS = 10
-MISSED_LIMIT = 20
-# The Claude API rejects larger images.
-IMAGE_LIMIT = 5 << 20
-TEXT_LIMIT = 100_000
-SAVE_DIR = 'media'
-
-SERVER = 'telegram'
-TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'profile'))
-
-type ToolResult = dict[str, Any]
-type Fields = dict[str, object]
-
-
-class ChatArgs(TypedDict):
-    before_id: NotRequired[int]
-    limit: NotRequired[int]
-    query: NotRequired[str]
-    from_message_id: NotRequired[int]
-
-
-class MessageArgs(TypedDict):
-    message_id: int
-
-
-class MediaArgs(MessageArgs):
-    save: NotRequired[bool]
-
-
-def _error(text: str) -> ToolResult:
-    return {'content': [{'type': 'text', 'text': text}], 'is_error': True}
-
-
-def _image(data: bytes, mime: str) -> ToolResult:
-    return {
-        'content': [{'type': 'image', 'data': base64.b64encode(data).decode(), 'mimeType': mime}]
-    }
 
 
 async def _download(m: Message) -> bytes:
     if (data := await m.download_media(file=bytes)) is None:
         raise RuntimeError(f'Telethon downloaded nothing from message {m.id}')
     return data
-
-
-def stamp(t: datetime) -> str:
-    # The local zone is the owner's, and the CLI states today's date in it too.
-    return f'{t.astimezone():%Y-%m-%d %H:%M %z}'
-
-
-def named(name: str | None, username: str | None, id: int | None) -> Fields:
-    fields: Fields = {'name': visible(name or '?')}
-    if username:
-        fields['username'] = username
-    if id == bot.bot.id:
-        fields['role'] = 'bot'
-    elif id == USER_ID:
-        fields['role'] = 'owner'
-    return fields
-
-
-def media(kind: str, mime: str | None, name: str | None) -> Fields:
-    '''The `media` of a message in a prompt or in the history.'''
-    fields: Fields = {'kind': kind}
-    if mime:
-        fields['mime'] = mime
-    if name:
-        fields['name'] = name
-    return fields
 
 
 def _kind(m: Message) -> str:
@@ -146,31 +98,6 @@ def _describe(m: Message) -> Fields:
     return fields
 
 
-async def _show(m: Message, f: File) -> ToolResult:
-    mime = _mime(m, f) or ''
-    if mime.startswith('image/'):
-        if (f.size or 0) > IMAGE_LIMIT:
-            return _error(f'The image has {f.size} bytes, over the limit of {IMAGE_LIMIT}.')
-        return _image(await _download(m), mime)
-    if mime.startswith('text/') or mime == 'application/json':
-        if (f.size or 0) > TEXT_LIMIT:
-            return _error(f'The file has {f.size} bytes, over the limit of {TEXT_LIMIT}.')
-        text = (await _download(m)).decode(errors='replace')
-        return {'content': [{'type': 'text', 'text': text}]}
-    # Telegram keeps a thumbnail of a video, an animation, a sticker and many
-    # other files, as a JPEG or a WebP.
-    if (thumb := await m.download_media(file=bytes, thumb=-1)) is None:
-        return _error(f'Unsupported media type: {mime or "unknown"}.')
-    # A WebP file holds `WEBP` at bytes 8 to 12 of its RIFF header.
-    thumb_mime = 'image/webp' if thumb[8:12] == b'WEBP' else 'image/jpeg'
-    return {
-        'content': [
-            {'type': 'text', 'text': f'The thumbnail of this {_kind(m)}.'},
-            *_image(thumb, thumb_mime)['content'],
-        ]
-    }
-
-
 class Mtproto:
     '''Reads chats as `USER_ID` over MTProto, which sees every message of a chat
     where the Bot API shows a guest message and the message it replies to.'''
@@ -190,39 +117,51 @@ class Mtproto:
         # signature leaves the return type out.
         await cast('Awaitable[None]', self.client.disconnect())
 
-    async def _entity(self, chat_id: int) -> EntityLike:
+    def chat(self, chat_id: int) -> MtprotoChat:
+        return MtprotoChat(self.client, chat_id)
+
+
+class MtprotoChat:
+    '''The `History` of one chat over MTProto, whose message ids are the ones
+    that `USER_ID` sees.'''
+
+    __slots__ = ('client', 'chat_id')
+
+    def __init__(self, client: TelegramClient, chat_id: int):
+        self.client = client
+        self.chat_id = chat_id
+
+    async def _entity(self) -> EntityLike:
         try:
-            return await self.client.get_input_entity(chat_id)
+            return await self.client.get_input_entity(self.chat_id)
         except ValueError:
             # Telethon resolves a bare id only from its cache of access hashes,
             # which fetching the dialogs fills.
             await self.client.get_dialogs()
-            return await self.client.get_input_entity(chat_id)
+            return await self.client.get_input_entity(self.chat_id)
 
-    async def missed(self, chat_id: int, after: int, before: int) -> tuple[list[Fields], bool]:
-        '''The latest `MISSED_LIMIT` messages between the two ids, oldest first,
-        and whether earlier ones were left out.'''
+    async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
         msgs = [
             m
             async for m in self.client.iter_messages(
-                await self._entity(chat_id), limit=MISSED_LIMIT + 1, min_id=after, max_id=before
+                await self._entity(), limit=MISSED_LIMIT + 1, min_id=after, max_id=before
             )
         ]
         return [_describe(m) for m in reversed(msgs[:MISSED_LIMIT])], len(msgs) > MISSED_LIMIT
 
-    async def _message(self, chat_id: int, message_id: int) -> Message:
+    async def _message(self, message_id: int) -> Message:
         # The signature names the raw `types.Message`, which Telethon replaces
         # with `patched.Message` on import.
         m = cast(
             'Message | None',
-            await self.client.get_messages(await self._entity(chat_id), ids=message_id),
+            await self.client.get_messages(await self._entity(), ids=message_id),
         )
         if m is None:
             raise ValueError(f'No message {message_id} in this chat.')
         return m
 
-    async def _sender(self, chat_id: int, message_id: int) -> EntityLike:
-        if (peer := await (await self._message(chat_id, message_id)).get_input_sender()) is None:
+    async def _sender(self, message_id: int) -> EntityLike:
+        if (peer := await (await self._message(message_id)).get_input_sender()) is None:
             raise ValueError(f'Message {message_id} has no sender.')
         return peer
 
@@ -248,10 +187,9 @@ class Mtproto:
             fields['personal_channel'] = named(c.title, c.username, None)
         return fields
 
-    def server(
-        self, chat_id: int, cwd: str, known: Callable[[], Awaitable[Known]]
-    ) -> McpSdkServerConfig:
+    def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
         client = self.client
+        chat_id = self.chat_id
         save_dir = Path(cwd, SAVE_DIR)
 
         @tool(
@@ -263,11 +201,11 @@ class Mtproto:
             ChatArgs,
         )
         async def chat(args: ChatArgs) -> ToolResult:
-            entity = await self._entity(chat_id)
+            entity = await self._entity()
             limit = min(args.get('limit', 50), HISTORY_LIMIT)
             sender = from_user = None
             if (id := args.get('from_message_id')) is not None:
-                peer = await self._sender(chat_id, id)
+                peer = await self._sender(id)
                 sender = get_peer_id(peer)
                 # In a private chat, Telethon leaves `from_user` out of the request,
                 # filters each chunk locally and stops at a chunk without a match.
@@ -293,11 +231,7 @@ class Mtproto:
                 offset = chunk[-1].id
             else:
                 cut = True
-            k = await known()
-            text = json.dumps(
-                [k.fold(_describe(m)) for m in reversed(msgs[:limit])], ensure_ascii=False
-            )
-            content = [{'type': 'text', 'text': text}]
+            content = [listing(map(_describe, reversed(msgs[:limit])), await known())]
             if cut:
                 content.append(
                     {
@@ -308,22 +242,24 @@ class Mtproto:
                 )
             return {'content': content}
 
-        @tool(
-            'media',
-            'Download an image or a text file of a message, or the thumbnail of another '
-            'file. With `save`, also save the file on the host and return its path.',
-            MediaArgs,
-        )
+        @tool('media', MEDIA_DESCRIPTION, MediaArgs)
         async def media(args: MediaArgs) -> ToolResult:
-            m = await self._message(chat_id, args['message_id'])
+            m = await self._message(args['message_id'])
             if (f := m.file) is None:
-                return _error('The message has no media.')
-            shown = await _show(m, f)
+                return error('The message has no media.')
+            shown = await show(
+                _kind(m),
+                _mime(m, f),
+                f.size,
+                lambda: _download(m),
+                lambda: m.download_media(file=bytes, thumb=-1),
+            )
             if not args.get('save'):
                 return shown
             save_dir.mkdir(exist_ok=True)
-            path = await m.download_media(file=str(save_dir / f'{chat_id}_{m.id}{f.ext}'))
-            return {'content': [{'type': 'text', 'text': f'Saved at {path}.'}, *shown['content']]}
+            return saved(
+                await m.download_media(file=str(save_dir / f'{chat_id}_{m.id}{f.ext}')), shown
+            )
 
         @tool(
             'profile',
@@ -331,7 +267,7 @@ class Mtproto:
             MessageArgs,
         )
         async def profile(args: MessageArgs) -> ToolResult:
-            sender = await self._sender(chat_id, args['message_id'])
+            sender = await self._sender(args['message_id'])
             fields = await self._profile(sender)
             content: list[Fields] = [
                 {'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}
@@ -341,7 +277,7 @@ class Mtproto:
             data = cast('bytes | None', await client.download_profile_photo(sender, bytes))  # pyright: ignore[reportArgumentType]
             # Telegram keeps profile photos at 640 pixels or less, far below `IMAGE_LIMIT`.
             if data is not None:
-                content += _image(data, 'image/jpeg')['content']
+                content += image(data, 'image/jpeg')['content']
             return {'content': content}
 
         return create_sdk_mcp_server(SERVER, tools=[chat, media, profile])

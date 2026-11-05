@@ -27,6 +27,7 @@ from telegram import (
     PhotoSize,
     User,
 )
+from telegram import Message as TgMessage
 from telegram.constants import ChatType
 from telegram.error import BadRequest
 
@@ -37,6 +38,7 @@ from inoue.ai import (
     handle_ai,
     handle_clear,
     handle_compact,
+    handle_mode,
     handle_session,
     handle_usage,
     is_answer,
@@ -44,6 +46,7 @@ from inoue.ai import (
 )
 from inoue.db import db
 from inoue.env import USER_ID
+from inoue.history import record
 from inoue.known import Known
 
 from .fakes import FakeResponder, settle, transcript
@@ -127,6 +130,8 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
     yield instances
     with db.conn:
         db.conn.execute('DELETE FROM AiSession;')
+        db.conn.execute('DELETE FROM AiChat;')
+        db.conn.execute('DELETE FROM Message;')
         db.conn.execute("DELETE FROM KV WHERE key LIKE 'ai-%';")
 
 
@@ -167,7 +172,7 @@ def answer(rs: FakeResponder) -> str | None:
 
 
 def stored_session() -> str | None:
-    return None if (row := db.get_ai_session(CHAT_ID)) is None else row[0]
+    return None if (row := db.get_ai_session(CHAT_ID, 0)) is None else row[0]
 
 
 async def test_turns_of_a_new_session_share_one_client(clients: list[FakeClient]):
@@ -245,7 +250,7 @@ async def test_clear_retires_a_session_after_its_queued_turns(clients: list[Fake
     rs, msg = guest('/clear')
     await handle_clear(rs, msg)
     assert rs.replies == [('Cleared the session.', None, None)]
-    assert db.get_ai_session(CHAT_ID) is None
+    assert db.get_ai_session(CHAT_ID, 0) is None
     fresh = asyncio.create_task(ask('b'))
     await asyncio.sleep(0)
     assert not clients[0].disconnected
@@ -326,10 +331,15 @@ class FakeMtproto:
 
     def __init__(self, *, more: bool = False):
         self.more = more
+        self.chat_id = 0
         self.calls: list[tuple[int, int, int]] = []
 
-    async def missed(self, chat_id: int, after: int, before: int) -> tuple[list[dict], bool]:
-        self.calls.append((chat_id, after, before))
+    def chat(self, chat_id: int) -> FakeMtproto:
+        self.chat_id = chat_id
+        return self
+
+    async def missed(self, after: int, before: int) -> tuple[list[dict], bool]:
+        self.calls.append((self.chat_id, after, before))
         return [{'id': after + 1}], self.more
 
 
@@ -480,7 +490,12 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
     allowed: list[bool] = []
 
     def options(
-        _cwd: str, _chat_id: int, shell_allowed: Callable[[], bool], _attach: object, _known: object
+        _cwd: str,
+        _chat_id: int,
+        _history: object,
+        shell_allowed: Callable[[], bool],
+        _attach: object,
+        _known: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -504,7 +519,12 @@ def attaching(monkeypatch: pytest.MonkeyPatch, file: Path) -> list[MediaPayload]
     staged: list[MediaPayload] = []
 
     def options(
-        _cwd: str, _chat_id: int, _allowed: object, attach: Callable[[Path], bool], _known: object
+        _cwd: str,
+        _chat_id: int,
+        _history: object,
+        _allowed: object,
+        attach: Callable[[Path], bool],
+        _known: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             if self.texts[-1] == 'send':
@@ -612,9 +632,8 @@ def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
     assert type(ai._payload(Path(name))) is kind
 
 
-def test_every_turn_has_the_same_tools(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(ai, 'mtproto', MagicMock())
-    options = OPTIONS('/ai', CHAT_ID, lambda: False, lambda _: False, AsyncMock())
+def test_every_turn_has_the_same_tools():
+    options = OPTIONS('/ai', CHAT_ID, MagicMock(), lambda: False, lambda _: False, AsyncMock())
     assert options.tools == ['WebSearch', 'WebFetch', 'Read']
     assert set(options.allowed_tools) == {
         'WebSearch',
@@ -625,6 +644,16 @@ def test_every_turn_has_the_same_tools(monkeypatch: pytest.MonkeyPatch):
     }
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
     assert options.settings == '/ai/.claude/settings.json'
+
+
+@pytest.mark.parametrize(('chat_id', 'public'), [(USER_ID, False), (CHAT_ID, True)])
+def test_only_answers_outside_the_private_chat_of_the_owner_hide_private_details(
+    chat_id: int, public: bool
+):
+    options = OPTIONS('/ai', chat_id, None, lambda: False, lambda _: False, AsyncMock())
+    prompt = cast('str', options.system_prompt)
+    assert ('everyone in the chat' in prompt) == public
+    assert ('Leave out secret values' in prompt) == public
 
 
 async def test_clear_without_a_session_says_so(clients: list[FakeClient]):
@@ -753,3 +782,87 @@ async def test_the_application_waits_for_no_task_of_an_idle_session(
     await ai.stop()
     assert clients[0].disconnected
     assert clients[0].texts == ['a']
+
+
+def owner_chat(text: str, thread: int | None = None) -> tuple[FakeResponder, MagicMock]:
+    '''A message in the private chat of the owner with the bot, in `thread`.'''
+    rs, msg = guest(text)
+    msg.chat_id = msg.chat.id = USER_ID
+    msg.is_topic_message = thread is not None
+    msg.message_thread_id = thread
+    msg.reply_to_message = None
+    return rs, msg
+
+
+@pytest.mark.parametrize('chat_type', [ChatType.PRIVATE, ChatType.SUPERGROUP])
+async def test_ai_turns_ai_mode_on_and_off_in_a_topic(chat_type: ChatType):
+    rs, msg = owner_chat('/ai', 3)
+    msg.chat.type = chat_type
+    await handle_mode(rs, msg)
+    assert db.is_ai_chat(USER_ID, 3)
+    assert not db.is_ai_chat(USER_ID, 0)
+    await handle_mode(rs, msg)
+    assert not db.is_ai_chat(USER_ID, 3)
+    assert [r[0] for r in rs.replies] == ['AI mode is on.', 'AI mode is off.']
+
+
+@pytest.mark.parametrize('guest_query_id', [None, 'guest'])
+async def test_ai_mode_stays_off_in_a_group_and_for_a_guest_message(guest_query_id: str | None):
+    rs, msg = guest('/ai')
+    msg.guest_query_id = guest_query_id
+    if guest_query_id is None:
+        msg.chat.type = ChatType.GROUP
+    await handle_mode(rs, msg)
+    assert not db.is_ai_chat(CHAT_ID, 0)
+    assert rs.replies[0][0] == 'AI mode works only in a private chat or a supergroup.'
+
+
+async def test_each_topic_has_its_own_session(clients: list[FakeClient]):
+    for text, thread in (('a', 3), ('b', 4), ('c', 3), ('d', None)):
+        rs, msg = owner_chat(text, thread)
+        await handle_ai(rs, msg, text)
+    assert [c.texts for c in clients] == [['a', 'c'], ['b'], ['d']]
+    assert {db.get_ai_session(USER_ID, t) is not None for t in (0, 3, 4)} == {True}
+
+
+async def test_every_guest_message_of_a_chat_shares_one_session(clients: list[FakeClient]):
+    for text, thread in (('a', 3), ('b', None)):
+        rs, msg = guest(text)
+        msg.guest_query_id = 'guest'
+        msg.is_topic_message = thread is not None
+        msg.message_thread_id = thread
+        await handle_ai(rs, msg, text)
+    assert [c.texts for c in clients] == [['a', 'b']]
+
+
+async def test_a_turn_in_the_owner_chat_carries_the_recorded_messages_of_its_topic(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    # The record reads the messages that the private chat of the owner holds,
+    # and MTProto would read the same chat by other ids.
+    monkeypatch.setattr(ai, 'mtproto', None)
+    monkeypatch.setattr(ai.bot.bot, 'id', 7)
+    _, a = owner_chat('a', 3)
+    a.message_id = 1
+    await handle_ai(FakeResponder(), a, 'a')
+    owner = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
+    for id, thread in ((2, 3), (3, None)):
+        topic = {'message_thread_id': thread, 'is_topic_message': True} if thread else {}
+        record(
+            TgMessage.de_json(
+                {
+                    'message_id': id,
+                    'date': 1_762_229_400,
+                    'chat': {'id': USER_ID, 'type': 'private'},
+                    'from': owner,
+                    'text': 'missed',
+                    **topic,
+                },
+                None,
+            )
+        )
+    rs, b = owner_chat('b', 3)
+    b.message_id = 4
+    await handle_ai(rs, b, 'b')
+    prompt = json.loads(clients[0].prompts[1])
+    assert [m['id'] for m in prompt['missed']] == [2]

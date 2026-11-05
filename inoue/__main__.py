@@ -38,6 +38,7 @@ from .handlers import (
     handle_msg,
     handle_post,
 )
+from .history import record
 from .log import log, notify
 
 
@@ -123,9 +124,11 @@ async def dispatch(update: Update, rs: Responder | None, sender: Sender | None, 
 
     if (msg := update.message) is not None:
         log.info('%s: msg %s', src, shorten(msg.text))
+        record(msg)
         await handle_msg(_rs())
     elif (msg := update.edited_message) is not None:
         log.info('%s: edited %s', src, shorten(msg.text))
+        record(msg)
         await handle_msg(_rs())
     elif (post := update.channel_post) is not None:
         log.info('%s: channel post %s', src, shorten(post.text))

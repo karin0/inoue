@@ -1,0 +1,144 @@
+import base64
+import json
+
+from datetime import datetime  # noqa: TC003
+from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
+
+from bot import bot
+
+from .env import USER_ID
+from .text import visible
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable
+
+    from claude_agent_sdk import McpSdkServerConfig
+
+    from .known import Known
+
+HISTORY_LIMIT = 200
+MISSED_LIMIT = 20
+# The Claude API rejects larger images.
+IMAGE_LIMIT = 5 << 20
+TEXT_LIMIT = 100_000
+SAVE_DIR = 'media'
+
+SERVER = 'telegram'
+TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'profile'))
+
+MEDIA_DESCRIPTION = (
+    'Download an image or a text file of a message, or the thumbnail of another '
+    'file. With `save`, also save the file on the host and return its path.'
+)
+
+type ToolResult = dict[str, Any]
+type Fields = dict[str, object]
+
+
+class ChatArgs(TypedDict):
+    before_id: NotRequired[int]
+    limit: NotRequired[int]
+    query: NotRequired[str]
+    from_message_id: NotRequired[int]
+
+
+class MessageArgs(TypedDict):
+    message_id: int
+
+
+class MediaArgs(MessageArgs):
+    save: NotRequired[bool]
+
+
+class History(Protocol):
+    '''The messages of one chat, which a session reads through the tools of its
+    server and through the messages that each prompt carries.'''
+
+    def missed(self, after: int, before: int) -> Awaitable[tuple[list[Fields], bool]]:
+        '''The latest `MISSED_LIMIT` messages between the two ids, oldest first,
+        and whether earlier ones were left out.'''
+        ...
+
+    def server(self, cwd: str, known: Callable[[], Awaitable[Known]]) -> McpSdkServerConfig:
+        '''The server of the tools that read the chat, named `SERVER`.'''
+        ...
+
+
+def error(text: str) -> ToolResult:
+    return {'content': [{'type': 'text', 'text': text}], 'is_error': True}
+
+
+def image(data: bytes, mime: str) -> ToolResult:
+    return {
+        'content': [{'type': 'image', 'data': base64.b64encode(data).decode(), 'mimeType': mime}]
+    }
+
+
+def listing(entries: Iterable[Fields], known: Known) -> Fields:
+    return {
+        'type': 'text',
+        'text': json.dumps([known.fold(m) for m in entries], ensure_ascii=False),
+    }
+
+
+async def show(
+    kind: str,
+    mime: str | None,
+    size: int | None,
+    download: Callable[[], Awaitable[bytes]],
+    thumbnail: Callable[[], Awaitable[bytes | None]],
+) -> ToolResult:
+    '''The tool result that shows a file of `kind`, which `download` reads,
+    and whose thumbnail `thumbnail` reads.'''
+    mime = mime or ''
+    if mime.startswith('image/'):
+        if (size or 0) > IMAGE_LIMIT:
+            return error(f'The image has {size} bytes, over the limit of {IMAGE_LIMIT}.')
+        return image(await download(), mime)
+    if mime.startswith('text/') or mime == 'application/json':
+        if (size or 0) > TEXT_LIMIT:
+            return error(f'The file has {size} bytes, over the limit of {TEXT_LIMIT}.')
+        text = (await download()).decode(errors='replace')
+        return {'content': [{'type': 'text', 'text': text}]}
+    # Telegram keeps a thumbnail of a video, an animation, a sticker and many
+    # other files, as a JPEG or a WebP.
+    if (thumb := await thumbnail()) is None:
+        return error(f'Unsupported media type: {mime or "unknown"}.')
+    # A WebP file holds `WEBP` at bytes 8 to 12 of its RIFF header.
+    thumb_mime = 'image/webp' if thumb[8:12] == b'WEBP' else 'image/jpeg'
+    return {
+        'content': [
+            {'type': 'text', 'text': f'The thumbnail of this {kind}.'},
+            *image(thumb, thumb_mime)['content'],
+        ]
+    }
+
+
+def saved(path: object, shown: ToolResult) -> ToolResult:
+    return {'content': [{'type': 'text', 'text': f'Saved at {path}.'}, *shown['content']]}
+
+
+def stamp(t: datetime) -> str:
+    # The local zone is the owner's, and the CLI states today's date in it too.
+    return f'{t.astimezone():%Y-%m-%d %H:%M %z}'
+
+
+def named(name: str | None, username: str | None, id: int | None) -> Fields:
+    fields: Fields = {'name': visible(name or '?')}
+    if username:
+        fields['username'] = username
+    if id == bot.bot.id:
+        fields['role'] = 'bot'
+    elif id == USER_ID:
+        fields['role'] = 'owner'
+    return fields
+
+
+def media(kind: str, mime: str | None, name: str | None) -> Fields:
+    '''The `media` of a message in a prompt or in the history.'''
+    fields: Fields = {'kind': kind}
+    if mime:
+        fields['mime'] = mime
+    if name:
+        fields['name'] = name
+    return fields

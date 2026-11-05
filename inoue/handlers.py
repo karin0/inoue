@@ -15,10 +15,12 @@ from telegram.constants import ChatType, MessageEntityType
 from bot import CallbackData, Responder, VoicePayload, bot, callback_query, shorten
 
 from .ai import CWD as AI_CWD
-from .ai import attachment, handle_ai, is_answer
+from .ai import handle_ai, is_answer
 from .commands import dispatch_cmd, handle_help
 from .ctx import Sender, get_context, is_admin
+from .db import db
 from .env import CHAN_ID, GROUP_ID, USER_ID
+from .history import attachment, thread
 from .inoue import render_receipt
 from .log import log
 from .merge import check_merge
@@ -108,18 +110,26 @@ async def handle_msg(rs: Responder, direct: bool = True):
     if SKIP_MARK in (text := rs.get_text().strip()):
         return None
 
-    # The host's text in a chat of others goes to Claude when `AI_CWD` is set and
-    # the text asks for no conversion. A reply to an answer continues the
-    # conversation, so its text and media all go to Claude.
-    chatting = AI_CWD is not None and msg.guest_query_id is not None and context.sender_is_host()
-    request = classify(msg, text, chatting=chatting)
-    if chatting and (
+    # When `AI_CWD` is set, the host's text in a guest message goes to Claude
+    # unless it asks for a conversion, and in a chat or topic in AI mode, where
+    # only commands convert, every text goes to Claude. A reply to an answer
+    # continues the conversation, so its text and media all go to Claude. An
+    # edit leaves the turn that answered the message as it was.
+    host = AI_CWD is not None and context.sender_is_host()
+    guest = host and msg.guest_query_id is not None
+    ai_mode = host and not guest and db.is_ai_chat(msg.chat_id, thread(msg))
+    request = None if ai_mode else classify(msg, text, chatting=guest)
+    if (guest or ai_mode) and (
         is_answer(msg.reply_to_message)
         and (text or attachment(msg) is not None)
         or text
         and request is None
     ):
+        if context.update.edited_message is not None:
+            return None
         return await handle_ai(rs, msg, text)
+    if ai_mode:
+        return None
 
     match request:
         case VoiceRequest():

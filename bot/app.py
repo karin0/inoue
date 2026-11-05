@@ -9,6 +9,7 @@ from telegram.ext import Application, ApplicationBuilder, ContextTypes
 
 from . import env
 from .env import log
+from .request import Request
 
 if TYPE_CHECKING:
     from telegram import Bot
@@ -34,9 +35,7 @@ def _build_app() -> Application:
         ApplicationBuilder()
         .token(os.environ['TELEGRAM_BOT_TOKEN'])
         # Telegram may take minutes to accept a large upload.
-        .request(
-            AiohttpRequest(connection_pool_size=5, client_timeout=timeout, media_total_timeout=600)
-        )
+        .request(Request(connection_pool_size=5, client_timeout=timeout, media_total_timeout=600))
         .get_updates_request(AiohttpRequest(connection_pool_size=5, client_timeout=timeout))
         .concurrent_updates(True)
         .post_init(_post_init)

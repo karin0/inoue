@@ -1,0 +1,255 @@
+import base64
+import json
+
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from telegram import Message
+
+from bot.request import Request
+from inoue import chat_tools, history
+from inoue.db import db
+from inoue.env import USER_ID
+from inoue.known import Known
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+    from pathlib import Path
+
+    from claude_agent_sdk import SdkMcpTool
+
+BOT_ID = 7
+OWNER = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
+BOT = {'id': BOT_ID, 'is_bot': True, 'first_name': 'Bot', 'username': 'the_bot'}
+NOTHING = Known({}, {})
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', BOT_ID)
+    monkeypatch.setattr(history, 'create_sdk_mcp_server', lambda _name, tools: tools)
+    yield
+    with db.conn:
+        db.conn.execute('DELETE FROM Message;')
+
+
+def message(
+    id: int,
+    text: str | None = None,
+    *,
+    sender: dict[str, object] = OWNER,
+    chat_id: int = USER_ID,
+    thread: int | None = None,
+    **extra: object,
+) -> dict[str, object]:
+    '''A message as the Bot API returns it.'''
+    m: dict[str, object] = {
+        'message_id': id,
+        'date': 1_762_229_400 + id,
+        'chat': {'id': chat_id, 'type': 'private'},
+        'from': sender,
+        **extra,
+    }
+    if text is not None:
+        m['text'] = text
+    if thread is not None:
+        m |= {'message_thread_id': thread, 'is_topic_message': True}
+    return m
+
+
+def receive(*messages: dict[str, object]):
+    for m in messages:
+        history.record(Message.de_json(m, None))
+
+
+def respond(result: object) -> dict[str, object]:
+    return Request.parse_json_payload(json.dumps({'ok': True, 'result': result}).encode())
+
+
+def tools(thread: int = 0, known: Known = NOTHING, cwd: str = '/ai') -> dict[str, Any]:
+    '''The tools of the record of `thread`, whose session's context holds
+    `known`, and whose working directory is `cwd`.'''
+
+    async def read() -> Known:
+        return known
+
+    tools = cast('list[SdkMcpTool[Any]]', history.Record(USER_ID, thread).server(cwd, read))
+    return {t.name: t for t in tools}
+
+
+def test_the_server_offers_the_chat_and_the_media_tools():
+    assert set(tools()) == {'chat', 'media'}
+
+
+async def read(args: dict[str, object], **kwargs: Any) -> list[dict[str, object]]:
+    result = await tools(**kwargs)['chat'].handler(args)
+    return json.loads(result['content'][0]['text'])
+
+
+async def test_the_record_keeps_what_the_owner_and_the_bot_send_in_their_private_chat():
+    receive(message(1, 'hi'))
+    respond(message(2, 'hello', sender=BOT, reply_to_message=message(1, 'hi')))
+    assert await read({}) == [
+        {
+            'id': 1,
+            'from': {'name': 'Host', 'role': 'owner'},
+            'text': 'hi',
+            'date': '2025-11-04 13:10 +0900',
+        },
+        {
+            'id': 2,
+            'from': {'name': 'Bot', 'username': 'the_bot', 'role': 'bot'},
+            'text': 'hello',
+            'date': '2025-11-04 13:10 +0900',
+            'reply_to': 1,
+        },
+    ]
+
+
+async def test_an_edit_replaces_the_recorded_message():
+    receive(message(1, 'hi'))
+    respond(message(1, 'hi again', edit_date=1_762_229_500))
+    assert [m['text'] for m in await read({})] == ['hi again']
+
+
+async def test_the_record_keeps_every_message_of_an_album():
+    respond([message(1, sender=BOT, caption='a'), message(2, sender=BOT)])
+    assert [m['id'] for m in await read({})] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        True,
+        {'message_id': 3},
+        message(1, 'elsewhere', chat_id=USER_ID + 1),
+    ],
+)
+def test_the_record_leaves_out_other_chats_and_other_results(result: object):
+    respond(result)
+    receive(message(2, 'elsewhere', chat_id=-100))
+    assert db.conn.execute('SELECT COUNT(*) FROM Message;').fetchone() == (0,)
+
+
+def test_a_failed_call_parses_as_usual():
+    data = Request.parse_json_payload(b'{"ok": false, "error_code": 400, "description": "x"}')
+    assert data['description'] == 'x'
+
+
+async def test_the_chat_tool_reads_the_current_topic_before_an_id():
+    receive(
+        message(1, 'a', thread=10),
+        message(2, 'b'),
+        message(3, 'c', thread=10),
+        message(4, 'd', thread=10),
+    )
+    assert [m['id'] for m in await read({'before_id': 4}, thread=10)] == [1, 3]
+    assert [m['id'] for m in await read({'limit': 1})] == [2]
+
+
+async def test_the_chat_tool_keeps_the_latest_messages_within_the_limit():
+    receive(*(message(i, str(i)) for i in range(1, 6)))
+    assert [m['id'] for m in await read({'limit': 2})] == [4, 5]
+
+
+async def test_the_chat_tool_finds_a_text_or_a_caption_ignoring_case():
+    receive(message(1, 'A Cat'), message(2, 'dog'), message(3, caption='cats', sender=BOT))
+    assert [m['id'] for m in await read({'query': 'cat'})] == [1, 3]
+
+
+async def test_the_chat_tool_reads_the_sender_of_a_message():
+    receive(message(1, 'a'), message(2, 'b', sender=BOT), message(3, 'c'))
+    assert [m['id'] for m in await read({'from_message_id': 3})] == [1, 3]
+
+
+async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
+    receive(message(1, 'a'), message(2, 'b'))
+    assert (await read({}, known=Known({}, {1: ('a', None)})))[0] == {'id': 1}
+
+
+async def test_the_chat_tool_fails_on_a_missing_message():
+    with pytest.raises(ValueError, match='No message 5'):
+        await read({'from_message_id': 5})
+
+
+async def test_missed_keeps_the_latest_messages_of_the_topic_between_the_ids():
+    receive(*(message(i, str(i), thread=10) for i in range(1, 31)), message(31, 'x'))
+    missed, more = await history.Record(USER_ID, 10).missed(5, 31)
+    assert [m['id'] for m in missed] == list(range(31 - chat_tools.MISSED_LIMIT, 31))
+    assert more
+    missed, more = await history.Record(USER_ID, 10).missed(25, 31)
+    assert [m['id'] for m in missed] == list(range(26, 31))
+    assert not more
+
+
+@pytest.fixture
+def files(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
+    '''The bytes of each file id that the Bot API downloads.'''
+    data: dict[str, bytes] = {}
+
+    async def get_file(file_id: str) -> MagicMock:
+        return MagicMock(
+            file_path=f'photos/{file_id}.jpg',
+            download_as_bytearray=AsyncMock(return_value=bytearray(data[file_id])),
+            download_to_drive=AsyncMock(side_effect=lambda path: path),
+        )
+
+    monkeypatch.setattr(history.bot, 'get_file', get_file)
+    return data
+
+
+def photo(file_id: str, size: int) -> dict[str, object]:
+    return {
+        'file_id': file_id,
+        'file_unique_id': file_id,
+        'width': 1,
+        'height': 1,
+        'file_size': size,
+    }
+
+
+async def test_the_media_tool_shows_the_largest_photo(files: dict[str, bytes]):
+    files['big'] = b'jpeg'
+    receive(message(1, photo=[photo('small', 1), photo('big', 4)]))
+    assert await tools()['media'].handler({'message_id': 1}) == {
+        'content': [
+            {'type': 'image', 'data': base64.b64encode(b'jpeg').decode(), 'mimeType': 'image/jpeg'}
+        ]
+    }
+
+
+async def test_the_media_tool_shows_the_thumbnail_of_a_large_video(files: dict[str, bytes]):
+    files['thumb'] = b'RIFF\0\0\0\0WEBP'
+    video = {
+        'file_id': 'video',
+        'file_unique_id': 'video',
+        'width': 1,
+        'height': 1,
+        'duration': 1,
+        'mime_type': 'video/mp4',
+        'file_size': 1 << 30,
+        'thumbnail': photo('thumb', 12),
+    }
+    receive(message(1, video=video))
+    content = (await tools()['media'].handler({'message_id': 1}))['content']
+    assert content[0] == {'type': 'text', 'text': 'The thumbnail of this video.'}
+    assert content[1]['mimeType'] == 'image/webp'
+
+
+async def test_the_media_tool_fails_on_a_message_without_media():
+    receive(message(1, 'a'))
+    assert (await tools()['media'].handler({'message_id': 1}))['is_error']
+
+
+async def test_the_media_tool_saves_the_file_beside_what_it_shows(
+    files: dict[str, bytes], tmp_path: Path
+):
+    files['p'] = b'jpeg'
+    receive(message(1, photo=[photo('p', 4)]))
+    content = (await tools(cwd=str(tmp_path))['media'].handler({'message_id': 1, 'save': True}))[
+        'content'
+    ]
+    assert content[0] == {'type': 'text', 'text': f'Saved at {tmp_path}/media/{USER_ID}_1.jpg.'}
+    assert content[1]['type'] == 'image'

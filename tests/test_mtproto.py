@@ -25,7 +25,7 @@ from telethon.tl.types import (
 )
 from telethon.tl.types.users import UserFull as UserFullResult
 
-from inoue import mtproto
+from inoue import chat_tools, mtproto
 from inoue.env import USER_ID
 from inoue.known import Known
 
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
     monkeypatch: pytest.MonkeyPatch, sender_id: int, role: dict[str, str]
 ):
-    monkeypatch.setattr(mtproto.bot.bot, 'id', 7)
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     m = MagicMock(
         id=3,
         date=datetime(2026, 11, 4, 4, 10, tzinfo=UTC),
@@ -62,7 +62,7 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
 
 
 async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(mtproto.bot.bot, 'id', 7)
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     calls: list[dict[str, int]] = []
 
     async def iter_messages(_entity: object, **kwargs: int) -> AsyncIterator[MagicMock]:
@@ -81,14 +81,14 @@ async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest
 
     reader = object.__new__(mtproto.Mtproto)
     reader.client = MagicMock(get_input_entity=AsyncMock(), iter_messages=iter_messages)
-    missed, more = await reader.missed(42, 5, 31)
+    missed, more = await reader.chat(42).missed(5, 31)
     assert calls == [{'limit': mtproto.MISSED_LIMIT + 1, 'min_id': 5, 'max_id': 31}]
     assert [m['id'] for m in missed] == list(range(31 - mtproto.MISSED_LIMIT, 31))
     assert more
 
 
 def test_a_history_entry_describes_an_animation_by_its_kind(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(mtproto.bot.bot, 'id', 7)
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     m = MagicMock(
         id=3,
         date=None,
@@ -133,7 +133,7 @@ def tools(
     async def read() -> Known:
         return known
 
-    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.server(42, cwd, read))}
+    return {t.name: t for t in cast('list[SdkMcpTool[Any]]', reader.chat(42).server(cwd, read))}
 
 
 def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
@@ -171,7 +171,7 @@ async def chat_tool(
     args: dict[str, object],
     known: Known = NOTHING,
 ) -> tuple[list[dict[str, Any]], list[dict[str, object]]]:
-    monkeypatch.setattr(mtproto.bot.bot, 'id', 7)
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     client = MagicMock()
     chat_tool = tools(monkeypatch, client, chat, known)['chat']
     client.get_messages, calls = history(senders)
