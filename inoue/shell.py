@@ -1,4 +1,5 @@
 import asyncio
+import sys
 import time
 import uuid
 
@@ -153,7 +154,9 @@ def shell_tool(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> SdkMcpToo
         f'Run a bash command on the host in {cwd}, with stdin closed, and return its '
         'stdout and stderr. The turn waits for the command, which is killed after '
         f'`timeout` seconds, {DEFAULT_SECS} by default and at most {MAX_SECS}, and every '
-        'process it leaves behind is killed when it exits.',
+        f'process it leaves behind is killed when it exits. {sys.executable} is the '
+        'interpreter running this bot, with its packages such as Pillow, NumPy and yt-dlp. '
+        'Install nothing into it.',
         ShellArgs,
     )
     async def shell(args: ShellArgs) -> dict[str, Any]:
