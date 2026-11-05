@@ -179,18 +179,21 @@ def shell_tool(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> SdkMcpToo
 def send_tool(
     cwd: str, chat_id: int, allowed: Callable[[], bool], attach: Callable[[Path], bool]
 ) -> SdkMcpTool[SendArgs]:
+    root = Path(cwd).resolve()
+
     @tool(
         'send',
         f'Send a file on the host with your answer, by its path relative to {cwd} or '
-        f'absolute. The answer becomes the caption of the file, which holds at most '
-        f'{MessageLimit.CAPTION_LENGTH} characters, and a turn sends at most one file.',
+        f'absolute, which must lie in {cwd} in a turn without the shell. The answer becomes '
+        f'the caption of the file, which holds at most {MessageLimit.CAPTION_LENGTH} '
+        'characters, and a turn sends at most one file.',
         SendArgs,
     )
     async def send(args: SendArgs) -> dict[str, Any]:
         path = Path(cwd, args['path'])
-        if not allowed():
+        if not (allowed() or path.resolve().is_relative_to(root)):
             log.warning('send: %d: refused: %s', chat_id, path)
-            return _result('The owner did not allow sending files in this turn.', error=True)
+            return _result(f'This turn sends only a file in {cwd}.', error=True)
         if not path.is_file():
             return _result(f'No file at {path}.', error=True)
         if (size := path.stat().st_size) > UPLOAD_LIMIT:

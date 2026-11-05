@@ -90,20 +90,42 @@ async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs:
     assert stopped == []
 
 
-async def test_send_attaches_a_file_only_in_a_turn_with_the_shell(tmp_path: Path):
-    (tmp_path / 'a.png').write_bytes(b'png')
+async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(tmp_path: Path):
+    cwd = tmp_path / 'cwd'
+    cwd.mkdir()
+    (cwd / 'a.png').write_bytes(b'png')
+    outside = tmp_path / 'b.png'
+    outside.write_bytes(b'png')
+    (cwd / 'link.png').symlink_to(outside)
     allowed = False
+    attached: list[Path] = []
+
+    def attach(file: Path) -> bool:
+        attached.append(file)
+        return True
+
+    send = shell.send_tool(str(cwd), 42, lambda: allowed, attach)
+    assert not (await send.handler({'path': 'a.png'}))['is_error']
+    assert (await send.handler({'path': str(outside)}))['is_error']
+    assert (await send.handler({'path': 'link.png'}))['is_error']
+    assert (await send.handler({'path': '../b.png'}))['is_error']
+    assert attached == [cwd / 'a.png']
+
+    allowed = True
+    assert not (await send.handler({'path': str(outside)}))['is_error']
+    assert not (await send.handler({'path': 'link.png'}))['is_error']
+    assert attached == [cwd / 'a.png', outside, cwd / 'link.png']
+
+
+async def test_send_attaches_one_file_a_turn(tmp_path: Path):
+    (tmp_path / 'a.png').write_bytes(b'png')
     attached: list[Path] = []
 
     def attach(file: Path) -> bool:
         attached.append(file)
         return len(attached) == 1
 
-    send = shell.send_tool(str(tmp_path), 42, lambda: allowed, attach)
-    assert (await send.handler({'path': 'a.png'}))['is_error']
-    assert attached == []
-
-    allowed = True
+    send = shell.send_tool(str(tmp_path), 42, lambda: True, attach)
     assert (await send.handler({'path': 'b.png'}))['is_error']
     assert not (await send.handler({'path': 'a.png'}))['is_error']
     assert (await send.handler({'path': str(tmp_path / 'a.png')}))['is_error']

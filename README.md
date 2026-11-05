@@ -142,15 +142,15 @@ whole chat and show its senders' profiles over MTProto as `USER_ID` through
 `inoue/mtproto.py`, read the files of its working directory with Claude Code's
 Read tool, and run commands and send a file of the host with the answer, which
 becomes its caption, through `inoue/shell.py`. The tools stay the same in every
-turn, since a change in them would invalidate the prompt cache, and the tools of
-`inoue/shell.py` work only in a turn whose text starts with `!` or `！`.
-`USER_ID` should start a message with either only after reading what that turn
-can reach, because text that others wrote in the chat could otherwise make the
-session act on the machine.
+turn, since a change in them would invalidate the prompt cache, so commands run,
+and a file outside `AI_CWD` is sent, only in a turn whose text starts with `!`
+or `！`. `USER_ID` should start a message with either only after reading what
+that turn can reach, because text that others wrote in the chat could otherwise
+make the session act on the machine.
 
 Each prompt is a JSON object that describes the message and the context around
-it, since a guest message carries no other context, and it states whether the
-tools of `inoue/shell.py` work in this turn. It also lists the latest messages
+it, since a guest message carries no other context, and it states whether
+commands run in this turn. It also lists the latest messages
 of the chat since the one that the session's last successful turn answered,
 which `AiSession` records, so a turn that allows the shell reaches them too. The
 chat tool returns JSON as well. Every name and text that people wrote stays
