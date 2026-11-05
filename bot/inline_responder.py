@@ -14,7 +14,13 @@ from . import env
 from .app import bot
 from .env import log
 from .message_responder import InlineMessageEditHandle
-from .payload import CachedPayload, MediaPayload, MediaPayloadWithInput, payload_has_input
+from .payload import (
+    CachedPayload,
+    MediaPayload,
+    MediaPayloadWithInput,
+    StickerPayload,
+    payload_has_input,
+)
 from .responder import EditHandle, ReplyMarkup, Responder
 from .text import escape, html_escape, shorten, truncate_text
 
@@ -175,9 +181,12 @@ class InlineResponder(Responder):
         return self.reply_copy(from_chat_id, message_id)
 
     def takes_media(self, media: MediaPayload) -> bool:
-        # Only the answer to a guest message carries media without `InputMedia`.
+        # Only the answer to a guest message carries media without `InputMedia`,
+        # and an edit shows a sticker as a photo.
         return self._media is None and (
-            isinstance(self._emitter, GuestEmitter) or payload_has_input(media)
+            isinstance(self._emitter, GuestEmitter)
+            or payload_has_input(media)
+            or isinstance(media, StickerPayload)
         )
 
     def can_defer(self) -> bool:
@@ -221,13 +230,13 @@ class InlineEmitter(Emitter):
         return InlineMessageEditHandle(self._inline_message_id)
 
     async def extract_media(self, payload: MediaPayload) -> MediaPayloadWithInput | None:
-        if not payload_has_input(payload):
+        if (media := await payload.with_input()) is None:
             raise TypeError(
                 f'No InputMedia for an inline message that exists, so a guest answer '
                 f'must be deferred until the media is ready: {payload!r}'
             )
         # An edit of an inline message takes no upload.
-        if (staged := await payload.as_cached()) is not None and payload_has_input(staged):
+        if (staged := await media.as_cached()) is not None and payload_has_input(staged):
             log.debug('InlineEmitter: media: %s', staged)
             return staged
         return None

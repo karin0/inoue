@@ -91,6 +91,11 @@ class MediaPayload[T: Content](Protocol):
         title: str = 'noop',
     ) -> InlineQueryResult: ...
 
+    async def with_input(self) -> MediaPayloadWithInput | None:
+        '''This media in a form that has `InputMedia`, which every edit of an
+        inline message needs.'''
+        return self if payload_has_input(self) else None
+
     async def send(
         self,
         chat_id: int,
@@ -216,6 +221,10 @@ class MediaPayloadWithInput[T: Content](MediaPayload[T], Protocol):
 
 def payload_has_input(payload: MediaPayload) -> TypeGuard[MediaPayloadWithInput]:
     return payload.INPUT_MEDIA_TYPE is not None
+
+
+async def download(file_id: str) -> bytes:
+    return bytes(await (await bot.get_file(file_id)).download_as_bytearray())
 
 
 # `InlineQueryResultCachedAudio` accepts no `title`.
@@ -559,6 +568,26 @@ class StickerPayload[T: Content](MediaPayload[T]):
 
     KIND: ClassVar[str] = 'sticker'
     INPUT_MEDIA_TYPE: ClassVar[InputMediaType] = None
+
+    async def with_input(self) -> PhotoPayload[bytes | Path] | None:
+        '''A photo of the sticker, which Telegram shows on white, from the file of
+        a static sticker and from the thumbnail of another.'''
+        match self.content:
+            case Sticker(is_animated=False, is_video=False) as s:
+                file_id = s.file_id
+            case Sticker(thumbnail=PhotoSize(file_id=file_id)):
+                pass
+            case str(file_id):
+                f = await bot.get_file(file_id)
+                if not (f.file_path or '').endswith('.webp'):
+                    return None
+                return PhotoPayload(bytes(await f.download_as_bytearray()))
+            case bytes() | Path() as file:
+                # A file of a sticker is a WebP image.
+                return PhotoPayload(file)
+            case _:
+                return None
+        return PhotoPayload(await download(file_id))
 
     def _send(
         self,

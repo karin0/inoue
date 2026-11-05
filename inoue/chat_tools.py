@@ -75,10 +75,6 @@ class History(Protocol):
         ...
 
 
-async def download(file_id: str) -> bytes:
-    return bytes(await (await bot.get_file(file_id)).download_as_bytearray())
-
-
 def error(text: str) -> ToolResult:
     return {'content': [{'type': 'text', 'text': text}], 'is_error': True}
 

@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from telegram import Chat, Message, MessageEntity, PhotoSize
+from telegram import Chat, Message, MessageEntity, PhotoSize, Sticker
 from telegram.constants import MessageLimit
 
-from bot import PhotoPayload, StickerPayload, env, inline_responder
+from bot import PhotoPayload, StickerPayload, VoicePayload, env, inline_responder, payload
 from bot.inline_responder import InlineResponder
 
 BOLD = (MessageEntity(MessageEntity.BOLD, 0, 4),)
@@ -92,12 +92,12 @@ async def test_media_without_input_media_reaches_only_the_answer_to_a_guest(
 ):
     monkeypatch.setattr(inline_responder.bot, 'edit_message_media', edit := AsyncMock())
     rs = InlineResponder(MagicMock(guest_query_id='guest'))
-    sticker, photo = StickerPayload('s'), PhotoPayload(Path('a.png'))
-    assert rs.takes_media(sticker)
+    voice, photo = VoicePayload('v'), PhotoPayload(Path('a.png'))
+    assert rs.takes_media(voice)
     await rs.reply('…')
-    assert not rs.takes_media(sticker)
+    assert not rs.takes_media(voice)
     with pytest.raises(TypeError, match='No InputMedia'):
-        await rs.reply(media=sticker)
+        await rs.reply(media=voice)
     assert rs.takes_media(photo)
 
     # An edit of an inline message carries the staged file.
@@ -108,3 +108,21 @@ async def test_media_without_input_media_reaches_only_the_answer_to_a_guest(
     assert stage_media.call_args.args == (photo,)
     assert edit.call_args.args[0].media == 'file'
     assert not rs.takes_media(photo)
+
+
+async def test_an_inline_message_shows_a_sticker_as_a_photo(
+    monkeypatch: pytest.MonkeyPatch, answer: AsyncMock
+):
+    monkeypatch.setattr(inline_responder.bot, 'edit_message_media', edit := AsyncMock())
+    monkeypatch.setattr(payload, 'download', AsyncMock(return_value=b'webp'))
+    staged = Message(1, datetime.now(UTC), CHAT, photo=(PhotoSize('file', 'unique', 1, 1),))
+    stage_media = AsyncMock(return_value=staged)
+    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply('…')
+    sticker = StickerPayload(Sticker('s', 'u', 512, 512, False, False, Sticker.REGULAR))
+    assert rs.takes_media(sticker)
+    await rs.reply(media=sticker)
+    (photo,) = stage_media.call_args.args
+    assert (type(photo), photo.content) == (PhotoPayload, b'webp')
+    assert edit.call_args.args[0].media == 'file'

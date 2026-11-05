@@ -18,6 +18,7 @@ from .payload import (
     StickerPayload,
     VideoPayload,
     VoicePayload,
+    download,
 )
 from .responder import EditHandle, Responder
 from .text import escape, html_escape, shorten, truncate_text
@@ -44,6 +45,7 @@ __all__ = [
     'StickerPayload',
     'VideoPayload',
     'VoicePayload',
+    'download',
     'MessageArg',
     'CallbackData',
     'Route',

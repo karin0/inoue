@@ -28,7 +28,7 @@ from telegram import (
 )
 from telegram.constants import MessageType
 
-from bot import bot
+from bot import bot, download
 from bot.payload import ALL_PAYLOAD
 
 from .chat_tools import (
@@ -41,7 +41,6 @@ from .chat_tools import (
     MediaArgs,
     Tool,
     ToolResult,
-    download,
     error,
     listing,
     media,

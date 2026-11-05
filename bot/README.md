@@ -103,7 +103,8 @@ Where implementations differ in capability, the caller asks before acting, as
 with `can_defer()` above, `payload_has_input` for media and `takes_media` for
 whether a reply can still carry a media. An inline message holds one media,
 which after the first answer must have an `InputMedia` type and a `file_id`,
-so `InlineEmitter` stages a local file before the edit.
+so `InlineEmitter` takes the form of the media that `with_input` gives, a photo
+for a sticker, and stages a local file before the edit.
 
 The split between `MediaPayload` and `MediaPayloadWithInput` follows which kinds
 have an `InputMedia` class in python-telegram-bot. Photos, documents, videos and

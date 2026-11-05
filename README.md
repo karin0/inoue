@@ -154,7 +154,7 @@ Each text that Claude writes in a turn, before or after a tool call, and each
 media that it sends goes out at once as a reply of its own, while a status
 message above them names the running tool until the turn ends. The answer to a
 guest message is one inline message, which joins the replies and carries at most
-one media with an `InputMedia` type.
+one media with an `InputMedia` type, and it shows a sticker as a photo.
 
 Each chat or topic has one session, recorded in the `AiSession` table and run
 in `AI_CWD`, and the guest messages of a chat share one. Sent in the chat, `/clear` starts a new session, `/compact` compacts
