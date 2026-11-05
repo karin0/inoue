@@ -139,22 +139,24 @@ settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 whole chat and show its senders' profiles over MTProto as `USER_ID` through
-`inoue/mtproto.py`, and run commands through
-`inoue/shell.py`. The tools stay the same in every turn, since a change in them
-would invalidate the prompt cache, and the shell tool runs a command only in a
-turn whose text starts with `!`. `USER_ID` should send `!` only after reading
-what that turn can reach, because text that others wrote in the chat could
-otherwise make the session act on the machine.
+`inoue/mtproto.py`, and run commands and send a file of the host with the
+answer, which becomes its caption, through `inoue/shell.py`. The tools stay the
+same in every turn, since a change in them would invalidate the prompt cache,
+and the tools of `inoue/shell.py` work only in a turn whose text starts with
+`!`. `USER_ID` should send `!` only after reading what that turn can reach,
+because text that others wrote in the chat could otherwise make the session act
+on the machine.
 
 Each prompt is a JSON object that names the chat, the bot and the time beside
 the message, the message it replies to, the part of that message it quotes and
 the original sender of a forwarded message, since a guest message carries no
-other context, and it states whether the shell tool works in this turn. It also
-lists the latest messages of the chat since the one that the session's last
-successful turn answered, which `AiSession` records, so a `!` turn reaches them
-too. The chat tool returns JSON as well. Every name and text that people wrote
-stays inside a JSON string, and a `role` field marks the bot and `USER_ID` by
-their sender ids, so no text or display name can forge a message or a role.
+other context, and it states whether the tools of `inoue/shell.py` work in this
+turn. It also lists the latest messages of the chat since the one that the
+session's last successful turn answered, which `AiSession` records, so a `!`
+turn reaches them too. The chat tool returns JSON as well. Every name and text
+that people wrote stays inside a JSON string, and a `role` field marks the bot
+and `USER_ID` by their sender ids, so no text or display name can forge a
+message or a role.
 
 A message that the session's context already holds appears again as only its
 id, and an answer of the bot as its id and the id of the message it answered,

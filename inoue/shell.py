@@ -2,9 +2,13 @@ import asyncio
 import time
 import uuid
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
+from telegram.constants import MessageLimit
+
+from bot import UPLOAD_LIMIT
 
 from .env import ME_LOWER
 from .log import log
@@ -15,7 +19,7 @@ if TYPE_CHECKING:
     from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool
 
 SERVER = 'host'
-TOOL = f'mcp__{SERVER}__shell'
+TOOLS = (f'mcp__{SERVER}__shell', f'mcp__{SERVER}__send')
 
 DEFAULT_SECS = 30
 MAX_SECS = 600
@@ -30,6 +34,10 @@ NOT_LOADED = 5
 class ShellArgs(TypedDict):
     command: str
     timeout: NotRequired[int]
+
+
+class SendArgs(TypedDict):
+    path: str
 
 
 class Output:
@@ -165,5 +173,38 @@ def shell_tool(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> SdkMcpToo
     return shell
 
 
-def server(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> McpSdkServerConfig:
-    return create_sdk_mcp_server(SERVER, tools=[shell_tool(cwd, chat_id, allowed)])
+def send_tool(
+    cwd: str, chat_id: int, allowed: Callable[[], bool], attach: Callable[[Path], bool]
+) -> SdkMcpTool[SendArgs]:
+    @tool(
+        'send',
+        f'Send a file on the host with your answer, by its path relative to {cwd} or '
+        f'absolute. The answer becomes the caption of the file, which holds at most '
+        f'{MessageLimit.CAPTION_LENGTH} characters, and a turn sends at most one file.',
+        SendArgs,
+    )
+    async def send(args: SendArgs) -> dict[str, Any]:
+        path = Path(cwd, args['path'])
+        if not allowed():
+            log.warning('send: %d: refused: %s', chat_id, path)
+            return _result('The owner did not allow sending files in this turn.', error=True)
+        if not path.is_file():
+            return _result(f'No file at {path}.', error=True)
+        if (size := path.stat().st_size) > UPLOAD_LIMIT:
+            return _result(
+                f'The file has {size} bytes, over the limit of {UPLOAD_LIMIT}.', error=True
+            )
+        if not attach(path):
+            return _result('This turn already sends a file.', error=True)
+        log.info('send: %d: %s', chat_id, path)
+        return _result(f'{path} will be sent with the answer.')
+
+    return send
+
+
+def server(
+    cwd: str, chat_id: int, allowed: Callable[[], bool], attach: Callable[[Path], bool]
+) -> McpSdkServerConfig:
+    return create_sdk_mcp_server(
+        SERVER, tools=[shell_tool(cwd, chat_id, allowed), send_tool(cwd, chat_id, allowed, attach)]
+    )

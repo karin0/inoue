@@ -88,3 +88,34 @@ async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs:
     tool = shell.shell_tool('/', 42, lambda: True)
     assert (await tool.handler({'command': 'true', 'timeout': secs}))['is_error']
     assert stopped == []
+
+
+async def test_send_attaches_a_file_only_in_a_turn_with_the_shell(tmp_path: Path):
+    (tmp_path / 'a.png').write_bytes(b'png')
+    allowed = False
+    attached: list[Path] = []
+
+    def attach(file: Path) -> bool:
+        attached.append(file)
+        return len(attached) == 1
+
+    send = shell.send_tool(str(tmp_path), 42, lambda: allowed, attach)
+    assert (await send.handler({'path': 'a.png'}))['is_error']
+    assert attached == []
+
+    allowed = True
+    assert (await send.handler({'path': 'b.png'}))['is_error']
+    assert not (await send.handler({'path': 'a.png'}))['is_error']
+    assert (await send.handler({'path': str(tmp_path / 'a.png')}))['is_error']
+    assert attached == [tmp_path / 'a.png'] * 2
+
+
+async def test_send_rejects_a_file_over_the_upload_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(shell, 'UPLOAD_LIMIT', 2)
+    (tmp_path / 'a').write_bytes(b'abc')
+    attached: list[Path] = []
+    send = shell.send_tool(str(tmp_path), 42, lambda: True, lambda f: not attached.append(f))
+    assert (await send.handler({'path': 'a'}))['is_error']
+    assert attached == []

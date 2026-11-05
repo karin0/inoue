@@ -3,6 +3,7 @@ import json
 import os
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -27,7 +28,10 @@ from telegram import (
     User,
 )
 from telegram.constants import ChatType
+from telegram.error import BadRequest
 
+from bot import AudioPayload, DocumentPayload, MediaPayload, PhotoPayload, VideoPayload, env
+from bot.payload import open_content
 from inoue import ai
 from inoue.ai import handle_ai, handle_clear, handle_compact, handle_session, handle_usage
 from inoue.db import db
@@ -38,7 +42,6 @@ from .fakes import FakeResponder, settle, transcript
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Generator
-    from pathlib import Path
 
 CHAT_ID = 42
 OPTIONS = ai._options
@@ -491,7 +494,9 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
 ):
     allowed: list[bool] = []
 
-    def options(_cwd: str, _chat_id: int, shell_allowed: Callable[[], bool], _known: object):
+    def options(
+        _cwd: str, _chat_id: int, shell_allowed: Callable[[], bool], _attach: object, _known: object
+    ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
@@ -508,11 +513,95 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
     assert allowed == [True, False]
 
 
+def attaching(monkeypatch: pytest.MonkeyPatch, file: Path) -> list[MediaPayload]:
+    '''Makes the session of each turn whose text is "send" attach `file`, and
+    staging return a photo.'''
+    staged: list[MediaPayload] = []
+
+    def options(
+        _cwd: str, _chat_id: int, _allowed: object, attach: Callable[[Path], bool], _known: object
+    ):
+        async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
+            if self.texts[-1] == 'send':
+                assert attach(file)
+                assert not attach(file)
+            yield ResultMessage('success', 0, 0, False, 1, 'id', result='caption')
+
+        monkeypatch.setattr(FakeClient, 'receive_response', see)
+        return ClaudeAgentOptions()
+
+    async def stage_media(payload: MediaPayload, *, caption: str | None) -> MagicMock:
+        staged.append(payload)
+        return MagicMock(photo=(PhotoSize('f', 'u', 1, 1),))
+
+    monkeypatch.setattr(ai, '_options', options)
+    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
+    return staged
+
+
+async def test_a_turn_sends_the_file_it_attached_with_the_answer_as_its_caption(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    staged = attaching(monkeypatch, file := tmp_path / 'a.png')
+    rs = await ask('send')
+    assert [p.content for p in staged] == [file]
+    assert answer(rs) == 'caption'
+    (media,) = rs.handle.media
+    assert media.content.file_id == 'f'
+    rs = await ask('again')
+    assert answer(rs) == 'caption'
+    assert len(staged) == 1
+
+
+async def test_a_file_that_fails_to_stage_leaves_the_answer_with_the_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    attaching(monkeypatch, tmp_path / 'a.png')
+
+    async def stage_media(_payload: object, *, caption: str | None) -> MagicMock:
+        raise BadRequest('Photo_invalid_dimensions')
+
+    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
+    rs = await ask('send')
+    assert answer(rs) == 'caption\n\n(a.png: Photo_invalid_dimensions)'
+    assert rs.handle.media == []
+
+
+async def test_a_file_removed_before_the_answer_leaves_the_answer_with_the_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    attaching(monkeypatch, tmp_path / 'a.png')
+
+    async def stage_media(payload: MediaPayload, *, caption: str | None) -> MagicMock:
+        # The payload opens its file to upload it.
+        with open_content(payload.content):
+            raise AssertionError
+
+    monkeypatch.setattr(type(env.driver), 'stage_media', staticmethod(stage_media))
+    rs = await ask('send')
+    assert (answer(rs) or '').startswith('caption\n\n(a.png: [Errno 2] No such file')
+
+
+@pytest.mark.parametrize(
+    ('name', 'kind'),
+    [
+        ('a.jpg', PhotoPayload),
+        ('a.png', PhotoPayload),
+        ('a.mp4', VideoPayload),
+        ('a.mp3', AudioPayload),
+        ('a.gif', DocumentPayload),
+        ('a', DocumentPayload),
+    ],
+)
+def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
+    assert type(ai._payload(Path(name))) is kind
+
+
 def test_every_turn_has_the_same_tools(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
-    options = OPTIONS('/ai', CHAT_ID, lambda: False, AsyncMock())
+    options = OPTIONS('/ai', CHAT_ID, lambda: False, lambda _: False, AsyncMock())
     assert options.tools == ['WebSearch', 'WebFetch']
-    assert set(options.allowed_tools) == {'WebSearch', 'WebFetch', ai.shell.TOOL, *ai.TOOLS}
+    assert set(options.allowed_tools) == {'WebSearch', 'WebFetch', *ai.shell.TOOLS, *ai.TOOLS}
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
     assert options.settings == '/ai/.claude/settings.json'
 

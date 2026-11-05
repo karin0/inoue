@@ -21,6 +21,7 @@ from render_core import Value
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from bot import MediaPayload
     from inoue.render_ctx import MessageSpec, UpdateCallback
 
 type Sent = tuple[str | None, str | None, Any]
@@ -29,12 +30,16 @@ _message_ids = itertools.count(1)
 
 
 class FakeEditHandle(EditHandle):
-    __slots__ = ('_key', '_responder', 'edits')
+    '''Records each edit in `edits`, and the media of an edit that has one in
+    `media`.'''
+
+    __slots__ = ('_key', '_responder', 'edits', 'media')
 
     def __init__(self, key: str, responder: Responder | None) -> None:
         self._key = key
         self._responder = responder
         self.edits: list[Sent] = []
+        self.media: list[MediaPayload] = []
 
     async def edit(
         self,
@@ -46,6 +51,8 @@ class FakeEditHandle(EditHandle):
         allow_not_modified=False,
     ) -> bool:
         self.edits.append((text, parse_mode, reply_markup))
+        if media is not None:
+            self.media.append(media)
         return True
 
     async def edit_text(

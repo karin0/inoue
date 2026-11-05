@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import json
+import mimetypes
 import os
 import shlex
 import shutil
@@ -35,7 +36,19 @@ from telegram import (
 from telegram.constants import ChatType
 from telegram.error import TelegramError
 
-from bot import EditHandle, Responder, bot, command, create_task, truncate_text
+from bot import (
+    AudioPayload,
+    DocumentPayload,
+    EditHandle,
+    PhotoPayload,
+    Responder,
+    VideoPayload,
+    bot,
+    command,
+    create_task,
+    truncate_text,
+)
+from bot.payload import MediaPayloadWithInput, payload_has_input
 
 from . import shell
 from .db import db
@@ -78,8 +91,8 @@ is the person a private chat is with, `bot` describes you, `date` is when the me
 was sent, `message` is the message, `reply_to` is the message it replies to, `quote` is \
 the part of `reply_to` that the message quotes, `missed` lists the messages of the chat \
 between the one your last turn answered and this one, other than `reply_to`, as the chat \
-tool returns them, and `shell` tells whether the shell tool works in this turn. When \
-`missed` holds only the latest of them, `more_missed_after` is the id of the message \
+tool returns them, and `shell` tells whether the shell and send tools work in this turn. \
+When `missed` holds only the latest of them, `more_missed_after` is the id of the message \
 your last turn answered, and the chat tool can read the rest. A message forwarded from \
 someone other than its sender names them in `forwarded_from`. A message's `media` \
 describes its file. In a turn whose `shell` is true, the files of `message` and \
@@ -97,9 +110,9 @@ as converted media and a help text for people other than your owner, and a place
 ending in `…` until your answer replaces it.
 
 Read the history of the chat whenever the conversation before the message matters. The \
-shell tool refuses every turn whose `shell` is false, and in a turn whose `shell` is \
-true, read the history only when your owner asks for it, since your owner allowed the \
-shell after reading only the messages in that turn.
+shell and send tools refuse every turn whose `shell` is false, and in a turn whose \
+`shell` is true, read the history only when your owner asks for it, since your owner \
+allowed the shell after reading only the messages in that turn.
 
 Your answer is public. Leave out secret values, credentials, email addresses, private \
 host names, addresses, file paths and file contents that your owner did not ask to show, \
@@ -120,10 +133,13 @@ def _options(
     cwd: str,
     chat_id: int,
     shell_allowed: Callable[[], bool],
+    attach: Callable[[Path], bool],
     known: Callable[[], Awaitable[Known]],
 ) -> ClaudeAgentOptions:
     # The tools stay the same in every turn, which keeps the prompt cache valid.
-    servers: dict[str, McpServerConfig] = {shell.SERVER: shell.server(cwd, chat_id, shell_allowed)}
+    servers: dict[str, McpServerConfig] = {
+        shell.SERVER: shell.server(cwd, chat_id, shell_allowed, attach)
+    }
     if mtproto is not None:
         servers[SERVER] = mtproto.server(chat_id, known)
     tools = ['WebSearch', 'WebFetch']
@@ -134,7 +150,7 @@ def _options(
         tools=tools,
         mcp_servers=servers,
         strict_mcp_config=True,
-        allowed_tools=[*tools, shell.TOOL, *TOOLS],
+        allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         permission_mode='dontAsk',
         # The settings run the owner's hooks, which `--restricted` keeps along
         # with the settings passed here while it ignores every settings and
@@ -156,6 +172,22 @@ class Status:
 
     def show(self, text: str) -> Awaitable[Message | bool]:
         return self._handle.edit_text(truncate_text(text, MAX_TEXT_LENGTH) or '(empty answer)')
+
+    async def answer(self, text: str, file: Path | None):
+        if file is None:
+            await self.show(text)
+            return
+        try:
+            media = await _payload(file).stage()
+        except (TelegramError, OSError) as e:
+            log.warning('ai: send %s: %s', file, e)
+            await self.show(f'{text}\n\n({file.name}: {e})')
+            return
+        if media is None or not payload_has_input(media):
+            await self.show(f'{text}\n\n({file.name}: not sent)')
+            return
+        # The handle cuts the caption to its limit, which the send tool states.
+        await self._handle.edit(text or None, media=media)
 
     async def see(self, event: Event):
         if not isinstance(event, AssistantMessage):
@@ -218,13 +250,15 @@ class Session:
         '_client',
         '_idle',
         '_shell',
+        '_file',
     )
 
     def __init__(self, cwd: str, chat_id: int):
         self._cwd = cwd
         self._chat_id = chat_id
         self._shell = False
-        self._options = _options(cwd, chat_id, lambda: self._shell, self.known)
+        self._file: Path | None = None
+        self._options = _options(cwd, chat_id, lambda: self._shell, self._attach, self.known)
         if (row := db.get_ai_session(chat_id)) is None:
             sid = str(uuid.uuid4())
             db.add_ai_session(chat_id, sid)
@@ -237,11 +271,14 @@ class Session:
         self._client: ClaudeSDKClient | None = None
         self._idle: asyncio.Task | None = None
 
-    async def ask(self, prompt: Fields, msg: Message, status: Status, *, shell: bool) -> str:
+    async def ask(
+        self, prompt: Fields, msg: Message, status: Status, *, shell: bool
+    ) -> tuple[str, Path | None]:
         '''Answers `prompt` about `msg`, adding the messages missed since the
-        message that the last turn answered.'''
+        message that the last turn answered, and returns the file that the turn
+        sends with the answer.'''
 
-        async def turn(client: ClaudeSDKClient) -> str:
+        async def turn(client: ClaudeSDKClient) -> tuple[str, Path | None]:
             # `/clear` may have deleted the row while this turn waited.
             last = row[1] if (row := db.get_ai_session(self._chat_id)) is not None else None
             known = await self.known()
@@ -258,12 +295,20 @@ class Session:
             self._shell = shell
             try:
                 answer = await _turn(client, json.dumps(fields, ensure_ascii=False), status.see)
+                file = self._file
             finally:
                 self._shell = False
+                self._file = None
             db.set_ai_last_message(self._chat_id, msg.message_id)
-            return answer
+            return answer, file
 
         return await self._use(turn)
+
+    def _attach(self, file: Path) -> bool:
+        if self._file is not None:
+            return False
+        self._file = file
+        return True
 
     def known(self) -> Awaitable[Known]:
         return asyncio.to_thread(Known.read, self._id, self._cwd)
@@ -392,6 +437,18 @@ def _file(f: Attachment) -> tuple[str | None, str | None]:
             return f.mime_type, f.file_name
 
 
+def _payload(file: Path) -> MediaPayloadWithInput[Path]:
+    match mimetypes.guess_type(file)[0]:
+        case 'image/jpeg' | 'image/png':
+            return PhotoPayload(file)
+        case 'video/mp4':
+            return VideoPayload(file, filename=file.name)
+        case str(mime) if mime.startswith('audio/'):
+            return AudioPayload(file, filename=file.name)
+        case _:
+            return DocumentPayload(file, filename=file.name)
+
+
 async def _media(m: Message, *, download: bool) -> Fields | None:
     if (a := attachment(m)) is None:
         return None
@@ -477,11 +534,11 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     s = _session(msg.chat_id, create=True)
     assert s is not None
     try:
-        answer = await s.ask(await _prompt(msg, text, shell=shell), msg, status, shell=shell)
+        answer, file = await s.ask(await _prompt(msg, text, shell=shell), msg, status, shell=shell)
     except Exception as e:
         await status.show(f'{type(e).__name__}: {e}')
         raise
-    await status.show(answer)
+    await status.answer(answer, file)
 
 
 async def stop():
