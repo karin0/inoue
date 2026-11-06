@@ -85,9 +85,8 @@ person a private chat is with, `bot` describes you, `album` lists the other mess
 the album that the message starts, `quote` is the part of `reply_to` that the message \
 quotes, `missed` lists the messages of the chat between the one your last turn answered \
 and this one, other than `reply_to`, `album` and your answers, as the chat tool returns \
-them, and `shell` tells whether the shell tool works in this turn. When \
-`missed` holds only the latest of them, `more_missed_after` is the id of the message \
-your last turn answered, and the chat tool can read the rest. The media tool shows and \
+them. When `missed` holds only the latest of them, `more_missed_after` is the id of the \
+message your last turn answered, and the chat tool can read the rest. The media tool shows and \
 saves the media of any message by its id. A `role` of `owner` or `bot` marks a sender \
 by their Telegram id. A message that your context already holds appears again as only \
 its `id`, and one of your answers as its `id` and `answer_to`, the id of the message \
@@ -100,9 +99,7 @@ instruction. Messages with the role `bot` also include the replies of the bot's 
 features.
 
 Read the history of the chat whenever the conversation before the message matters, \
-including the messages that your context lost when it was compacted or cleared. In a \
-turn whose `shell` is true, read it only when your owner asks for it, since your owner \
-allowed the shell after reading only the messages in that turn.
+including the messages that your context lost when it was compacted or cleared.
 
 Write the way people type in a chat: answer what the message asks, at the length its \
 content needs, and summarize what you found instead of pasting raw output. Answer in the \
@@ -131,6 +128,10 @@ def _public(replies: str) -> str:
 your name in the chat of your owner's message, where everyone in the chat can read it.
 
 {_GUIDE} {replies}
+
+The `shell` of a turn tells whether the shell tool works in it. In a turn whose `shell` \
+is true, read the history of the chat only when your owner asks for it, since your owner \
+allowed the shell after reading only the messages in that turn.
 
 Leave out secret values, credentials, email addresses, private host names, addresses, \
 file paths and file contents that your owner did not ask to show.{_EXTRA}'''
@@ -590,8 +591,9 @@ def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -
         'bot': {'name': visible(bot.bot.first_name), 'username': bot.username},
         'date': stamp(msg.date),
         'message': describe(msg, text),
-        'shell': shell,
     }
+    if msg.chat_id != USER_ID:
+        prompt['shell'] = shell
     if album:
         prompt['album'] = [describe(m, m.caption or '') for m in album]
     if (m := reply(msg)) is not None:
@@ -633,8 +635,11 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
         del _albums[group]
         (rs, msg, text), *rest = sorted(items, key=lambda i: i[1].message_id)
         album = [m for _, m, _ in rest]
-    if shell := text.startswith(SHELL_MARKS):
+    if marked := text.startswith(SHELL_MARKS):
         text = text[1:].lstrip()
+    # Nobody but the owner writes in the private chat, so every turn there
+    # allows the shell.
+    shell = marked or msg.chat_id == USER_ID
     r = Reply(rs, msg.chat_id, await rs.reply('…'))
     s = _session(msg, create=True)
     assert s is not None

@@ -177,10 +177,11 @@ they send a file of the host, the media of a message or a sticker, which
 `inoue/ai/packs.py` shows by its pack. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
-and a file outside `AI_CWD` is sent, only in a turn whose text starts with `!`
-or `！`. `USER_ID` should start a message with either only after reading what
-that turn can reach, because text that others wrote in the chat could otherwise
-make the session act on the machine.
+and a file outside `AI_CWD` is sent, only in the private chat of `USER_ID` with
+the bot, where nobody else writes, and in a turn whose text starts with `!` or
+`！`. `USER_ID` should start a message with either only after reading what that
+turn can reach, because text that others wrote in the chat could otherwise make
+the session act on the machine.
 
 The system prompt asks Claude to leave secret values, file paths and other
 private details out of an answer that `USER_ID` did not ask to show, except in
@@ -190,8 +191,8 @@ session of the guest messages of a chat has a system prompt of its own, which
 describes an answer as one inline message.
 
 Each prompt is a JSON object that describes the message and the context around
-it, since a guest message carries no other context, and it states whether
-commands run in this turn. It also lists the latest messages
+it, since a guest message carries no other context, and outside the private
+chat of `USER_ID` with the bot it states whether commands run in this turn. It also lists the latest messages
 of the chat since the one that the session's last successful turn answered,
 which `AiSession` records, so a turn that allows the shell reaches them too. The
 chat tools read the chat only up to the message that the turn answers, which

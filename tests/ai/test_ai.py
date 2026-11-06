@@ -582,10 +582,9 @@ async def test_a_turn_describes_media_without_downloading_it(clients: list[FakeC
     }
 
 
-@pytest.mark.parametrize('mark', ['!', '\N{FULLWIDTH EXCLAMATION MARK}'])
-async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], mark: str
-):
+@pytest.fixture
+def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    '''Whether each turn allows the shell, as the shell tool sees it.'''
     allowed: list[bool] = []
 
     def options(
@@ -606,12 +605,31 @@ async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
+    return allowed
+
+
+@pytest.mark.parametrize('mark', ['!', '\N{FULLWIDTH EXCLAMATION MARK}'])
+async def test_a_leading_bang_allows_the_shell_in_its_turn_only(
+    clients: list[FakeClient], allowed: list[bool], mark: str
+):
     await ask(f'{mark} a')
     await ask('b')
     (client,) = clients
     assert client.texts == ['a', 'b']
     assert [json.loads(p)['shell'] for p in client.prompts] == [True, False]
     assert allowed == [True, False]
+
+
+async def test_every_turn_in_the_private_chat_allows_the_shell_without_saying_so(
+    clients: list[FakeClient], allowed: list[bool]
+):
+    for text in ('! a', 'b'):
+        rs, msg = owner_chat(text)
+        await handle_ai(rs, msg, text)
+    (client,) = clients
+    assert client.texts == ['a', 'b']
+    assert all('shell' not in json.loads(p) for p in client.prompts)
+    assert allowed == [True, True]
 
 
 async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
@@ -800,6 +818,16 @@ def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_
     assert ('Leave out secret values' in prompt) == public
     assert ('one inline message' in prompt) == inline
     assert ('a message of their own' in prompt) != inline
+
+
+@pytest.mark.parametrize(('chat_id', 'public'), [(USER_ID, False), (CHAT_ID, True)])
+def test_a_shell_turn_reads_the_chat_on_request_only_outside_the_private_chat(
+    chat_id: int, public: bool
+):
+    # The owner allows the shell outside the private chat after reading only the
+    # messages of the turn.
+    prompt = ai.system_prompt(MagicMock(chat_id=chat_id, guest_query_id=None))
+    assert ('allowed the shell after reading only the messages in that turn' in prompt) == public
 
 
 async def test_clear_without_a_session_says_so(clients: list[FakeClient]):
