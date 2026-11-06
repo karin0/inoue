@@ -142,7 +142,7 @@ class FakeClient:
 @pytest.fixture(autouse=True)
 def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[FakeClient]]:
     monkeypatch.setattr(ai, 'ClaudeSDKClient', FakeClient)
-    monkeypatch.setattr(ai, 'CWD', '/ai')
+    monkeypatch.setattr(ai, 'CWD', str(tmp_path / 'ai'))
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
     monkeypatch.setattr(ai, '_options', lambda *_: ClaudeAgentOptions())
     monkeypatch.setattr(ai, 'sessions', {})
@@ -485,7 +485,7 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_no_answer(
     missed = {'id': a.message_id + 1, 'from': {'name': 'Alice'}, 'text': 'hi'}
     transcript(
         tmp_path,
-        '/ai',
+        str(tmp_path / 'ai' / 'chats' / str(CHAT_ID)),
         sid,
         ('user', first),
         (
@@ -787,7 +787,7 @@ def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
 
 def test_every_turn_has_the_same_tools():
     options = OPTIONS(
-        '/ai',
+        '/ai/chats/42',
         CHAT_ID,
         'sid',
         'prompt',
@@ -811,14 +811,14 @@ def test_every_turn_has_the_same_tools():
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
     [file_hook] = cast('dict', options.hooks)['PreToolUse']
     assert file_hook.matcher == 'Write|Edit'
-    assert options.settings == '/ai/.claude/settings.json'
+    assert options.settings == f'{ai.CWD}/.claude/settings.json'
     # A tool result appears twice in a line, with its image in base64.
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
 
 
 async def test_every_compaction_summarizes_the_chat():
     options = OPTIONS(
-        '/ai',
+        '/ai/chats/42',
         CHAT_ID,
         'sid',
         'prompt',
@@ -957,9 +957,21 @@ async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list
     rs, msg = guest('/session')
     await handle_session(rs, msg)
     sid = stored_session()
+    cwd = f'{ai.CWD}/chats/{CHAT_ID}'
     assert rs.replies == [
-        (f'```\ncd /ai && claude --resume {sid} --fork-session```', 'MarkdownV2', None)
+        (f'```\ncd {cwd} && claude --resume {sid} --fork-session```', 'MarkdownV2', None)
     ]
+
+
+async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
+    await ask('a')
+    rs, msg = owner_chat('b')
+    await handle_ai(rs, msg, 'b')
+    assert [os.path.isdir(c.options.cwd or '') for c in clients] == [True, True]
+    assert [c.options.cwd for c in clients] == [f'{ai.CWD}/chats/{CHAT_ID}', ai.CWD]
 
 
 @pytest.mark.parametrize(

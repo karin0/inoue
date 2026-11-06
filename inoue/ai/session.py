@@ -66,6 +66,14 @@ CLAUDE = shutil.which('claude')
 # while `/session` prints it for a shell that runs anywhere.
 CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd)
 
+
+def workdir(chat_id: int) -> str:
+    '''The directory that the sessions of a chat run in, where only the private
+    chat of `USER_ID` runs in `CWD` itself.'''
+    assert CWD is not None
+    return CWD if chat_id == USER_ID else os.path.join(CWD, 'chats', str(chat_id))
+
+
 # The prompt cache lives for an hour, so a session closed before then compacts
 # its context on cached reads. Only the messages count, since compacting leaves
 # the system prompt and the tools as they are.
@@ -198,6 +206,7 @@ def _options(
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
 ) -> ClaudeAgentOptions:
+    assert CWD is not None
     # The tools stay the same in every turn, which keeps the prompt cache valid.
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
     servers: dict[str, McpServerConfig] = {
@@ -207,7 +216,7 @@ def _options(
             tools=[
                 *chat_tools,
                 send_tool(cwd, chat_id, history, shell_allowed, send),
-                stickers_tool(cwd),
+                stickers_tool(CWD),
             ],
         ),
     }
@@ -231,7 +240,7 @@ def _options(
         # The settings run the owner's hooks, which `--restricted` keeps along
         # with the settings passed here while it ignores every settings and
         # `CLAUDE.md` file that it would find by itself.
-        settings=str(Path(cwd, '.claude', 'settings.json')),
+        settings=str(Path(CWD, '.claude', 'settings.json')),
         extra_args={'restricted': None},
     )
 
@@ -398,6 +407,7 @@ class Session:
     )
 
     def __init__(self, cwd: str, key: Key, prompt: str):
+        os.makedirs(cwd, exist_ok=True)
         self._cwd = cwd
         self._key = key
         self._shell = False
@@ -614,8 +624,7 @@ def _session(msg: Message, *, create: bool) -> Session | None:
     loads it decides.'''
     k = key(msg)
     if (s := sessions.get(k)) is None and (create or db.get_ai_session(*k) is not None):
-        assert CWD is not None
-        s = sessions[k] = Session(CWD, k, system_prompt(msg))
+        s = sessions[k] = Session(workdir(k[0]), k, system_prompt(msg))
     return s
 
 
@@ -700,9 +709,10 @@ async def handle_session(rs: Responder, msg: Message):
     sid, _ = row
     # The CLI finds a session by the directory it ran in, and a fork leaves
     # the transcript that inoue resumes untouched.
-    assert CWD is not None
     await rs.reply_cached(
-        *pre_block(f'cd {shlex.quote(CWD)} && claude --resume {sid} --fork-session')
+        *pre_block(
+            f'cd {shlex.quote(workdir(msg.chat_id))} && claude --resume {sid} --fork-session'
+        )
     )
 
 

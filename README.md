@@ -163,8 +163,11 @@ message above them names the running tool until the turn ends. The answer to a
 guest message is one inline message, which joins the replies and carries at most
 one media with an `InputMedia` type, and it shows a sticker as a photo.
 
-Each chat or topic has one session, recorded in the `AiSession` table and run
-in `AI_CWD`, and the guest messages of a chat share one. Sent in the chat, `/clear` starts a new session, `/compact` compacts
+Each chat or topic has one session, recorded in the `AiSession` table, and the
+guest messages of a chat share one. The sessions of the private chat of
+`USER_ID` with the bot run in `AI_CWD`, and those of another chat run in
+`AI_CWD/chats/<chat id>`, so that a turn without the shell reaches only the
+files of its own chat. Sent in the chat, `/clear` starts a new session, `/compact` compacts
 its context at once, `/usage` shows the size of its context and the
 subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI. The session runs in Claude Code's restricted mode, which loads no
@@ -178,7 +181,7 @@ they send a file of the host, the media of a message or a sticker, which
 `inoue/ai/packs.py` shows by its pack. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
-files are written, and a file outside `AI_CWD` is sent, only in the private chat
+files are written, and a file outside the session's directory is sent, only in the private chat
 of `USER_ID` with the bot, where nobody else writes, and in a turn whose text starts with `!` or
 `！`. `USER_ID` should start a message with either only after reading what that
 turn can reach, because text that others wrote in the chat could otherwise make
@@ -279,7 +282,7 @@ Code with its hooks, sees a secret.
 | `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |
 | `DOC_OVERRIDE_DIR`, `DOC_SEARCH_PATH` | file lookup for documents, the second colon-separated |
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
-| `AI_CWD` | working directory of Claude's sessions and commands, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
+| `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
 | `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID` and the profiles of senders in every chat |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
