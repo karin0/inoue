@@ -6,7 +6,7 @@ import uuid
 
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
-from claude_agent_sdk import create_sdk_mcp_server, tool
+from claude_agent_sdk import HookMatcher, create_sdk_mcp_server, tool
 
 from inoue.env import ME_LOWER
 from inoue.log import log
@@ -15,10 +15,19 @@ from inoue.text import tilde
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool
+    from claude_agent_sdk import (
+        HookContext,
+        HookInput,
+        HookJSONOutput,
+        McpSdkServerConfig,
+        SdkMcpTool,
+    )
 
 SERVER = 'host'
 TOOLS = (f'mcp__{SERVER}__shell',)
+# Claude Code's own tools that write files, which a turn may use only when it
+# allows the shell, since the shell can write them too.
+FILE_TOOLS = ('Write', 'Edit')
 
 DEFAULT_SECS = 30
 MAX_SECS = 600
@@ -179,3 +188,26 @@ def server(
     cwd: str, chat_id: int, session_id: str, allowed: Callable[[], bool]
 ) -> McpSdkServerConfig:
     return create_sdk_mcp_server(SERVER, tools=[shell_tool(cwd, chat_id, session_id, allowed)])
+
+
+def file_hook(chat_id: int, allowed: Callable[[], bool]) -> HookMatcher:
+    async def gate(
+        input: HookInput, _tool_use_id: str | None, _context: HookContext
+    ) -> HookJSONOutput:
+        assert input['hook_event_name'] == 'PreToolUse'
+        name, path = input['tool_name'], input['tool_input']['file_path']
+        if allowed():
+            log.info('%s: %d: %s', name, chat_id, path)
+            return {
+                'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow'}
+            }
+        log.warning('%s: %d: refused: %s', name, chat_id, path)
+        return {
+            'hookSpecificOutput': {
+                'hookEventName': 'PreToolUse',
+                'permissionDecision': 'deny',
+                'permissionDecisionReason': 'The owner did not allow writing files in this turn.',
+            }
+        }
+
+    return HookMatcher(matcher='|'.join(FILE_TOOLS), hooks=[gate])

@@ -1,7 +1,9 @@
 import asyncio
 import os
+import re
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -9,6 +11,8 @@ from inoue.ai import shell
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from claude_agent_sdk import HookInput, HookJSONOutput
 
 # CI has no systemd user instance, so the command runs without a scope and the
 # test records which scopes inoue stops.
@@ -97,3 +101,32 @@ async def test_a_command_sees_the_id_of_its_session(stopped: list[str]):
     tool = shell.shell_tool('/', 42, 'sid', lambda: True)
     out = await tool.handler({'command': 'echo "$INOUE_AI_SESSION_ID"'})
     assert out['content'][0]['text'] == 'sid\n\n[exit status 0]'
+
+
+@pytest.mark.parametrize('name', shell.FILE_TOOLS)
+async def test_the_file_tools_write_only_in_a_turn_that_allows_the_shell_and_log_every_call(
+    caplog: pytest.LogCaptureFixture, name: str
+):
+    allowed = False
+    matcher = shell.file_hook(42, lambda: allowed)
+    assert matcher.matcher is not None
+    assert re.fullmatch(matcher.matcher, name)
+    [gate] = matcher.hooks
+    call = cast(
+        'HookInput',
+        {
+            'hook_event_name': 'PreToolUse',
+            'tool_name': name,
+            'tool_input': {'file_path': '/m/a.md'},
+        },
+    )
+
+    def decision(out: HookJSONOutput) -> object:
+        return cast('dict', out)['hookSpecificOutput']['permissionDecision']
+
+    assert decision(await gate(call, None, MagicMock())) == 'deny'
+    allowed = True
+    assert decision(await gate(call, None, MagicMock())) == 'allow'
+    refusal, write = [r for r in caplog.records if r.getMessage().startswith(f'{name}: 42:')]
+    assert (refusal.levelname, write.levelname) == ('WARNING', 'INFO')
+    assert write.getMessage() == f'{name}: 42: /m/a.md'

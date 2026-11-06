@@ -129,9 +129,9 @@ your name in the chat of your owner's message, where everyone in the chat can re
 
 {_GUIDE} {replies}
 
-The `shell` of a turn tells whether the shell tool works in it. In a turn whose `shell` \
-is true, read the history of the chat only when your owner asks for it, since your owner \
-allowed the shell after reading only the messages in that turn.
+The `shell` of a turn tells whether the shell, Write and Edit tools work in it. In a turn \
+whose `shell` is true, read the history of the chat only when your owner asks for it, \
+since your owner allowed the shell after reading only the messages in that turn.
 
 Leave out secret values, credentials, email addresses, private host names, addresses, \
 file paths and file contents that your owner did not ask to show.{_EXTRA}'''
@@ -210,7 +210,7 @@ def _options(
             ],
         ),
     }
-    tools = ['WebSearch', 'WebFetch', 'Read']
+    tools = ['WebSearch', 'WebFetch', 'Read', *shell.FILE_TOOLS]
     return ClaudeAgentOptions(
         cli_path=CLAUDE,
         cwd=cwd,
@@ -220,7 +220,10 @@ def _options(
         strict_mcp_config=True,
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         permission_mode='dontAsk',
-        hooks={'PreCompact': [HookMatcher(hooks=[_instruct_compaction])]},
+        hooks={
+            'PreToolUse': [shell.file_hook(chat_id, shell_allowed)],
+            'PreCompact': [HookMatcher(hooks=[_instruct_compaction])],
+        },
         # The CLI writes a tool result twice in one line of its output, and an
         # image in it as base64.
         max_buffer_size=3 * IMAGE_LIMIT,

@@ -172,13 +172,14 @@ settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session
 for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read the files of its working directory with Claude Code's
-Read tool, and run commands through `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
+Read tool, write files with its Write and Edit tools, and run commands through
+`inoue/ai/shell.py`. Through `inoue/ai/send.py`,
 they send a file of the host, the media of a message or a sticker, which
 `inoue/ai/packs.py` shows by its pack. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
-and a file outside `AI_CWD` is sent, only in the private chat of `USER_ID` with
-the bot, where nobody else writes, and in a turn whose text starts with `!` or
+files are written, and a file outside `AI_CWD` is sent, only in the private chat
+of `USER_ID` with the bot, where nobody else writes, and in a turn whose text starts with `!` or
 `！`. `USER_ID` should start a message with either only after reading what that
 turn can reach, because text that others wrote in the chat could otherwise make
 the session act on the machine.
@@ -192,7 +193,8 @@ describes an answer as one inline message.
 
 Each prompt is a JSON object that describes the message and the context around
 it, since a guest message carries no other context, and outside the private
-chat of `USER_ID` with the bot it states whether commands run in this turn. It also lists the latest messages
+chat of `USER_ID` with the bot it states whether commands run and files are
+written in this turn. It also lists the latest messages
 of the chat since the one that the session's last successful turn answered,
 which `AiSession` records, so a turn that allows the shell reaches them too. The
 chat tools read the chat only up to the message that the turn answers, which

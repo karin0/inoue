@@ -794,15 +794,19 @@ def test_every_turn_has_the_same_tools():
         lambda: 1,
     )
     assert options.system_prompt == 'prompt'
-    assert options.tools == ['WebSearch', 'WebFetch', 'Read']
+    assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
     assert set(options.allowed_tools) == {
         'WebSearch',
         'WebFetch',
         'Read',
+        'Write',
+        'Edit',
         *ai.shell.TOOLS,
         *ai.TOOLS,
     }
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
+    [file_hook] = cast('dict', options.hooks)['PreToolUse']
+    assert file_hook.matcher == 'Write|Edit'
     assert options.settings == '/ai/.claude/settings.json'
     # A tool result appears twice in a line, with its image in base64.
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
