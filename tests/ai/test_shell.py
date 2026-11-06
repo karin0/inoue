@@ -108,7 +108,7 @@ async def test_the_file_tools_write_only_in_a_turn_that_allows_the_shell_and_log
     caplog: pytest.LogCaptureFixture, name: str
 ):
     allowed = False
-    matcher = shell.file_hook(42, lambda: allowed)
+    matcher = shell.file_hook('/m', 42, lambda: allowed)
     assert matcher.matcher is not None
     assert re.fullmatch(matcher.matcher, name)
     [gate] = matcher.hooks
@@ -130,3 +130,53 @@ async def test_the_file_tools_write_only_in_a_turn_that_allows_the_shell_and_log
     refusal, write = [r for r in caplog.records if r.getMessage().startswith(f'{name}: 42:')]
     assert (refusal.levelname, write.levelname) == ('WARNING', 'INFO')
     assert write.getMessage() == f'{name}: 42: /m/a.md'
+
+
+@pytest.mark.parametrize(
+    ('path', 'inside'),
+    [
+        ('chat/a.md', True),
+        ('chat/sub/../a.md', True),
+        ('chat/../secret', False),
+        ('chat/link/secret', False),
+        ('secret', False),
+        # This process, which the test runs in the working directory, would
+        # resolve it inside.
+        ('/proc/self/cwd/a.md', False),
+    ],
+)
+async def test_read_reaches_outside_the_working_directory_only_in_a_turn_that_allows_the_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, inside: bool
+):
+    (tmp_path / 'chat' / 'sub').mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / 'chat')
+    (tmp_path / 'chat' / 'link').symlink_to(tmp_path)
+    allowed = False
+    [gate] = shell.file_hook(str(tmp_path / 'chat'), 42, lambda: allowed).hooks
+    call = cast(
+        'HookInput',
+        {
+            'hook_event_name': 'PreToolUse',
+            'tool_name': 'Read',
+            'tool_input': {'file_path': str(tmp_path / path)},
+        },
+    )
+
+    async def decision() -> object:
+        return cast('dict', await gate(call, None, MagicMock()))['hookSpecificOutput'][
+            'permissionDecision'
+        ]
+
+    assert await decision() == ('allow' if inside else 'deny')
+    allowed = True
+    assert await decision() == 'allow'
+
+
+async def test_read_takes_only_an_absolute_path_in_a_turn_that_does_not_allow_the_shell():
+    [gate] = shell.file_hook('/m', 42, lambda: False).hooks
+    call = cast(
+        'HookInput',
+        {'hook_event_name': 'PreToolUse', 'tool_name': 'Read', 'tool_input': {'file_path': 'a'}},
+    )
+    out = cast('dict', await gate(call, None, MagicMock()))['hookSpecificOutput']
+    assert out['permissionDecision'] == 'deny'

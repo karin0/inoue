@@ -139,7 +139,8 @@ your name in the chat of your owner's message, where everyone in the chat can re
 
 {_GUIDE} {replies}
 
-The `shell` of a turn tells whether the shell, Write and Edit tools work in it. In a turn \
+The `shell` of a turn tells whether the shell, Write and Edit tools work in it, and \
+whether Read reads files outside your working directory. In a turn \
 whose `shell` is true, read the history of the chat only when your owner asks for it, \
 since your owner allowed the shell after reading only the messages in that turn.
 
@@ -235,7 +236,7 @@ def _options(
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         permission_mode='dontAsk',
         hooks={
-            'PreToolUse': [shell.file_hook(chat_id, shell_allowed)],
+            'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed)],
             'PreCompact': [HookMatcher(hooks=[_instruct_compaction])],
         },
         # The CLI writes a tool result twice in one line of its output, and an
@@ -245,6 +246,9 @@ def _options(
         # with the settings passed here while it ignores every settings and
         # `CLAUDE.md` file that it would find by itself.
         settings=str(Path(CWD, '.claude', 'settings.json')),
+        # `--restricted` keeps the file tools in the working directories, and
+        # the file hook decides which paths a turn reaches.
+        add_dirs=['/'],
         extra_args={'restricted': None},
     )
 

@@ -4,6 +4,7 @@ import sys
 import time
 import uuid
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from claude_agent_sdk import HookMatcher, create_sdk_mcp_server, tool
@@ -190,24 +191,46 @@ def server(
     return create_sdk_mcp_server(SERVER, tools=[shell_tool(cwd, chat_id, session_id, allowed)])
 
 
-def file_hook(chat_id: int, allowed: Callable[[], bool]) -> HookMatcher:
+def file_hook(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> HookMatcher:
+    '''Decides the paths of the file tools, which `--add-dir /` lets reach every
+    path. A turn that allows the shell reaches every path, and another turn only
+    reads in the working directory.'''
+    root = Path(cwd).resolve()
+    roots = (Path(os.path.abspath(cwd)), root)
+
+    def within(path: str) -> bool:
+        # Read takes only an absolute path. Its own form keeps out the paths
+        # under /proc/self, which this process would resolve to its own files,
+        # and resolving it keeps out the symlinks that lead elsewhere.
+        p = Path(path)
+        return (
+            p.is_absolute()
+            and any(Path(os.path.normpath(p)).is_relative_to(r) for r in roots)
+            and p.resolve().is_relative_to(root)
+        )
+
     async def gate(
         input: HookInput, _tool_use_id: str | None, _context: HookContext
     ) -> HookJSONOutput:
         assert input['hook_event_name'] == 'PreToolUse'
         name, path = input['tool_name'], input['tool_input']['file_path']
-        if allowed():
-            log.info('%s: %d: %s', name, chat_id, path)
+        inside = name == 'Read' and within(path)
+        if inside or allowed():
+            if not inside:
+                log.info('%s: %d: %s', name, chat_id, path)
             return {
                 'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow'}
             }
         log.warning('%s: %d: refused: %s', name, chat_id, path)
+        action = (
+            'reading files outside your working directory' if name == 'Read' else 'writing files'
+        )
         return {
             'hookSpecificOutput': {
                 'hookEventName': 'PreToolUse',
                 'permissionDecision': 'deny',
-                'permissionDecisionReason': 'The owner did not allow writing files in this turn.',
+                'permissionDecisionReason': f'The owner did not allow {action} in this turn.',
             }
         }
 
-    return HookMatcher(matcher='|'.join(FILE_TOOLS), hooks=[gate])
+    return HookMatcher(matcher='|'.join(('Read', *FILE_TOOLS)), hooks=[gate])

@@ -814,7 +814,8 @@ def test_every_turn_has_the_same_tools():
     }
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
     [file_hook] = cast('dict', options.hooks)['PreToolUse']
-    assert file_hook.matcher == 'Write|Edit'
+    assert file_hook.matcher == 'Read|Write|Edit'
+    assert options.add_dirs == ['/']
     assert options.settings == f'{ai.CWD}/.claude/settings.json'
     # A tool result appears twice in a line, with its image in base64.
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
