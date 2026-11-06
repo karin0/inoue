@@ -179,7 +179,11 @@ chat, read files with Claude Code's Read tool, write files with its Write and
 Edit tools, and run commands through
 `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
 they send a file of the host, the media of a message or a sticker, which
-`inoue/ai/packs.py` shows by its pack, and react to a message with an emoji. The `AiStickerPack` table keeps the packs that Claude saves for
+`inoue/ai/packs.py` shows by its pack, and react to a message with an emoji.
+Through `inoue/ai/transcript.py`, they search the session's own transcript,
+which keeps the tool results that a compaction leaves out of the context. The
+CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
+records it. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat, and `AiStickerNote` keeps the note that Claude writes about a sticker,
 which the stickers tool searches, by its unique id and its pack. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,

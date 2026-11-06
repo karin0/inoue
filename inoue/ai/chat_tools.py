@@ -27,7 +27,17 @@ SAVE_DIR = 'media'
 SERVER = 'telegram'
 TOOLS = tuple(
     f'mcp__{SERVER}__{name}'
-    for name in ('chat', 'media', 'post', 'profile', 'react', 'read', 'send', 'stickers')
+    for name in (
+        'chat',
+        'media',
+        'post',
+        'profile',
+        'react',
+        'read',
+        'send',
+        'stickers',
+        'transcript',
+    )
 )
 
 MEDIA_DESCRIPTION = (

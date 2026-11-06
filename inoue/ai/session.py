@@ -51,6 +51,7 @@ from .mtproto import mtproto
 from .packs import stickers_tool
 from .peers import Peers
 from .send import react_tool, send_tool
+from .transcript import Transcript
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -221,6 +222,7 @@ def _options(
         chat_tools += peers.tools()
     if react is not None:
         chat_tools.append(react_tool(chat_id, react))
+    transcript = Transcript()
     servers: dict[str, McpServerConfig] = {
         shell.SERVER: shell.server(cwd, chat_id, session_id, shell_allowed),
         SERVER: create_sdk_mcp_server(
@@ -229,6 +231,7 @@ def _options(
                 *chat_tools,
                 send_tool(cwd, chat_id, history, shell_allowed, send),
                 stickers_tool(CWD, history),
+                transcript.tool(),
             ],
         ),
     }
@@ -243,7 +246,7 @@ def _options(
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         permission_mode='dontAsk',
         hooks={
-            'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed)],
+            'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
             'PreCompact': [HookMatcher(hooks=[_instruct_compaction])],
         },
         # The CLI writes a tool result twice in one line of its output, and an

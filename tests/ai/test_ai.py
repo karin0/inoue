@@ -854,8 +854,9 @@ def test_every_turn_has_the_same_tools():
         *ai.TOOLS,
     }
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
-    [file_hook] = cast('dict', options.hooks)['PreToolUse']
+    [file_hook, transcript_hook] = cast('dict', options.hooks)['PreToolUse']
     assert file_hook.matcher == 'Read|Write|Edit'
+    assert transcript_hook.matcher == 'mcp__telegram__transcript'
     assert options.add_dirs == ['/']
     assert options.settings == f'{ai.CWD}/.claude/settings.json'
     # A tool result appears twice in a line, with its image in base64.
