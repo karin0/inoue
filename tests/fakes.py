@@ -96,11 +96,11 @@ def blank(msg: MagicMock):
 
 
 class FakeResponder(Responder):
-    '''Records every reply in `replies`, and its text or its media in `output`,
-    and answers each one with `handle`, a handle on the message this responder
-    wraps. A reply takes media while `takes` holds.'''
+    '''Records every reply in `replies`, its `quote` in `quotes`, and its text or
+    its media in `output`, and answers each one with `handle`, a handle on the
+    message this responder wraps. A reply takes media while `takes` holds.'''
 
-    __slots__ = ('_msg', 'replies', 'output', 'handle', 'takes')
+    __slots__ = ('_msg', 'replies', 'quotes', 'output', 'handle', 'takes')
 
     def __init__(self, text: str = '', *, message_id: int | None = None):
         super().__init__()
@@ -116,6 +116,7 @@ class FakeResponder(Responder):
         msg.guest_query_id = None
         msg.from_user.id = USER_ID
         self.replies: list[Sent] = []
+        self.quotes: list[int | None] = []
         self.output: list[str | MediaPayload | None] = []
         self.handle = FakeEditHandle(self.get_message_key(), self)
         self.takes = True
@@ -130,9 +131,11 @@ class FakeResponder(Responder):
         media=None,
         disable_web_page_preview=None,
         allow_not_modified=False,
+        quote=None,
     ) -> FakeEditHandle:
         if not self._try_capture(text, parse_mode):
             self.replies.append((text, parse_mode, reply_markup))
+            self.quotes.append(quote)
             self.output.append(text if media is None else media)
         return self.handle
 

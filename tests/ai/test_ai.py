@@ -752,6 +752,16 @@ async def test_a_turn_without_a_reply_says_so(monkeypatch: pytest.MonkeyPatch):
     assert rs.handle.edits[-1][0] == '(empty answer)'
 
 
+async def test_a_text_that_starts_with_reply_to_replies_to_that_message(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    answering(monkeypatch, '[[reply_to:5]]\nhi', 'bye', '[[reply_to:6]] ')
+    rs = await ask('a')
+    assert rs.output == ['…', 'hi', 'bye']
+    assert rs.quotes == [None, 5, None]
+    assert is_answer(sent('hi'))
+
+
 async def test_a_turn_can_answer_with_a_reaction_alone(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
     rs, msg = guest('a')

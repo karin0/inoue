@@ -3,6 +3,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import time
@@ -85,6 +86,7 @@ CONNECT_SECS = 60
 STATUS_SECS = 3
 SEND_TOOL = f'mcp__{SERVER}__send'
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
+QUOTE = re.compile(r'\s*\[\[reply_to:(\d+)\]\]\s*')
 # Telegram sends each message of an album as its own update, so a turn answers
 # an album once this time passes without another of its messages.
 ALBUM_SECS = 1
@@ -117,7 +119,9 @@ language of the conversation, in plain text without Markdown, and cite a web pag
 bare URL, even when a tool's description asks for another format.'''
 _REPLIES = f'''Each text that you write, before or after a tool call, and each media that \
 the send tool sends reach the chat at once as a message of their own, where a text holds \
-at most {MAX_TEXT_LENGTH} characters.'''
+at most {MAX_TEXT_LENGTH} characters. Each of them replies to the message of the turn, \
+and a text that starts with `[[reply_to:<id>]]` replies to the message with that id \
+instead.'''
 _INLINE_REPLY = f'''Your answer is one inline message under your owner's message, which \
 joins every text that you write and carries at most one media, where a sticker appears \
 as a photo, and with a media the message holds at most {MessageLimit.CAPTION_LENGTH} \
@@ -302,7 +306,12 @@ class Reply:
                     await self._tool(name)
 
     async def _say(self, text: str):
-        await self._rs.reply(truncate_text(text, MAX_TEXT_LENGTH))
+        quote = None
+        if m := QUOTE.match(text):
+            quote, text = int(m[1]), text[m.end() :]
+            if not text:
+                return
+        await self._rs.reply(truncate_text(text, MAX_TEXT_LENGTH), quote=quote)
         remember_answer(self._chat_id, text)
         self._texts.append(text)
         self._sent = True

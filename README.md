@@ -158,8 +158,9 @@ which waits until no more of them arrive. In a supergroup, once a message of an
 album mentions the bot or replies to it, the messages of the album that arrive
 after it go to Claude as well.
 Each text that Claude writes in a turn, before or after a tool call, and each
-media that it sends goes out at once as a reply of its own, while a status
-message above them names the running tool until the turn ends. The answer to a
+media that it sends goes out at once as a reply of its own to the message of the
+turn, or to the message whose id a leading `[[reply_to:<id>]]` of a text gives,
+while a status message above them names the running tool until the turn ends. The answer to a
 guest message is one inline message, which joins the replies and carries at most
 one media with an `InputMedia` type, and it shows a sticker as a photo.
 

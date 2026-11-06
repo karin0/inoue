@@ -120,7 +120,9 @@ class MediaPayload[T: Content](Protocol):
         caption: str | None = None,
         parse_mode: str | None = None,
         reply_markup: ReplyMarkup | None = None,
+        quote: int | None = None,
     ) -> Message:
+        '''Replies to `msg`, or to the message `quote` of its chat.'''
         with open_content(self.content) as c:
             return await self._send(
                 msg.chat_id,
@@ -129,7 +131,9 @@ class MediaPayload[T: Content](Protocol):
                 parse_mode=parse_mode,
                 reply_markup=reply_markup,
                 message_thread_id=(msg.message_thread_id if msg.is_topic_message else None),
-                reply_parameters=ReplyParameters(msg.message_id, allow_sending_without_reply=True),
+                reply_parameters=ReplyParameters(
+                    msg.message_id if quote is None else quote, allow_sending_without_reply=True
+                ),
                 direct_messages_topic_id=(
                     None
                     if msg.direct_messages_topic is None

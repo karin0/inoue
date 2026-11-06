@@ -101,7 +101,10 @@ class InlineResponder(Responder):
         media: MediaPayload | None = None,
         disable_web_page_preview: bool | None = None,
         allow_not_modified: bool = False,
+        quote: int | None = None,
     ) -> InlineFragmentHandle:
+        if quote is not None:
+            log.debug('InlineResponder: ignored quote: %d', quote)
         if self._try_capture(text, parse_mode):
             cached = False
 

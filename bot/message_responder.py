@@ -186,8 +186,10 @@ class MessageResponder(Responder):
         media: MediaPayload | None = None,
         disable_web_page_preview: bool | None = None,
         allow_not_modified: bool = False,
+        quote: int | None = None,
     ) -> MessageEditHandle:
         m = self.msg
+        quoted = m.message_id if quote is None else quote
         key = env.driver.message_key(m.chat_id, m.message_id)
 
         def _reply_text(text: str) -> Awaitable[Message]:
@@ -196,7 +198,7 @@ class MessageResponder(Responder):
                 parse_mode=parse_mode,
                 reply_markup=reply_markup,
                 disable_web_page_preview=disable_web_page_preview,
-                do_quote=True,
+                reply_to_message_id=quoted,
                 allow_sending_without_reply=True,
             )
 
@@ -204,11 +206,11 @@ class MessageResponder(Responder):
         async def _do_reply(save: bool = True) -> MessageEditHandle:
             if media is not None:
                 try:
-                    resp = await media.reply(m, text, parse_mode, reply_markup)
+                    resp = await media.reply(m, text, parse_mode, reply_markup, quoted)
                 except BadRequest as e:
                     if 'too long' in str(e):
                         log.info('_do_reply: too long for caption, fallback to text: %s', e)
-                        resp = await media.reply(m, None, None, None)
+                        resp = await media.reply(m, None, None, None, quoted)
                         if text:
                             resp = await _reply_text(text)
                     else:

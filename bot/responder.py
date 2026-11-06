@@ -46,7 +46,12 @@ class Responder(Protocol):
         media: MediaPayload | None = None,
         disable_web_page_preview: bool | None = None,
         allow_not_modified: bool = False,
-    ) -> Awaitable[EditHandle]: ...
+        quote: int | None = None,
+    ) -> Awaitable[EditHandle]:
+        '''`quote` is the id of another message of the chat that a new reply
+        quotes in place of the wrapped one, which only a reply sent as a message
+        of its own can do.'''
+        ...
 
     def reply_cached(
         self,
