@@ -62,7 +62,7 @@ CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd
 # The prompt cache lives for an hour, so a session closed before then compacts
 # its context on cached reads. Only the messages count, since compacting leaves
 # the system prompt and the tools as they are.
-IDLE_SECS = 55 * 60
+IDLE_SECS = 57 * 60
 COMPACT_TOKENS = 150_000
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
