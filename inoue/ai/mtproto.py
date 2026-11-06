@@ -12,6 +12,7 @@ from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import (
     Channel,
     InputStickerSetID,
+    InputStickerSetShortName,
     MessageMediaWebPage,
     MessageReplyHeader,
     PeerUser,
@@ -58,7 +59,7 @@ if TYPE_CHECKING:
     from telethon.hints import EntityLike
     from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
-    from telethon.tl.types import TypeInputChannel
+    from telethon.tl.types import Document, TypeInputChannel
     from telethon.tl.types.messages import StickerSet
 
     from .known import Known
@@ -181,6 +182,26 @@ class Mtproto:
             name = (await self._sticker_set(s)).set.short_name
         return name
 
+    async def describe(self, msgs: Iterable[Message]) -> list[Fields]:
+        return [_describe(m, await self.pack(m)) for m in msgs]
+
+    async def peer(self, chat: str) -> EntityLike:
+        '''The peer of `chat`, a username or a Bot API id.'''
+        if chat.removeprefix('-').isdigit():
+            return await self.entity(int(chat))
+        return await self.client.get_input_entity(chat)
+
+    async def document(self, address: str) -> Document:
+        '''The sticker at `address`, written as `<pack>/<number>`, in the order
+        that the Bot API lists the pack in too.'''
+        name, _, number = address.rpartition('/')
+        r = cast(
+            'StickerSet', await self.client(GetStickerSetRequest(InputStickerSetShortName(name), 0))
+        )
+        if not (number.isdigit() and int(number) < len(r.documents)):
+            raise ValueError(f'No sticker {address}.')
+        return cast('Document', r.documents[int(number)])
+
     async def sticker(self, document_id: int, s: InputStickerSetID) -> Sticker:
         '''The sticker of a document in the pack `s` as the Bot API sees it,
         whose pack lists its stickers in the order that MTProto does.'''
@@ -259,10 +280,7 @@ class MtprotoChat:
                 await self._entity(), limit=MISSED_LIMIT + 1, min_id=after, max_id=before
             )
         ]
-        return await self._describe(reversed(msgs[:MISSED_LIMIT])), len(msgs) > MISSED_LIMIT
-
-    async def _describe(self, msgs: Iterable[Message]) -> list[Fields]:
-        return [_describe(m, await self.mtproto.pack(m)) for m in msgs]
+        return await self.mtproto.describe(reversed(msgs[:MISSED_LIMIT])), len(msgs) > MISSED_LIMIT
 
     async def _message(self, message_id: int) -> Message:
         # The signature names the raw `types.Message`, which Telethon replaces
@@ -345,7 +363,7 @@ class MtprotoChat:
                 offset = chunk[-1].id
             else:
                 cut = True
-            content = [listing(await self._describe(reversed(msgs[:limit])), await known())]
+            content = [listing(await self.mtproto.describe(reversed(msgs[:limit])), await known())]
             if cut:
                 content.append(
                     {

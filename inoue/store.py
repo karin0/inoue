@@ -64,6 +64,14 @@ class DataStore:
                     PRIMARY KEY (chat_id, thread_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS AiGrant (
+                    id         INTEGER PRIMARY KEY NOT NULL,
+                    session_id TEXT    NOT NULL,
+                    chat_id    INTEGER NOT NULL,
+                    topic_id   INTEGER NOT NULL,
+                    UNIQUE(session_id, chat_id, topic_id)
+                );
+
                 CREATE TABLE IF NOT EXISTS AiChat (
                     chat_id   INTEGER NOT NULL,
                     thread_id INTEGER NOT NULL,
@@ -291,11 +299,41 @@ class DataStore:
             )
 
     def delete_ai_session(self, chat_id: int, thread_id: int) -> bool:
+        '''Deletes the session along with its grants.'''
         with self.conn:
+            self.conn.execute(
+                '''DELETE FROM AiGrant WHERE session_id IN (
+                       SELECT session_id FROM AiSession WHERE chat_id = ? AND thread_id = ?
+                   );''',
+                (chat_id, thread_id),
+            )
             r = self.conn.execute(
                 'DELETE FROM AiSession WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
             )
             return r.rowcount > 0
+
+    def has_ai_grant(self, session_id: str, chat_id: int, topic_id: int) -> bool:
+        '''Whether the session may use the topic, where a grant of topic 0 covers
+        the whole chat.'''
+        cursor = self.conn.execute(
+            '''SELECT 1 FROM AiGrant
+               WHERE session_id = ? AND chat_id = ? AND topic_id IN (0, ?);''',
+            (session_id, chat_id, topic_id),
+        )
+        return cursor.fetchone() is not None
+
+    def add_ai_grant(self, session_id: str, chat_id: int, topic_id: int) -> int:
+        with self.conn:
+            r = self.conn.execute(
+                '''INSERT INTO AiGrant (session_id, chat_id, topic_id) VALUES (?, ?, ?)
+                   ON CONFLICT DO UPDATE SET id = id RETURNING id;''',
+                (session_id, chat_id, topic_id),
+            )
+            return r.fetchone()[0]
+
+    def delete_ai_grant(self, id: int):
+        with self.conn:
+            self.conn.execute('DELETE FROM AiGrant WHERE id = ?;', (id,))
 
     def is_ai_chat(self, chat_id: int, thread_id: int) -> bool:
         cursor = self.conn.execute(

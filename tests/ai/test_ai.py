@@ -603,6 +603,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _attach: object,
         _known: object,
         _latest: object,
+        _peers: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -654,6 +655,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _attach: object,
         _known: object,
         latest: Callable[[], int],
+        _peers: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             seen.append(latest())
@@ -684,6 +686,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         send: Callable[[Mapping[str, object], MediaPayload], Awaitable[TgMessage | None]],
         _known: object,
         _latest: object,
+        _peers: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
             blocks: list[ContentBlock] = []
@@ -796,6 +799,7 @@ def test_every_turn_has_the_same_tools():
         AsyncMock(),
         AsyncMock(),
         lambda: 1,
+        None,
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -827,6 +831,7 @@ async def test_every_compaction_summarizes_the_chat():
         AsyncMock(),
         AsyncMock(),
         lambda: 1,
+        None,
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']
@@ -972,6 +977,23 @@ async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     await handle_ai(rs, msg, 'b')
     assert [os.path.isdir(c.options.cwd or '') for c in clients] == [True, True]
     assert [c.options.cwd for c in clients] == [f'{ai.CWD}/chats/{CHAT_ID}', ai.CWD]
+
+
+async def test_only_the_private_chat_reads_and_posts_in_other_chats(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    peers: list[object] = []
+
+    def options(*args: object) -> ClaudeAgentOptions:
+        peers.append(args[-1])
+        return ClaudeAgentOptions()
+
+    monkeypatch.setattr(ai, 'mtproto', MagicMock())
+    monkeypatch.setattr(ai, '_options', options)
+    await ask('a')
+    rs, msg = owner_chat('b')
+    await handle_ai(rs, msg, 'b')
+    assert [type(p) for p in peers] == [type(None), ai.Peers]
 
 
 @pytest.mark.parametrize(

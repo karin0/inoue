@@ -25,7 +25,10 @@ TEXT_LIMIT = 100_000
 SAVE_DIR = 'media'
 
 SERVER = 'telegram'
-TOOLS = tuple(f'mcp__{SERVER}__{name}' for name in ('chat', 'media', 'profile', 'send', 'stickers'))
+TOOLS = tuple(
+    f'mcp__{SERVER}__{name}'
+    for name in ('chat', 'media', 'post', 'profile', 'read', 'send', 'stickers')
+)
 
 MEDIA_DESCRIPTION = (
     'Download an image or a text file of a message, or the thumbnail of another '

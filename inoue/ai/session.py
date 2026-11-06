@@ -48,6 +48,7 @@ from .history import Record, describe, reply, thread
 from .known import Known
 from .mtproto import mtproto
 from .packs import stickers_tool
+from .peers import Peers
 from .send import send_tool
 
 if TYPE_CHECKING:
@@ -205,10 +206,13 @@ def _options(
     send: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
+    peers: Peers | None,
 ) -> ClaudeAgentOptions:
     assert CWD is not None
     # The tools stay the same in every turn, which keeps the prompt cache valid.
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
+    if peers is not None:
+        chat_tools += peers.tools()
     servers: dict[str, McpServerConfig] = {
         shell.SERVER: shell.server(cwd, chat_id, session_id, shell_allowed),
         SERVER: create_sdk_mcp_server(
@@ -432,6 +436,8 @@ class Session:
             self._send,
             self.known,
             self._answered,
+            # Only `USER_ID` reads the answers in its private chat with the bot.
+            None if key[0] != USER_ID or mtproto is None else Peers(mtproto, cwd, sid, key[1]),
         )
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None

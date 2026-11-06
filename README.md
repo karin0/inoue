@@ -227,6 +227,15 @@ longer than a day, for which Telegram keeps no updates, and a message that the
 bot copies, such as one that `/play` replays, since `copyMessage` returns only
 the id of the copy.
 
+The sessions of the private chat of `USER_ID` with the bot also read and post in
+other chats as `USER_ID` through `inoue/ai/peers.py`, where a post can wait for
+the replies to it. Since what Claude reads there can steer what it posts as
+`USER_ID`, the session reaches a chat, or one topic of it, only after `USER_ID`
+allows it with a button that the bot sends when Claude first asks for it. The
+`AiGrant` table keeps each grant until `USER_ID` revokes it with the button that
+replaces the first one, or until the session ends with `/clear`. The other chats
+lack these tools, since their members could read what the session reads.
+
 A message that the session's context already holds appears again as only its
 id, and an answer of the bot as its id and the id of the message it answered,
 while a message whose text or media has changed since appears in full. A prompt
@@ -287,7 +296,7 @@ reaches inoue some other way than its starting environment.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
-| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID` and the profiles of senders in every chat |
+| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |
 | `LOG_FILTER_WORDS` | space-separated substrings that drop a log record at INFO or below |
