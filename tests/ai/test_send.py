@@ -15,7 +15,7 @@ from bot import (
     VideoPayload,
 )
 from inoue.ai import packs, send
-from inoue.ai.send import payload, send_tool
+from inoue.ai.send import payload, react_tool, send_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -139,3 +139,15 @@ async def test_send_takes_a_sticker_of_a_pack_by_its_number(
     for address in ('cats_by_bot/2', 'cats_by_bot/-1', 'cats_by_bot/x', 'cats_by_bot'):
         with pytest.raises(ValueError, match='No sticker'):
             await tool.handler({'sticker': address})
+
+
+async def test_react_takes_only_the_emoji_that_telegram_takes():
+    react = AsyncMock()
+    handler = react_tool(42, react).handler
+    result = await handler({'emoji': 'x'})
+    assert result['is_error']
+    assert '👍' in result['content'][0]['text']
+    react.assert_not_called()
+    await handler({'message_id': 3, 'emoji': '👍'})
+    await handler({})
+    assert [c.args for c in react.call_args_list] == [(3, '👍'), (None, None)]

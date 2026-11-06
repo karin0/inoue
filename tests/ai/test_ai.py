@@ -350,18 +350,31 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
 ):
     prompts: list[str] = []
 
+    reacts: list[object] = []
+
     def options(
-        _cwd: str, _chat_id: int, _session_id: str, prompt: str, *_: object
+        _cwd: str,
+        _chat_id: int,
+        _session_id: str,
+        prompt: str,
+        _history: object,
+        _allowed: object,
+        _send: object,
+        react: object,
+        *_: object,
     ) -> ClaudeAgentOptions:
         prompts.append(prompt)
+        reacts.append(react)
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     rs, msg = guest('a')
     msg.guest_query_id = 'guest'
     await handle_ai(rs, msg, 'a')
-    assert prompts == [ai.system_prompt(msg)]
+    assert prompts == [ai.system_prompt(CHAT_ID, guest=True)]
     assert 'one inline message' in prompts[0]
+    # The bot reacts only in a chat that it is a member of.
+    assert reacts == [None]
 
 
 async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
@@ -507,7 +520,7 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_no_answer(
     assert {'chat', 'bot'} <= json.loads(first).keys()
     assert {'chat', 'bot'}.isdisjoint(prompt)
     assert prompt['message'] == {'id': msg.message_id, 'text': 'b'}
-    assert 'appear only when they differ' in ai.system_prompt(msg)
+    assert 'appear only when they differ' in ai.system_prompt(CHAT_ID, guest=False)
 
 
 async def test_a_failed_turn_leaves_the_missed_messages_for_the_next(
@@ -601,6 +614,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _history: object,
         shell_allowed: Callable[[], bool],
         _attach: object,
+        _react: object,
         _known: object,
         _latest: object,
         _peers: object,
@@ -653,6 +667,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _history: object,
         _allowed: object,
         _attach: object,
+        _react: object,
         _known: object,
         latest: Callable[[], int],
         _peers: object,
@@ -684,6 +699,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _history: object,
         _allowed: object,
         send: Callable[[Mapping[str, object], MediaPayload], Awaitable[TgMessage | None]],
+        _react: object,
         _known: object,
         _latest: object,
         _peers: object,
@@ -736,10 +752,24 @@ async def test_a_turn_without_a_reply_says_so(monkeypatch: pytest.MonkeyPatch):
     assert rs.handle.edits[-1][0] == '(empty answer)'
 
 
+async def test_a_turn_can_answer_with_a_reaction_alone(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
+    rs, msg = guest('a')
+    reply = ai.Reply(rs, msg, rs.handle)
+    await reply.react(None, '👍')
+    await reply.react(9, None)
+    await reply.finish()
+    assert [c.args for c in react.call_args_list] == [
+        (CHAT_ID, msg.message_id, '👍'),
+        (CHAT_ID, 9, None),
+    ]
+    assert rs.handle.deleted
+
+
 async def test_media_that_a_reply_cannot_take_fails_the_send():
-    rs, _ = guest('a')
+    rs, msg = guest('a')
     rs.takes = False
-    reply = ai.Reply(rs, CHAT_ID, rs.handle)
+    reply = ai.Reply(rs, msg, rs.handle)
     args = {'sticker': 'cats_by_bot/0'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     with pytest.raises(ValueError, match='one inline message'):
@@ -748,9 +778,9 @@ async def test_media_that_a_reply_cannot_take_fails_the_send():
 
 
 async def test_a_send_returns_the_message_that_it_sent():
-    rs, _ = guest('a')
+    rs, msg = guest('a')
     rs.handle.message = message = MagicMock(name='message')
-    reply = ai.Reply(rs, CHAT_ID, rs.handle)
+    reply = ai.Reply(rs, msg, rs.handle)
     args = {'sticker': 'cats_by_bot/0'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     assert await reply.send(args, STICKER) is message
@@ -798,6 +828,7 @@ def test_every_turn_has_the_same_tools():
         lambda: False,
         AsyncMock(),
         AsyncMock(),
+        AsyncMock(),
         lambda: 1,
         None,
     )
@@ -831,6 +862,7 @@ async def test_every_compaction_summarizes_the_chat():
         lambda: False,
         AsyncMock(),
         AsyncMock(),
+        AsyncMock(),
         lambda: 1,
         None,
     )
@@ -848,7 +880,7 @@ async def test_every_compaction_summarizes_the_chat():
 def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_gets_one_message(
     chat_id: int, guest_query_id: str | None, public: bool, inline: bool
 ):
-    prompt = ai.system_prompt(MagicMock(chat_id=chat_id, guest_query_id=guest_query_id))
+    prompt = ai.system_prompt(chat_id, guest=guest_query_id is not None)
     assert ('everyone in the chat' in prompt) == public
     assert ('Leave out secret values' in prompt) == public
     assert ('one inline message' in prompt) == inline
@@ -861,7 +893,7 @@ def test_a_shell_turn_reads_the_chat_on_request_only_outside_the_private_chat(
 ):
     # The owner allows the shell outside the private chat after reading only the
     # messages of the turn.
-    prompt = ai.system_prompt(MagicMock(chat_id=chat_id, guest_query_id=None))
+    prompt = ai.system_prompt(chat_id, guest=False)
     assert ('allowed the shell after reading only the messages in that turn' in prompt) == public
 
 

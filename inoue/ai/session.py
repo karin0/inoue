@@ -49,7 +49,7 @@ from .known import Known
 from .mtproto import mtproto
 from .packs import stickers_tool
 from .peers import Peers
-from .send import send_tool
+from .send import react_tool, send_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -187,14 +187,14 @@ async def _instruct_compaction(
     return {'systemMessage': COMPACT_INSTRUCTIONS}
 
 
-def system_prompt(msg: Message) -> str:
-    '''The system prompt of the session that answers `msg`. Only the private chat
-    of `USER_ID` with the bot keeps the answers between the two, and only the bot
-    that is no member of a chat answers a guest message there, as one inline
-    message.'''
-    if msg.chat_id == USER_ID:
+def system_prompt(chat_id: int, *, guest: bool) -> str:
+    '''The system prompt of the session of a chat, which answers guest messages
+    when `guest` holds. Only the private chat of `USER_ID` with the bot keeps the
+    answers between the two, and only the bot that is no member of a chat answers
+    a guest message there, as one inline message.'''
+    if chat_id == USER_ID:
         return _PRIVATE
-    return _PUBLIC if msg.guest_query_id is None else _INLINE
+    return _INLINE if guest else _PUBLIC
 
 
 def _options(
@@ -205,6 +205,7 @@ def _options(
     history: History | None,
     shell_allowed: Callable[[], bool],
     send: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
+    react: Callable[[int | None, str | None], Awaitable[None]] | None,
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
     peers: Peers | None,
@@ -214,6 +215,8 @@ def _options(
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
     if peers is not None:
         chat_tools += peers.tools()
+    if react is not None:
+        chat_tools.append(react_tool(chat_id, react))
     servers: dict[str, McpServerConfig] = {
         shell.SERVER: shell.server(cwd, chat_id, session_id, shell_allowed),
         SERVER: create_sdk_mcp_server(
@@ -258,11 +261,23 @@ class Reply:
     media that it sends goes out at once, and a status message above them shows
     the tool the turn runs and the time it has taken until the turn ends.'''
 
-    __slots__ = ('_rs', '_chat_id', '_status', '_texts', '_sent', '_sends', '_seen', '_t0', '_last')
+    __slots__ = (
+        '_rs',
+        '_chat_id',
+        '_message_id',
+        '_status',
+        '_texts',
+        '_sent',
+        '_sends',
+        '_seen',
+        '_t0',
+        '_last',
+    )
 
-    def __init__(self, rs: Responder, chat_id: int, status: EditHandle):
+    def __init__(self, rs: Responder, msg: Message, status: EditHandle):
         self._rs = rs
-        self._chat_id = chat_id
+        self._chat_id = msg.chat_id
+        self._message_id = msg.message_id
         self._status = status
         self._texts: list[str] = []
         self._sent = False
@@ -304,6 +319,14 @@ class Reply:
         handle = await self._rs.reply(media=media)
         self._sent = True
         return handle.get_message()
+
+    async def react(self, message_id: int | None, emoji: str | None):
+        '''Reacts to the message `message_id`, or to the one this reply answers,
+        with `emoji`, or takes the reaction away without it.'''
+        await bot.set_message_reaction(
+            self._chat_id, self._message_id if message_id is None else message_id, emoji
+        )
+        self._sent = True
 
     async def finish(self):
         # The answer to a guest message joins every text into one message.
@@ -414,7 +437,7 @@ class Session:
         '_latest',
     )
 
-    def __init__(self, cwd: str, key: Key, prompt: str):
+    def __init__(self, cwd: str, key: Key, *, guest: bool):
         os.makedirs(cwd, exist_ok=True)
         self._cwd = cwd
         self._key = key
@@ -434,10 +457,12 @@ class Session:
             cwd,
             key[0],
             sid,
-            prompt,
+            system_prompt(key[0], guest=guest),
             history,
             lambda: self._shell,
             self._send,
+            # The bot is no member of the chat of a guest message.
+            None if guest else self._react,
             self.known,
             self._answered,
             # Only `USER_ID` reads the answers in its private chat with the bot.
@@ -489,6 +514,11 @@ class Session:
         # The send tool runs only inside a turn.
         assert self._reply is not None
         return self._reply.send(args, media)
+
+    def _react(self, message_id: int | None, emoji: str | None) -> Awaitable[None]:
+        # The react tool runs only inside a turn.
+        assert self._reply is not None
+        return self._reply.react(message_id, emoji)
 
     def _answered(self) -> int:
         # The chat tools run only inside a turn.
@@ -630,11 +660,11 @@ def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -
 
 
 def _session(msg: Message, *, create: bool) -> Session | None:
-    '''The session that answers `msg`, whose system prompt the message that
-    loads it decides.'''
+    '''The session that answers `msg`, whose system prompt and tools the message
+    that loads it decides.'''
     k = key(msg)
     if (s := sessions.get(k)) is None and (create or db.get_ai_session(*k) is not None):
-        s = sessions[k] = Session(workdir(k[0]), k, system_prompt(msg))
+        s = sessions[k] = Session(workdir(k[0]), k, guest=msg.guest_query_id is not None)
     return s
 
 
@@ -665,7 +695,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     # Nobody but the owner writes in the private chat, so every turn there
     # allows the shell.
     shell = marked or msg.chat_id == USER_ID
-    r = Reply(rs, msg.chat_id, await rs.reply('…'))
+    r = Reply(rs, msg, await rs.reply('…'))
     s = _session(msg, create=True)
     assert s is not None
     try:

@@ -178,7 +178,7 @@ chat, read files with Claude Code's Read tool, write files with its Write and
 Edit tools, and run commands through
 `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
 they send a file of the host, the media of a message or a sticker, which
-`inoue/ai/packs.py` shows by its pack. The `AiStickerPack` table keeps the packs that Claude saves for
+`inoue/ai/packs.py` shows by its pack, and react to a message with an emoji. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
 files are written, and a file outside the session's directory is read or sent, only in the private chat
@@ -194,7 +194,7 @@ private details out of an answer that `USER_ID` did not ask to show, except in
 the private chat of `USER_ID` with the bot, where nobody else reads the answer.
 Only the bot that is no member of a chat answers a guest message there, so the
 session of the guest messages of a chat has a system prompt of its own, which
-describes an answer as one inline message.
+describes an answer as one inline message, and it has no react tool.
 
 Each prompt is a JSON object that describes the message and the context around
 it, since a guest message carries no other context, and outside the private

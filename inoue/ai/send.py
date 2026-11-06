@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
+from telegram.constants import ReactionEmoji
 
 from bot import (
     UPLOAD_LIMIT,
@@ -29,6 +30,11 @@ if TYPE_CHECKING:
     from telegram import Message
 
     from .chat_tools import History
+
+
+class ReactArgs(TypedDict):
+    message_id: NotRequired[int]
+    emoji: NotRequired[str]
 
 
 class SendArgs(TypedDict):
@@ -104,3 +110,23 @@ def send_tool(
         return {'content': [{'type': 'text', 'text': text}]}
 
     return send
+
+
+def react_tool(
+    chat_id: int, react: Callable[[int | None, str | None], Awaitable[None]]
+) -> SdkMcpTool[ReactArgs]:
+    @tool(
+        'react',
+        'React to a message of the chat by its `message_id`, or to the message of the turn '
+        'without it, with an `emoji`, or take your reaction away without one. A turn may '
+        'answer with reactions alone, such as to a message that needs no words.',
+        ReactArgs,
+    )
+    async def react_(args: ReactArgs) -> ToolResult:
+        if (emoji := args.get('emoji')) is not None and emoji not in ReactionEmoji:
+            return error(f'Telegram takes only these emoji: {" ".join(ReactionEmoji)}')
+        await react(args.get('message_id'), emoji)
+        log.info('react: %d: %s', chat_id, args)
+        return {'content': [{'type': 'text', 'text': 'Done.'}]}
+
+    return react_
