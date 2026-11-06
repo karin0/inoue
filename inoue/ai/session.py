@@ -16,6 +16,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ContextUsageResponse,
+    HookMatcher,
     ResultMessage,
     SystemMessage,
     TextBlock,
@@ -52,7 +53,13 @@ from .send import send_tool
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
-    from claude_agent_sdk import ContextUsageResponse, McpServerConfig
+    from claude_agent_sdk import (
+        ContextUsageResponse,
+        HookContext,
+        HookInput,
+        HookJSONOutput,
+        McpServerConfig,
+    )
 
 CLAUDE = shutil.which('claude')
 # inoue shows Claude the paths under this directory, and Claude runs in it,
@@ -132,6 +139,41 @@ file paths and file contents that your owner did not ask to show.{_EXTRA}'''
 _PUBLIC = _public(_REPLIES)
 _INLINE = _public(_INLINE_REPLY)
 
+COMPACT_INSTRUCTIONS = '''Write the summary in the language of the conversation, \
+under these headings alone, leaving out every heading of the default structure, \
+such as Pending Tasks and Current Work. The conversation may open with the summary \
+of an earlier compaction, which is discarded along with the rest of the conversation, \
+so carry into your summary all that you still need from it, and never refer to it.
+
+People: who takes part in the chat, what each of them is like and prefers, and how \
+they relate to each other and to you.
+Topics: what the conversation is about, how far each topic got, and what remains \
+unanswered.
+Agreements: the rules, names and ways of talking that the users asked of you, and \
+what you promised.
+Findings: what you learned from tool results, web pages and commands, marking what \
+you verified, what you only assumed, and where a user corrected you, which attempts \
+failed and what worked instead, and the files that you saved or changed, by their \
+paths.
+User messages: every message that you answered, in order, each with its id and its \
+text at the length its content needs, starting with every entry that the User \
+messages of an earlier summary list. Give a media its `kind` and the other fields of \
+its `media`, with what you saw in it, or say that you did not open it. Write your notes \
+on a message beside it.
+Next step: what you were about to do, such as the rest of something that the \
+compaction interrupted, with what of it you had done, or that nothing was pending, \
+since a step made up here misleads you after the compaction.
+Other: what you will need after the compaction that no heading above takes, under \
+this heading only when there is such a thing.'''
+
+
+async def _instruct_compaction(
+    _input: HookInput, _tool_use_id: str | None, _context: HookContext
+) -> HookJSONOutput:
+    # The CLI appends the `systemMessage` of a PreCompact hook to the
+    # instructions of the summary, for every compaction.
+    return {'systemMessage': COMPACT_INSTRUCTIONS}
+
 
 def system_prompt(msg: Message) -> str:
     '''The system prompt of the session that answers `msg`. Only the private chat
@@ -176,6 +218,7 @@ def _options(
         strict_mcp_config=True,
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         permission_mode='dontAsk',
+        hooks={'PreCompact': [HookMatcher(hooks=[_instruct_compaction])]},
         # The CLI writes a tool result twice in one line of its output, and an
         # image in it as base64.
         max_buffer_size=3 * IMAGE_LIMIT,

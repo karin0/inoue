@@ -237,6 +237,10 @@ resuming one session fork its transcript without an error. A session idle for
 most of the prompt cache's hour compacts its messages while the cache still holds
 them and closes, so the next turn resumes from the summary, if the messages are
 large enough that reading them uncached would cost more than losing their detail.
+Every compaction summarizes the chat under headings that inoue gives through a
+PreCompact hook in place of Claude Code's headings for coding, and the summary
+lists each answered message with its id, so a later turn can read the message
+again through the chat tools.
 
 Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:

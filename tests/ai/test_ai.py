@@ -777,6 +777,17 @@ def test_every_turn_has_the_same_tools():
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
 
 
+async def test_every_compaction_summarizes_the_chat():
+    options = OPTIONS(
+        '/ai', CHAT_ID, 'prompt', MagicMock(), lambda: False, AsyncMock(), AsyncMock(), lambda: 1
+    )
+    # A hook without a matcher runs for both manual and automatic compactions.
+    [matcher] = cast('dict', options.hooks)['PreCompact']
+    assert matcher.matcher is None
+    [hook] = matcher.hooks
+    assert await hook(MagicMock(), None, MagicMock()) == {'systemMessage': ai.COMPACT_INSTRUCTIONS}
+
+
 @pytest.mark.parametrize(
     ('chat_id', 'guest_query_id', 'public', 'inline'),
     [(USER_ID, None, False, False), (CHAT_ID, None, True, False), (CHAT_ID, 'guest', True, True)],
