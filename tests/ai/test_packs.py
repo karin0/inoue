@@ -133,10 +133,7 @@ async def test_the_list_shows_the_error_of_a_pack_that_telegram_no_longer_has(tm
 async def test_a_pack_shows_as_a_grid_that_is_drawn_once(tmp_path: Path, telegram: AsyncMock):
     tool = packs.stickers_tool(str(tmp_path), None)
     result = await run(tool, {'name': 'cats_by_bot'})
-    assert text(result) == (
-        'Cats, whose stickers the send tool sends as `cats_by_bot/<number>`. '
-        'The emoji of each: 0 🥰, 2 😭'
-    )
+    assert json.loads(text(result))['pack'] == 'cats_by_bot'
     shown = result['content'][1]
     assert shown['mimeType'] == 'image/jpeg'
     grid = Image.open(io.BytesIO(base64.b64decode(shown['data'])))
@@ -164,11 +161,6 @@ async def test_a_pack_shows_as_a_grid_that_is_drawn_once(tmp_path: Path, telegra
     assert await run(tool, {'name': 'cats_by_bot'}) == result
     assert telegram.await_count == 2
     assert len(list((tmp_path / packs.GRID_DIR).iterdir())) == 1
-
-
-async def test_a_pack_without_emoji_shows_no_list(tmp_path: Path):
-    result = await run(packs.stickers_tool(str(tmp_path), None), {'name': 'dogs_by_bot'})
-    assert text(result) == 'Dogs, whose stickers the send tool sends as `dogs_by_bot/<number>`.'
 
 
 class History:
@@ -199,6 +191,27 @@ async def test_a_note_finds_its_sticker_at_its_number_in_its_pack(tmp_path: Path
     assert json.loads(text(await run(tool, {'query': 'hug'}))) == [
         {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'note': 'Hugs'}
     ]
+
+
+async def test_a_pack_lists_its_stickers_with_their_notes_without_a_grid(
+    tmp_path: Path, telegram: AsyncMock
+):
+    tool = packs.stickers_tool(str(tmp_path), None)
+    await run(tool, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
+    await run(tool, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
+    result = await run(tool, {'name': 'cats_by_bot', 'text_only': True})
+    assert len(result['content']) == 1
+    assert json.loads(text(result)) == {
+        'pack': 'cats_by_bot',
+        'title': 'Cats',
+        'stickers': [
+            {'number': 0, 'emoji': '🥰'},
+            {'number': 1, 'emoji': None},
+            {'number': 2, 'emoji': '😭', 'note': 'crying'},
+        ],
+    }
+    telegram.assert_not_called()
+    assert not (tmp_path / packs.GRID_DIR).exists()
 
 
 async def test_a_note_of_a_sticker_that_left_its_pack_says_so(

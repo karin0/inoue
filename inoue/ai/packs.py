@@ -40,6 +40,7 @@ class StickersArgs(TypedDict):
     sticker: NotRequired[str]
     message_id: NotRequired[int]
     query: NotRequired[str]
+    text_only: NotRequired[bool]
 
 
 async def sticker(address: str) -> StickerPayload[Sticker]:
@@ -80,7 +81,7 @@ def _grid(thumbnails: list[bytes | None]) -> bytes:
     return out.getvalue()
 
 
-async def _show(cwd: str, s: StickerSet) -> ToolResult:
+async def _grid_of(cwd: str, s: StickerSet) -> bytes:
     # A pack's stickers can change, and the file name changes with them.
     digest = hashlib.sha256(' '.join(x.file_unique_id for x in s.stickers).encode()).hexdigest()
     path = Path(cwd, GRID_DIR, f'{s.name}-{digest[:16]}.jpg')
@@ -91,10 +92,22 @@ async def _show(cwd: str, s: StickerSet) -> ToolResult:
         data = await asyncio.to_thread(_grid, thumbnails)
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(data)
-    text = f'{visible(s.title)}, whose stickers the send tool sends as `{s.name}/<number>`.'
-    if emoji := ', '.join(f'{i} {x.emoji}' for i, x in enumerate(s.stickers) if x.emoji):
-        text += f' The emoji of each: {emoji}'
-    return {'content': [{'type': 'text', 'text': text}, *image(data, 'image/jpeg')['content']]}
+    return data
+
+
+async def _show(cwd: str, s: StickerSet, *, grid: bool) -> ToolResult:
+    notes = db.ai_sticker_notes_of(x.file_unique_id for x in s.stickers)
+    entries: list[Fields] = []
+    for i, x in enumerate(s.stickers):
+        entry: Fields = {'number': i, 'emoji': x.emoji}
+        if (note := notes.get(x.file_unique_id)) is not None:
+            entry['note'] = note
+        entries.append(entry)
+    listing = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
+    content = [{'type': 'text', 'text': json.dumps(listing, ensure_ascii=False)}]
+    if grid:
+        content += image(await _grid_of(cwd, s), 'image/jpeg')['content']
+    return {'content': content}
 
 
 async def _saved() -> ToolResult:
@@ -152,12 +165,13 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
     @tool(
         'stickers',
         'Without arguments, list the sticker packs that you saved. With the `name` of a '
-        'pack, such as the `pack` of a sticker, show the pack as a grid of its stickers, '
-        'each with its number. With `save`, save the pack when it is true, or remove it '
-        'from the saved packs when it is false, without showing it. With a `note` and '
-        'either a `sticker` as `<pack>/<number>` or the `message_id` of a message with a '
-        'sticker, write a note that describes the sticker, in place of its earlier one, '
-        'and with a `query`, find the stickers whose notes hold it.',
+        'pack, such as the `pack` of a sticker, list its stickers, each with its number, '
+        'emoji and note, and show them as a grid of images, each with its number, or '
+        'only list them with `text_only`. With `save`, save the pack when it is true, or '
+        'remove it from the saved packs when it is false, without showing it. With a '
+        '`note` and either a `sticker` as `<pack>/<number>` or the `message_id` of a '
+        'message with a sticker, write a note that describes the sticker, in place of its '
+        'earlier one, and with a `query`, find the stickers whose notes hold it.',
         StickersArgs,
     )
     async def stickers(args: StickersArgs) -> ToolResult:
@@ -168,8 +182,9 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
                 return await note(await of_message(id), text)
             case {'query': str(query)} if len(args) == 1:
                 return await _noted(query)
-            case {'name': str(name)} if len(args) == 1:
-                return await _show(cwd, await bot.get_sticker_set(name))
+            case {'name': str(name)} if args.keys() <= {'name', 'text_only'}:
+                s = await bot.get_sticker_set(name)
+                return await _show(cwd, s, grid=not args.get('text_only'))
             case {'name': str(name), 'save': True} if len(args) == 2:
                 s = await bot.get_sticker_set(name)
                 if not db.add_ai_sticker_pack(s.name):
@@ -183,8 +198,8 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
                 return await _saved()
             case _:
                 return error(
-                    'Give nothing, a `name` with an optional `save`, a `note` with a '
-                    '`sticker` or a `message_id`, or a `query`.'
+                    'Give nothing, a `name` with an optional `text_only` or `save`, a `note` '
+                    'with a `sticker` or a `message_id`, or a `query`.'
                 )
 
     return stickers

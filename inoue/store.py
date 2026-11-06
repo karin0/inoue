@@ -1,4 +1,5 @@
 import atexit
+import json
 import logging
 
 from sqlite3 import connect
@@ -391,6 +392,16 @@ class DataStore:
             'WHERE instr(lower(note), lower(?)) ORDER BY rowid;',
             (query,),
         ).fetchall()
+
+    def ai_sticker_notes_of(self, file_unique_ids: Iterable[str]) -> dict[str, str]:
+        '''The note of each sticker of `file_unique_ids` that has one.'''
+        return dict(
+            self.conn.execute(
+                'SELECT file_unique_id, note FROM AiStickerNote '
+                'WHERE file_unique_id IN (SELECT value FROM json_each(?));',
+                (json.dumps(list(file_unique_ids)),),
+            ).fetchall()
+        )
 
     def save_message(self, chat_id: int, message_id: int, thread_id: int, data: str):
         with self.conn:
