@@ -16,10 +16,48 @@ def escape_pre(s: str) -> str:
 type Content = tuple[str, str | None]
 
 
-# Format characters render as nothing, so dropping them leaves a model reading
-# the text a person sees.
+def _tags(s: str) -> str:
+    return ''.join(chr(0xE0000 + ord(c)) for c in s)
+
+
+# Tag characters spell ASCII that a model reads and a person cannot see, so they
+# survive only in the subdivision flags that platforms render.
+_FLAG = re.compile(f'(\U0001f3f4(?:{'|'.join(map(_tags, ('gbeng', 'gbsct', 'gbwls')))})\U000e007f)')
+
+# Format characters that join, shape, or show up as glyphs.
+_SHOWN_FORMAT = frozenset(
+    map(
+        chr,
+        (
+            *range(0x600, 0x606),
+            0x6DD,
+            0x70F,
+            0x890,
+            0x891,
+            0x8E2,
+            0x180E,
+            0x200C,
+            0x200D,
+            0x110BD,
+            0x110CD,
+            *range(0x13430, 0x13440),
+            *range(0x1BCA0, 0x1BCA4),
+            *range(0x1D173, 0x1D17B),
+        ),
+    )
+)
+
+
+def _drop_hidden_format(s: str) -> str:
+    return ''.join(c for c in s if c in _SHOWN_FORMAT or unicodedata.category(c) != 'Cf')
+
+
+# Every other format character renders as nothing, so dropping them leaves a
+# model reading the text a person sees.
 def visible(s: str) -> str:
-    return ''.join(c for c in s if unicodedata.category(c) != 'Cf')
+    parts = _FLAG.split(s)
+    parts[::2] = map(_drop_hidden_format, parts[::2])
+    return ''.join(parts)
 
 
 def tilde(path: str | Path) -> str:
