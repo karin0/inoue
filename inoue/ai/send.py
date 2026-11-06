@@ -118,8 +118,7 @@ def react_tool(
     @tool(
         'react',
         'React to a message of the chat by its `message_id`, or to the message of the turn '
-        'without it, with an `emoji`, or take your reaction away without one. A turn may '
-        'answer with reactions alone, such as to a message that needs no words.',
+        'without it, with an `emoji`, or take your reaction away without one.',
         ReactArgs,
     )
     async def react_(args: ReactArgs) -> ToolResult:

@@ -157,8 +157,7 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
         'from the saved packs when it is false, without showing it. With a `note` and '
         'either a `sticker` as `<pack>/<number>` or the `message_id` of a message with a '
         'sticker, write a note that describes the sticker, in place of its earlier one, '
-        'and with a `query`, find the stickers whose notes hold it. Write a note when '
-        'you see a sticker, so that you find it later by what it shows and means.',
+        'and with a `query`, find the stickers whose notes hold it.',
         StickersArgs,
     )
     async def stickers(args: StickersArgs) -> ToolResult:
