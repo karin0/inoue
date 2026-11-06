@@ -228,7 +228,7 @@ def _options(
             tools=[
                 *chat_tools,
                 send_tool(cwd, chat_id, history, shell_allowed, send),
-                stickers_tool(CWD),
+                stickers_tool(CWD, history),
             ],
         ),
     }

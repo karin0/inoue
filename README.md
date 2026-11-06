@@ -180,7 +180,8 @@ Edit tools, and run commands through
 `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
 they send a file of the host, the media of a message or a sticker, which
 `inoue/ai/packs.py` shows by its pack, and react to a message with an emoji. The `AiStickerPack` table keeps the packs that Claude saves for
-every chat. The tools stay the same in every
+every chat, and `AiStickerNote` keeps the note that Claude writes about a sticker,
+which the stickers tool searches, by its unique id and its pack. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
 files are written, and a file outside the session's directory is read or sent, only in the private chat
 of `USER_ID` with the bot, where nobody else writes, and in a turn whose text starts with `!` or

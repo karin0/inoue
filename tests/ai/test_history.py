@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from telegram import Message
+from telegram import Message, Sticker
 from telethon.tl.types import InputPeerUser
 
 from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
@@ -446,7 +446,6 @@ async def test_an_entry_shows_the_duration_of_a_voice_message_or_a_video(
     ('extra', 'kind', 'file_id'),
     [
         ({'photo': [photo('small', 1), photo('big', 4)]}, PhotoPayload, 'big'),
-        ({'sticker': STICKER}, StickerPayload, 's'),
         ({'voice': {'file_id': 'v', 'file_unique_id': 'v', 'duration': 1}}, VoicePayload, 'v'),
     ],
 )
@@ -457,6 +456,14 @@ async def test_the_media_of_a_message_is_sent_again_by_its_file_id(
     media = await history.Record(USER_ID, 0, None).payload(1)
     assert type(media) is kind
     assert media.content == file_id
+
+
+async def test_a_sticker_is_sent_again_with_its_pack_and_its_unique_id():
+    receive(message(1) | {'sticker': STICKER | {'set_name': 'cats_by_bot'}})
+    media = await history.Record(USER_ID, 0, None).payload(1)
+    assert isinstance(media, StickerPayload)
+    assert isinstance(s := media.content, Sticker)
+    assert (s.file_id, s.file_unique_id, s.set_name) == ('s', 's', 'cats_by_bot')
 
 
 async def test_only_media_that_the_bot_api_sends_by_its_file_id_is_sent_again():

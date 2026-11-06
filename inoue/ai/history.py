@@ -28,7 +28,7 @@ from telegram import (
 )
 from telegram.constants import MessageType
 
-from bot import bot, download
+from bot import StickerPayload, bot, download
 from bot.payload import ALL_PAYLOAD
 from inoue.db import db
 from inoue.env import USER_ID
@@ -237,6 +237,9 @@ class Record:
         if (a := attachment(self._message(message_id))) is None:
             raise ValueError(f'Message {message_id} has no media.')
         kind, f = a
+        # A sticker keeps its pack and its unique id, which the stickers tool reads.
+        if isinstance(f, Sticker):
+            return StickerPayload(f)
         if (cls := ALL_PAYLOAD.get(kind)) is None:
             raise ValueError(f'The {kind} of message {message_id} cannot be sent.')
         return cls(f.file_id)

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
 from PIL import Image, ImageDraw, ImageFont
+from telegram import Sticker
 from telegram.error import TelegramError
 
 from bot import StickerPayload, bot, download
@@ -20,7 +21,9 @@ from .chat_tools import ToolResult, error, image
 
 if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
-    from telegram import Sticker, StickerSet
+    from telegram import StickerSet
+
+    from .chat_tools import Fields, History
 
 GRID_DIR = 'stickers'
 CELL = 96
@@ -33,6 +36,10 @@ COLUMNS = 10
 class StickersArgs(TypedDict):
     name: NotRequired[str]
     save: NotRequired[bool]
+    note: NotRequired[str]
+    sticker: NotRequired[str]
+    message_id: NotRequired[int]
+    query: NotRequired[str]
 
 
 async def sticker(address: str) -> StickerPayload[Sticker]:
@@ -101,29 +108,84 @@ async def _saved() -> ToolResult:
     return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
 
-def stickers_tool(cwd: str) -> SdkMcpTool[StickersArgs]:
+async def _noted(query: str) -> ToolResult:
+    notes = db.ai_sticker_notes(query)
+
+    async def pack(name: str) -> StickerSet | TelegramError:
+        try:
+            return await bot.get_sticker_set(name)
+        except TelegramError as e:
+            return e
+
+    names = list({name: None for _, name, _ in notes})
+    packs = dict(zip(names, await asyncio.gather(*map(pack, names)), strict=True))
+    entries: list[Fields] = []
+    for unique_id, name, note in notes:
+        match packs[name]:
+            case TelegramError() as e:
+                entries.append({'pack': name, 'note': note, 'error': str(e)})
+            case s:
+                found = [(i, x) for i, x in enumerate(s.stickers) if x.file_unique_id == unique_id]
+                if not found:
+                    entries.append({'pack': name, 'note': note, 'error': 'gone from its pack'})
+                for i, x in found:
+                    entries.append({'sticker': f'{s.name}/{i}', 'emoji': x.emoji, 'note': note})
+    return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
+
+
+def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]:
+    async def of_message(message_id: int) -> Sticker:
+        if history is None:
+            raise ValueError('This chat has no history to read.')
+        match await history.payload(message_id):
+            case StickerPayload(content=Sticker() as s):
+                return s
+            case _:
+                raise ValueError(f'Message {message_id} has no sticker.')
+
+    async def note(s: Sticker, text: str) -> ToolResult:
+        if s.set_name is None:
+            raise ValueError('The sticker belongs to no pack.')
+        db.set_ai_sticker_note(s.file_unique_id, s.set_name, text)
+        return {'content': [{'type': 'text', 'text': 'Noted.'}]}
+
     @tool(
         'stickers',
-        'Without `name`, list the sticker packs that you saved. With the `name` of a pack, '
-        'such as the `pack` of a sticker, show the pack as a grid of its stickers, each '
-        'with its number. With `save`, save the pack when it is true, or remove it from '
-        'the saved packs when it is false, without showing it.',
+        'Without arguments, list the sticker packs that you saved. With the `name` of a '
+        'pack, such as the `pack` of a sticker, show the pack as a grid of its stickers, '
+        'each with its number. With `save`, save the pack when it is true, or remove it '
+        'from the saved packs when it is false, without showing it. With a `note` and '
+        'either a `sticker` as `<pack>/<number>` or the `message_id` of a message with a '
+        'sticker, write a note that describes the sticker, in place of its earlier one, '
+        'and with a `query`, find the stickers whose notes hold it. Write a note when '
+        'you see a sticker, so that you find it later by what it shows and means.',
         StickersArgs,
     )
     async def stickers(args: StickersArgs) -> ToolResult:
-        if (name := args.get('name')) is None:
-            return await _saved()
-        match args.get('save'):
-            case None:
+        match args:
+            case {'note': str(text), 'sticker': str(address)} if len(args) == 2:
+                return await note((await sticker(address)).content, text)
+            case {'note': str(text), 'message_id': int(id)} if len(args) == 2:
+                return await note(await of_message(id), text)
+            case {'query': str(query)} if len(args) == 1:
+                return await _noted(query)
+            case {'name': str(name)} if len(args) == 1:
                 return await _show(cwd, await bot.get_sticker_set(name))
-            case True:
+            case {'name': str(name), 'save': True} if len(args) == 2:
                 s = await bot.get_sticker_set(name)
                 if not db.add_ai_sticker_pack(s.name):
                     return error(f'{s.name} is already saved.')
                 return {'content': [{'type': 'text', 'text': f'Saved {visible(s.title)}.'}]}
-            case False:
+            case {'name': str(name), 'save': False} if len(args) == 2:
                 if not db.delete_ai_sticker_pack(name):
                     return error(f'{name} is not saved.')
                 return {'content': [{'type': 'text', 'text': f'Removed {name}.'}]}
+            case _ if not args:
+                return await _saved()
+            case _:
+                return error(
+                    'Give nothing, a `name` with an optional `save`, a `note` with a '
+                    '`sticker` or a `message_id`, or a `query`.'
+                )
 
     return stickers

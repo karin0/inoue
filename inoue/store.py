@@ -82,6 +82,12 @@ class DataStore:
                     name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE
                 );
 
+                CREATE TABLE IF NOT EXISTS AiStickerNote (
+                    file_unique_id TEXT PRIMARY KEY NOT NULL,
+                    pack           TEXT NOT NULL,
+                    note           TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS Message (
                     chat_id    INTEGER NOT NULL,
                     message_id INTEGER NOT NULL,
@@ -368,6 +374,23 @@ class DataStore:
         with self.conn:
             r = self.conn.execute('DELETE FROM AiStickerPack WHERE name = ?;', (name,))
             return r.rowcount > 0
+
+    def set_ai_sticker_note(self, file_unique_id: str, pack: str, note: str):
+        with self.conn:
+            self.conn.execute(
+                'INSERT OR REPLACE INTO AiStickerNote (file_unique_id, pack, note) '
+                'VALUES (?, ?, ?);',
+                (file_unique_id, pack, note),
+            )
+
+    def ai_sticker_notes(self, query: str) -> list[tuple[str, str, str]]:
+        '''The file unique id, the pack and the note of each sticker whose note
+        holds `query`, in any case of ASCII letters.'''
+        return self.conn.execute(
+            'SELECT file_unique_id, pack, note FROM AiStickerNote '
+            'WHERE instr(lower(note), lower(?)) ORDER BY rowid;',
+            (query,),
+        ).fetchall()
 
     def save_message(self, chat_id: int, message_id: int, thread_id: int, data: str):
         with self.conn:
