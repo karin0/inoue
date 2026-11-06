@@ -73,11 +73,13 @@ class FakeClient:
     '''Answers each turn after `gate` opens, and fails a turn whose text is
     "fail". `texts` records the text of each turn, or the prompt itself when it is
     a command. `/compact` compacts when `compacts` is set, and a turn whose text
-    is "full" compacts as the CLI does when the context fills up.'''
+    is "full" compacts as the CLI does when the context fills up. The context
+    holds `tokens` of messages besides `fixed` tokens of system prompt.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
     tokens = 0
+    fixed = 0
     compacts = True
 
     def __init__(self, options: ClaudeAgentOptions):
@@ -121,8 +123,17 @@ class FakeClient:
             errors=['boom'] if failed else None,
         )
 
-    async def get_context_usage(self) -> dict[str, float]:
-        return {'totalTokens': self.tokens, 'maxTokens': 1000, 'percentage': self.tokens / 10}
+    async def get_context_usage(self) -> dict[str, object]:
+        categories = [{'name': 'System prompt', 'tokens': self.fixed}]
+        if self.tokens:
+            categories.append({'name': 'Messages', 'tokens': self.tokens})
+        total = self.fixed + self.tokens
+        return {
+            'categories': categories,
+            'totalTokens': total,
+            'maxTokens': 1000,
+            'percentage': total / 10,
+        }
 
     async def disconnect(self):
         self.disconnected = True
@@ -247,10 +258,12 @@ async def test_an_idle_session_warns_when_it_fails_to_compact(
     assert [r.levelname for r in caplog.records if 'not compacted' in r.getMessage()] == ['WARNING']
 
 
-async def test_an_idle_session_with_a_small_context_closes_without_compacting(
+async def test_an_idle_session_with_few_messages_closes_without_compacting(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(FakeClient, 'fixed', ai.COMPACT_TOKENS + 1)
+    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS)
     await ask('a')
     await settle()
     assert clients[0].texts == ['a']

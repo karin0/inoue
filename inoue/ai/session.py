@@ -15,6 +15,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    ContextUsageResponse,
     ResultMessage,
     SystemMessage,
     TextBlock,
@@ -59,9 +60,10 @@ CLAUDE = shutil.which('claude')
 CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd)
 
 # The prompt cache lives for an hour, so a session closed before then compacts
-# its context on cached reads.
+# its context on cached reads. Only the messages count, since compacting leaves
+# the system prompt and the tools as they are.
 IDLE_SECS = 55 * 60
-COMPACT_TOKENS = 20_000
+COMPACT_TOKENS = 150_000
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
@@ -293,6 +295,11 @@ async def _turn(
     raise RuntimeError('Claude Code ended the turn without a result')
 
 
+def _message_tokens(usage: ContextUsageResponse) -> int:
+    # The CLI leaves out a category that has no tokens.
+    return sum(c['tokens'] for c in usage['categories'] if c['name'] == 'Messages')
+
+
 async def _compact(client: ClaudeSDKClient, cause: str) -> str | None:
     '''Returns the result of the turn when it did not compact. The CLI reports a
     failed compaction, such as one over the usage limit, only in the transcript.'''
@@ -490,7 +497,7 @@ class Session:
         try:
             if (
                 compact
-                and (await client.get_context_usage())['totalTokens'] > COMPACT_TOKENS
+                and _message_tokens(await client.get_context_usage()) > COMPACT_TOKENS
                 and (result := await _compact(client, 'idle')) is not None
             ):
                 log.warning('ai: %s: not compacted: %r', self._id, result)

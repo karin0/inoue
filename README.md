@@ -234,8 +234,9 @@ exits.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session idle for
-most of the prompt cache's hour compacts a large context while the cache still
-holds it and closes, so the next turn resumes from the summary.
+most of the prompt cache's hour compacts its messages while the cache still holds
+them and closes, so the next turn resumes from the summary, if the messages are
+large enough that reading them uncached would cost more than losing their detail.
 
 Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:
