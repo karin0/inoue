@@ -213,7 +213,7 @@ async def test_turns_of_a_session_wait_for_the_previous_answer(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     # A turn reads the transcript in a thread, which `spin` does not wait for.
-    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {})))
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
     FakeClient.gate.clear()
     first = asyncio.create_task(ask('a'))
     second = asyncio.create_task(ask('b'))
@@ -473,7 +473,7 @@ async def test_missed_leaves_out_the_message_that_reply_to_holds(
     assert 'missed' not in prompt
 
 
-async def test_a_turn_refers_to_the_messages_that_the_context_holds_and_misses_no_answer(
+async def test_a_turn_refers_to_what_the_context_holds_and_misses_no_answer(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
 ):
     monkeypatch.setattr(ai, 'mtproto', FakeMtproto())
@@ -504,6 +504,10 @@ async def test_a_turn_refers_to_the_messages_that_the_context_holds_and_misses_n
     prompt = json.loads(clients[0].prompts[1])
     assert prompt['reply_to'] == {'id': a.message_id + 2, 'answer_to': a.message_id}
     assert prompt['missed'] == [{'id': a.message_id + 1}]
+    assert {'chat', 'bot'} <= json.loads(first).keys()
+    assert {'chat', 'bot'}.isdisjoint(prompt)
+    assert prompt['message'] == {'id': msg.message_id, 'text': 'b'}
+    assert 'appear only when they differ' in ai.system_prompt(msg)
 
 
 async def test_a_failed_turn_leaves_the_missed_messages_for_the_next(

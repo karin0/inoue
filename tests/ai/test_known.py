@@ -89,3 +89,62 @@ def test_a_session_without_a_transcript_knows_nothing(
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
     m = {'id': 9, 'from': ALICE, 'text': 'hi'}
     assert Known.read(SESSION, str(tmp_path)).fold(m) == m
+
+
+CHAT = {'type': 'private', 'peer': OWNER}
+ME = {'name': 'Bot', 'username': 'bot'}
+
+
+@pytest.fixture
+def context(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        (
+            'user',
+            prompt(chat={'type': 'old'}, bot=ME, message={'id': 1, 'from': ALICE, 'text': 'a'}),
+        ),
+        COMPACT,
+        ('user', prompt(chat=CHAT, bot=ME, message={'id': 20, 'from': OWNER, 'text': 'x'})),
+        ('assistant', answer('X')),
+        ('user', prompt(message={'id': 21, 'text': 'y'})),
+        ('assistant', answer('Y')),
+    )
+    return Known.read(SESSION, str(tmp_path))
+
+
+def test_a_prompt_leaves_out_the_chat_bot_and_sender_that_the_context_holds(context: Known):
+    message = {'id': 22, 'from': OWNER, 'text': 'z'}
+    assert context.trim({'chat': CHAT, 'bot': ME, 'message': message, 'shell': True}) == {
+        'message': {'id': 22, 'text': 'z'},
+        'shell': True,
+    }
+
+
+def test_a_prompt_gives_the_chat_bot_and_sender_that_changed(context: Known):
+    renamed = {**ME, 'name': 'Renamed'}
+    message = {'id': 22, 'from': ALICE, 'text': 'z'}
+    prompt = {'chat': {'type': 'group', 'title': 'g'}, 'bot': renamed, 'message': message}
+    assert context.trim(prompt) == prompt
+
+
+def test_the_message_of_a_prompt_without_its_sender_is_held(context: Known):
+    assert context.fold({'id': 21, 'from': OWNER, 'text': 'y'}) == {'id': 21}
+    assert context.fold({'id': 22, 'from': BOT, 'text': 'Y'}) == {'id': 22, 'answer_to': 21}
+
+
+def test_a_compaction_drops_the_chat_bot_and_sender_it_summarized(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(chat=CHAT, bot=ME, message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        COMPACT,
+    )
+    p = {'chat': CHAT, 'bot': ME, 'message': {'id': 2, 'from': OWNER, 'text': 'b'}}
+    assert Known.read(SESSION, str(tmp_path)).trim(p) == p

@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 BOT_ID = 7
 OWNER = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
 BOT = {'id': BOT_ID, 'is_bot': True, 'first_name': 'Bot', 'username': 'the_bot'}
-NOTHING = Known({}, {})
+NOTHING = Known({}, {}, {}, None)
 
 
 @pytest.fixture(autouse=True)
@@ -200,7 +200,7 @@ async def test_the_chat_tool_reads_the_sender_of_a_message():
 
 async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
     receive(message(1, 'a'), message(2, 'b'))
-    assert (await read({}, known=Known({}, {1: ('a', None)})))[0] == {'id': 1}
+    assert (await read({}, known=Known({}, {1: ('a', None)}, {}, None)))[0] == {'id': 1}
 
 
 async def test_the_chat_tool_fails_on_a_missing_message():
@@ -398,7 +398,7 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     tool = send_tool(str(tmp_path), USER_ID, None, lambda: False, deliver)
     result = await tool.handler({'path': 'a.webp'})
     described = json.loads(result['content'][0]['text'])
-    known = Known({}, {id: (text, media) for id, text, media in _messages(described)})
+    known = Known({}, {id: (text, media) for id, text, media in _messages(described)}, {}, None)
     assert await read({}, known=known) == [{'id': 2}]
 
 

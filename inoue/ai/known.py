@@ -10,11 +10,14 @@ if TYPE_CHECKING:
 
     from .mtproto import Fields
 
+_CONTEXT = ('chat', 'bot')
+
 
 @dataclass(frozen=True, slots=True)
 class Known:
     '''The messages of a chat that the context of a session holds, which a
-    prompt or a tool result gives again by reference.
+    prompt or a tool result gives again by reference, and the fields of the
+    prompts that a prompt leaves out while they stay the same.
 
     The session's transcript is the record of its context, and the SDK reads
     from it only what follows the last compaction, which replaces everything
@@ -24,11 +27,17 @@ class Known:
     answers: Mapping[str, int]
     # The text and the media of each message by its id.
     messages: Mapping[int, tuple[object, object]]
+    # The latest `chat` and `bot` of the prompts.
+    context: Mapping[str, object]
+    # The latest sender of a prompt's message.
+    sender: object
 
     @classmethod
     def read(cls, session_id: str, cwd: str) -> Known:
         answers: dict[str, int] = {}
         messages: dict[int, tuple[object, object]] = {}
+        context: dict[str, object] = {}
+        sender: object = None
         answered: object = None
         for m in get_session_messages(session_id, cwd):
             content = m.message['content']
@@ -41,9 +50,23 @@ class Known:
                 if isinstance(o, dict) and isinstance(prompt := o.get('message'), dict):
                     # The prompts of earlier versions name no id.
                     answered = prompt.get('id')
+                    context.update((k, o[k]) for k in _CONTEXT if k in o)
+                    if 'from' in prompt:
+                        sender = prompt['from']
+                    # A message without its sender is still in full.
+                    if isinstance(answered, int):
+                        messages[answered] = (prompt.get('text'), prompt.get('media'))
                 for id, text, media in _messages(o):
                     messages[id] = (text, media)
-        return cls(answers, messages)
+        return cls(answers, messages, context, sender)
+
+    def trim(self, prompt: Fields) -> Fields:
+        '''`prompt` without the `chat`, `bot` and sender that the context holds.'''
+        fields = {k: v for k, v in prompt.items() if k not in self.context or self.context[k] != v}
+        message = cast('Fields', prompt['message'])
+        if message['from'] == self.sender:
+            fields['message'] = {k: v for k, v in message.items() if k != 'from'}
+        return fields
 
     def fold(self, m: Fields) -> Fields:
         '''`m` by reference when the context holds it, or else `m` itself.'''

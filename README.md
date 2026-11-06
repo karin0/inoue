@@ -226,8 +226,9 @@ the id of the copy.
 
 A message that the session's context already holds appears again as only its
 id, and an answer of the bot as its id and the id of the message it answered,
-while a message whose text or media has changed since appears in full. inoue
-finds these messages in every turn by reading the session's transcript through
+while a message whose text or media has changed since appears in full. A prompt
+likewise leaves out its chat, the bot and the sender of its message while they
+equal the latest ones that the context holds. inoue finds these in every turn by reading the session's transcript through
 claude-agent-sdk, since the CLI decides what a compaction keeps.
 
 Each command runs in a transient systemd user scope with a time limit, so systemd
