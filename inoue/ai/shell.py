@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 import time
 import uuid
@@ -12,7 +13,7 @@ from inoue.log import log
 from inoue.text import tilde
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool
 
@@ -104,13 +105,14 @@ async def _read(stream: asyncio.StreamReader, out: Output):
         out.add(chunk)
 
 
-async def run(command: str, secs: int, cwd: str) -> str:
+async def run(command: str, secs: int, cwd: str, env: Mapping[str, str]) -> str:
     '''Runs `command` until its shell exits, and then stops every process it
     left behind.'''
     unit = f'{ME_LOWER}-shell-{uuid.uuid4()}'
     proc = await asyncio.create_subprocess_exec(
         *scope_argv(unit, secs, command),
         cwd=cwd,
+        env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
@@ -141,7 +143,11 @@ def _result(text: str, *, error: bool = False) -> dict[str, Any]:
     return {'content': [{'type': 'text', 'text': text}], 'is_error': error}
 
 
-def shell_tool(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> SdkMcpTool[ShellArgs]:
+def shell_tool(
+    cwd: str, chat_id: int, session_id: str, allowed: Callable[[], bool]
+) -> SdkMcpTool[ShellArgs]:
+    env = {**os.environ, 'INOUE_AI_SESSION_ID': session_id}
+
     @tool(
         'shell',
         'Run a bash command on the host in your working directory, with stdin closed, and '
@@ -162,12 +168,14 @@ def shell_tool(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> SdkMcpToo
         if not 0 < secs <= MAX_SECS:
             return _result(f'timeout must be between 1 and {MAX_SECS}.', error=True)
         t0 = time.monotonic()
-        out = await run(command, secs, cwd)
+        out = await run(command, secs, cwd, env)
         log.info('shell: %d: %s (%.1fs)\n%s', chat_id, command, time.monotonic() - t0, out)
         return _result(out)
 
     return shell
 
 
-def server(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> McpSdkServerConfig:
-    return create_sdk_mcp_server(SERVER, tools=[shell_tool(cwd, chat_id, allowed)])
+def server(
+    cwd: str, chat_id: int, session_id: str, allowed: Callable[[], bool]
+) -> McpSdkServerConfig:
+    return create_sdk_mcp_server(SERVER, tools=[shell_tool(cwd, chat_id, session_id, allowed)])

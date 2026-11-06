@@ -1,4 +1,5 @@
 import asyncio
+import os
 
 from typing import TYPE_CHECKING
 
@@ -26,14 +27,16 @@ def stopped(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 async def test_the_output_merges_both_streams_and_ends_with_the_status(stopped: list[str]):
-    out = await shell.run('echo out; echo err >&2; exit 3', 5, '/')
+    out = await shell.run('echo out; echo err >&2; exit 3', 5, '/', os.environ)
     assert out == 'out\nerr\n\n[exit status 3]'
     assert len(stopped) == 1
 
 
 async def test_a_long_output_keeps_its_head_and_tail(stopped: list[str]):
     n = shell.KEEP_BYTES
-    out = await shell.run(f'printf a%.0s $(seq {n}); printf b%.0s $(seq {n + 7}); printf c', 5, '/')
+    out = await shell.run(
+        f'printf a%.0s $(seq {n}); printf b%.0s $(seq {n + 7}); printf c', 5, '/', os.environ
+    )
     head, tail = out.split('\n[8 bytes omitted]\n')
     assert head == 'a' * n
     assert tail == 'b' * (n - 1) + 'c\n[exit status 0]'
@@ -44,12 +47,12 @@ async def test_a_hung_command_times_out_and_is_stopped(
 ):
     monkeypatch.setattr(shell, 'GRACE_SECS', 0.1)
     with pytest.raises(TimeoutError):
-        await shell.run('exec sleep 30', 0, '/')
+        await shell.run('exec sleep 30', 0, '/', os.environ)
     assert len(stopped) == 1
 
 
 async def test_a_cancelled_turn_stops_the_command(stopped: list[str]):
-    task = asyncio.create_task(shell.run('exec sleep 30', 5, '/'))
+    task = asyncio.create_task(shell.run('exec sleep 30', 5, '/', os.environ))
     await asyncio.sleep(0.2)
     task.cancel()
     async with asyncio.timeout(2):
@@ -68,7 +71,7 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
     stopped: list[str], tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
     allowed = False
-    tool = shell.shell_tool(str(tmp_path), 42, lambda: allowed)
+    tool = shell.shell_tool(str(tmp_path), 42, 'sid', lambda: allowed)
     refused = await tool.handler({'command': 'touch x'})
     assert refused['is_error']
     assert not (tmp_path / 'x').exists()
@@ -85,6 +88,12 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
 
 @pytest.mark.parametrize('secs', [0, shell.MAX_SECS + 1])
 async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs: int):
-    tool = shell.shell_tool('/', 42, lambda: True)
+    tool = shell.shell_tool('/', 42, 'sid', lambda: True)
     assert (await tool.handler({'command': 'true', 'timeout': secs}))['is_error']
     assert stopped == []
+
+
+async def test_a_command_sees_the_id_of_its_session(stopped: list[str]):
+    tool = shell.shell_tool('/', 42, 'sid', lambda: True)
+    out = await tool.handler({'command': 'echo "$INOUE_AI_SESSION_ID"'})
+    assert out['content'][0]['text'] == 'sid\n\n[exit status 0]'

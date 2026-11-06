@@ -350,7 +350,9 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
 ):
     prompts: list[str] = []
 
-    def options(_cwd: str, _chat_id: int, prompt: str, *_: object) -> ClaudeAgentOptions:
+    def options(
+        _cwd: str, _chat_id: int, _session_id: str, prompt: str, *_: object
+    ) -> ClaudeAgentOptions:
         prompts.append(prompt)
         return ClaudeAgentOptions()
 
@@ -590,6 +592,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     def options(
         _cwd: str,
         _chat_id: int,
+        _session_id: str,
         _prompt: str,
         _history: object,
         shell_allowed: Callable[[], bool],
@@ -640,6 +643,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
     def options(
         _cwd: str,
         _chat_id: int,
+        _session_id: str,
         _prompt: str,
         _history: object,
         _allowed: object,
@@ -669,6 +673,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
     def options(
         _cwd: str,
         _chat_id: int,
+        _session_id: str,
         _prompt: str,
         _history: object,
         _allowed: object,
@@ -778,7 +783,15 @@ def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
 
 def test_every_turn_has_the_same_tools():
     options = OPTIONS(
-        '/ai', CHAT_ID, 'prompt', MagicMock(), lambda: False, AsyncMock(), AsyncMock(), lambda: 1
+        '/ai',
+        CHAT_ID,
+        'sid',
+        'prompt',
+        MagicMock(),
+        lambda: False,
+        AsyncMock(),
+        AsyncMock(),
+        lambda: 1,
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read']
@@ -797,7 +810,15 @@ def test_every_turn_has_the_same_tools():
 
 async def test_every_compaction_summarizes_the_chat():
     options = OPTIONS(
-        '/ai', CHAT_ID, 'prompt', MagicMock(), lambda: False, AsyncMock(), AsyncMock(), lambda: 1
+        '/ai',
+        CHAT_ID,
+        'sid',
+        'prompt',
+        MagicMock(),
+        lambda: False,
+        AsyncMock(),
+        AsyncMock(),
+        lambda: 1,
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']

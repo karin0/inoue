@@ -189,6 +189,7 @@ def system_prompt(msg: Message) -> str:
 def _options(
     cwd: str,
     chat_id: int,
+    session_id: str,
     prompt: str,
     history: History | None,
     shell_allowed: Callable[[], bool],
@@ -199,7 +200,7 @@ def _options(
     # The tools stay the same in every turn, which keeps the prompt cache valid.
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
     servers: dict[str, McpServerConfig] = {
-        shell.SERVER: shell.server(cwd, chat_id, shell_allowed),
+        shell.SERVER: shell.server(cwd, chat_id, session_id, shell_allowed),
         SERVER: create_sdk_mcp_server(
             SERVER,
             tools=[
@@ -398,17 +399,6 @@ class Session:
         self._shell = False
         self._reply: Reply | None = None
         self._latest: int | None = None
-        self._history = history = _history(*key)
-        self._options = _options(
-            cwd,
-            key[0],
-            prompt,
-            history,
-            lambda: self._shell,
-            self._send,
-            self.known,
-            self._answered,
-        )
         if (row := db.get_ai_session(*key)) is None:
             sid = str(uuid.uuid4())
             db.add_ai_session(*key, sid)
@@ -417,6 +407,18 @@ class Session:
             sid, _ = row
             self._resume = True
         self._id = sid
+        self._history = history = _history(*key)
+        self._options = _options(
+            cwd,
+            key[0],
+            sid,
+            prompt,
+            history,
+            lambda: self._shell,
+            self._send,
+            self.known,
+            self._answered,
+        )
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
         self._idle: asyncio.Task | None = None

@@ -231,7 +231,9 @@ claude-agent-sdk, since the CLI decides what a compaction keeps.
 Each command runs in a transient systemd user scope with a time limit, so systemd
 kills every process it started, including those started with `setsid`, even when
 inoue has crashed, and inoue stops the scope as soon as the command's shell
-exits.
+exits. A command finds the ID of its session, which `claude --resume` takes, in
+`INOUE_AI_SESSION_ID`, so a tool such as a GitHub client can record which session
+ran it.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session idle for
