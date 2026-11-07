@@ -34,6 +34,7 @@ TOOLS = tuple(
         'profile',
         'react',
         'read',
+        'schedule',
         'send',
         'stickers',
         'transcript',

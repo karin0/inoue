@@ -245,9 +245,28 @@ allows it with a button that the bot sends when Claude first asks for it. The
 replaces the first one, or until the session ends with `/clear`. The other chats
 lack these tools, since their members could read what the session reads.
 
+These sessions also run turns without a message, whose prompt gives their cause
+and the time. Through `inoue/ai/schedule.py`, Claude sets, lists and cancels
+tasks of its topic, each of which starts a turn of its own at its time. The
+`AiTask` table keeps a task by the Unix time it falls due, so a change of the
+host's time zone moves no task, and a task that fell due while inoue was stopped
+runs once inoue starts. A session idle for most of the prompt cache's hour wakes
+for a turn while the cache still holds its context. Such a turn sends no status
+message, so the chat sees only what Claude writes and sends, and its texts reply
+to no message unless they start with `[[reply_to:<id>]]`. After each message of
+`USER_ID`, only a fixed number of wakes, and of tasks that a turn without a
+message sets, may run, where such a task counts once it is set, so a loop of
+turns that Claude keeps alive ends. The count and the wakes live in memory, and
+inoue restarts the count when it starts. A task that a turn about a message of
+`USER_ID` sets carries the intent of `USER_ID`, so it counts against no limit,
+and when its turn fails, the bot sends its note to the chat instead. The wakes
+and the tasks that count also wait until a quota window resets while the CLI
+reports a status other than `allowed` for it, or 80% of it used, since the
+status turns into a warning at a point that is not published.
+
 A message that the session's context already holds appears again as only its
 id, and an answer of the bot as its id and the id of the message it answered,
-while a message whose text or media has changed since appears in full. A prompt
+or its id alone when its turn answered no message, while a message whose text or media has changed since appears in full. A prompt
 likewise leaves out its chat, the bot and the sender of its message while they
 equal the latest ones that the context holds. inoue finds these in every turn by reading the session's transcript through
 claude-agent-sdk, since the CLI decides what a compaction keeps.
@@ -261,8 +280,8 @@ ran it.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session idle for
-most of the prompt cache's hour compacts its messages while the cache still holds
-them and closes, so the next turn resumes from the summary, if the messages are
+most of the prompt cache's hour that does not wake compacts its messages while
+the cache still holds them and closes, so the next turn resumes from the summary, if the messages are
 large enough that reading them uncached would cost more than losing their detail.
 Every compaction summarizes the chat under headings that inoue gives through a
 PreCompact hook in place of Claude Code's headings for coding, and the summary

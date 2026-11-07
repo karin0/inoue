@@ -9,6 +9,8 @@ import shutil
 import time
 import uuid
 
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -18,6 +20,7 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     ContextUsageResponse,
     HookMatcher,
+    RateLimitEvent,
     ResultMessage,
     SystemMessage,
     TextBlock,
@@ -25,7 +28,7 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
 )
 from claude_agent_sdk import Message as Event
-from telegram import Message
+from telegram import Message, ReplyParameters
 from telegram.constants import ChatAction, ChatType, MessageLimit
 from telegram.error import TelegramError
 
@@ -44,12 +47,13 @@ from inoue.log import log
 from inoue.text import pre_block, visible
 
 from . import shell
-from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, named, stamp
+from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
 from .history import Record, describe, reply, thread
 from .known import Known
 from .mtproto import mtproto
 from .packs import stickers_tool
 from .peers import Peers
+from .schedule import Task, quota, schedule_tool
 from .send import react_tool, send_tool
 from .transcript import Transcript
 
@@ -77,11 +81,15 @@ def workdir(chat_id: int) -> str:
     return CWD if chat_id == USER_ID else os.path.join(CWD, 'chats', str(chat_id))
 
 
-# The prompt cache lives for an hour, so a session closed before then compacts
-# its context on cached reads. Only the messages count, since compacting leaves
-# the system prompt and the tools as they are.
+# The prompt cache lives for an hour, so a session idle for this long wakes
+# while its context is cached, or compacts its context on cached reads and
+# closes. Only the messages count, since compacting leaves the system prompt
+# and the tools as they are.
 IDLE_SECS = 57 * 60
 COMPACT_TOKENS = 150_000
+# The turns without a message of `USER_ID` that may run after each of its
+# messages in its private chat with the bot.
+UNATTENDED_TURNS = 10
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
@@ -133,9 +141,18 @@ _EXTRA = (
     if (prompt_file := os.environ.get('AI_PROMPT_FILE')) is None
     else f'\n\n{Path(prompt_file).read_text()}'
 )
+_UNATTENDED = f'''A turn may also come without a message, as a JSON object whose `event` \
+is `wake` when no turn has run for {IDLE_SECS // 60} minutes, or `task` when a `task` that \
+the schedule tool set falls due. `turns_left` counts the turns without a message that may \
+still run before your owner writes again, and each wake takes one. In such a turn, the chat \
+sees only what you write and send, and a text replies to no message unless it starts with \
+`[[reply_to:<id>]]`.'''
+
 _PRIVATE = f'''You are a Telegram bot that answers your owner in your private chat.
 
-{_GUIDE} {_REPLIES}{_EXTRA}'''
+{_GUIDE} {_REPLIES}
+
+{_UNATTENDED}{_EXTRA}'''
 
 
 def _public(replies: str) -> str:
@@ -213,13 +230,13 @@ def _options(
     react: Callable[[int | None, str | None], Awaitable[None]] | None,
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
-    peers: Peers | None,
+    private: Sequence[Tool],
 ) -> ClaudeAgentOptions:
+    '''`private` are the tools of the private chat of `USER_ID` with the bot.'''
     assert CWD is not None
     # The tools stay the same in every turn, which keeps the prompt cache valid.
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
-    if peers is not None:
-        chat_tools += peers.tools()
+    chat_tools += private
     if react is not None:
         chat_tools.append(react_tool(chat_id, react))
     transcript = Transcript()
@@ -263,16 +280,26 @@ def _options(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Origin:
+    '''The message that a turn answers, the responder of that message, and the
+    status message of the turn.'''
+
+    rs: Responder
+    message_id: int
+    status: EditHandle
+
+
 class Reply:
-    '''The messages that answer one message. Each text that Claude writes and each
-    media that it sends goes out at once, and a status message above them shows
-    the tool the turn runs and the time it has taken until the turn ends.'''
+    '''The messages of one turn in a chat or topic. Each text that Claude writes
+    and each media that it sends goes out at once. In a turn that answers a
+    message, they reply to it, and a status message above them shows the tool the
+    turn runs and the time it has taken until the turn ends.'''
 
     __slots__ = (
-        '_rs',
         '_chat_id',
-        '_message_id',
-        '_status',
+        '_thread_id',
+        '_origin',
         '_texts',
         '_sent',
         '_sends',
@@ -281,11 +308,10 @@ class Reply:
         '_last',
     )
 
-    def __init__(self, rs: Responder, msg: Message, status: EditHandle):
-        self._rs = rs
-        self._chat_id = msg.chat_id
-        self._message_id = msg.message_id
-        self._status = status
+    def __init__(self, chat_id: int, thread_id: int, origin: Origin | None):
+        self._chat_id = chat_id
+        self._thread_id = thread_id
+        self._origin = origin
         self._texts: list[str] = []
         self._sent = False
         # The arguments of each send call that `see` reached, after it sent every
@@ -314,7 +340,20 @@ class Reply:
             quote, text = int(m[1]), text[m.end() :]
             if not text:
                 return
-        await self._rs.reply(truncate_text(text, MAX_TEXT_LENGTH), quote=quote)
+        cut = truncate_text(text, MAX_TEXT_LENGTH)
+        if (o := self._origin) is not None:
+            await o.rs.reply(cut, quote=quote)
+        else:
+            await bot.send_message(
+                self._chat_id,
+                cut,
+                message_thread_id=self._thread_id or None,
+                reply_parameters=(
+                    None
+                    if quote is None
+                    else ReplyParameters(quote, allow_sending_without_reply=True)
+                ),
+            )
         remember_answer(self._chat_id, text)
         self._texts.append(text)
         self._sent = True
@@ -326,36 +365,38 @@ class Reply:
         async with self._seen:
             await self._seen.wait_for(lambda: args in self._sends)
             self._sends.remove(args)
-        if not self._rs.takes_media(media):
+        if (o := self._origin) is None:
+            sent = await media.send(self._chat_id, message_thread_id=self._thread_id or None)
+        elif not o.rs.takes_media(media):
             raise ValueError('This answer is one inline message, which carries at most one media.')
-        handle = await self._rs.reply(media=media)
+        else:
+            sent = (await o.rs.reply(media=media)).get_message()
         self._sent = True
-        return handle.get_message()
+        return sent
 
     async def react(self, message_id: int | None, emoji: str | None):
         '''Reacts to the message `message_id`, or to the one this reply answers,
         with `emoji`, or takes the reaction away without it.'''
-        await bot.set_message_reaction(
-            self._chat_id, self._message_id if message_id is None else message_id, emoji
-        )
+        if message_id is None:
+            if self._origin is None:
+                raise ValueError('This turn answers no message, so give a `message_id`.')
+            message_id = self._origin.message_id
+        await bot.set_message_reaction(self._chat_id, message_id, emoji)
         self._sent = True
 
     async def finish(self):
         # The answer to a guest message joins every text into one message.
         if len(self._texts) > 1:
             remember_answer(self._chat_id, '\n\n'.join(self._texts))
-        if not (self._sent and await self._status.delete()):
-            await self._status.edit_text('(empty answer)')
-
-    def fail(self, e: Exception) -> Awaitable[Message | bool]:
-        return self._status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
+        if (o := self._origin) is not None and not (self._sent and await o.status.delete()):
+            await o.status.edit_text('(empty answer)')
 
     async def _tool(self, name: str):
-        if (now := time.monotonic()) - self._last < STATUS_SECS:
+        if (o := self._origin) is None or (now := time.monotonic()) - self._last < STATUS_SECS:
             return
         self._last = now
         try:
-            await self._status.edit_text(f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s')
+            await o.status.edit_text(f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s')
         except TelegramError as e:
             log.warning('ai: status: %s', e)
 
@@ -387,6 +428,8 @@ async def _turn(
                         stats.get('post_tokens'),
                     )
                     await see(m)
+                case RateLimitEvent(rate_limit_info=info):
+                    quota.see(info)
                 case ResultMessage(is_error=True):
                     raise RuntimeError(f'{m.subtype}: {m.errors or m.result}')
                 case ResultMessage(result=result):
@@ -429,10 +472,26 @@ def _history(chat_id: int, thread_id: int) -> History | None:
     return None if mtproto is None else mtproto.chat(chat_id)
 
 
+@dataclass(frozen=True, slots=True)
+class _Turn:
+    '''The turn that a session runs.'''
+
+    reply: Reply
+    # The latest message that the chat tools read.
+    latest: int
+    allows_shell: bool
+    # Whether the turn answers a message of `USER_ID`.
+    attended: bool
+
+
 class Session:
     '''The Claude Code session of a chat or a topic. Its turns run one at a
-    time, each answering one message, and inoue is the only process resuming it,
-    since two processes resuming one session fork its transcript silently.'''
+    time, and inoue is the only process resuming it, since two processes
+    resuming one session fork its transcript silently.
+
+    The session of the private chat of `USER_ID` with the bot also runs turns
+    without a message: a wake when it idles, while `UNATTENDED_TURNS` and the
+    quota allow, and each task that the schedule tool set.'''
 
     __slots__ = (
         '_cwd',
@@ -444,18 +503,17 @@ class Session:
         '_lock',
         '_client',
         '_idle',
-        '_shell',
-        '_reply',
-        '_latest',
+        '_now',
+        '_left',
     )
 
     def __init__(self, cwd: str, key: Key, *, guest: bool):
         os.makedirs(cwd, exist_ok=True)
         self._cwd = cwd
         self._key = key
-        self._shell = False
-        self._reply: Reply | None = None
-        self._latest: int | None = None
+        self._now: _Turn | None = None
+        # The turns without a message of `USER_ID` that may still run.
+        self._left = UNATTENDED_TURNS
         if (row := db.get_ai_session(*key)) is None:
             sid = str(uuid.uuid4())
             db.add_ai_session(*key, sid)
@@ -465,20 +523,25 @@ class Session:
             self._resume = True
         self._id = sid
         self._history = history = _history(*key)
+        # Only `USER_ID` reads the answers in its private chat with the bot.
+        private: list[Tool] = []
+        if key[0] == USER_ID:
+            private.append(schedule_tool(self))
+            if mtproto is not None:
+                private += Peers(mtproto, cwd, sid, key[1]).tools()
         self._options = _options(
             cwd,
             key[0],
             sid,
             system_prompt(key[0], guest=guest),
             history,
-            lambda: self._shell,
+            lambda: self._now is not None and self._now.allows_shell,
             self._send,
             # The bot is no member of the chat of a guest message.
             None if guest else self._react,
             self.known,
             self._answered,
-            # Only `USER_ID` reads the answers in its private chat with the bot.
-            None if key[0] != USER_ID or mtproto is None else Peers(mtproto, cwd, sid, key[1]),
+            private,
         )
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
@@ -500,42 +563,81 @@ class Session:
             if self._history is not None and last is not None:
                 missed, more = await self._history.missed(last, latest)
                 if missed := [
-                    f
+                    known.fold(m)
                     for m in missed
                     if m['id'] not in shown
                     and (r is None or m['id'] != r['id'])
-                    and 'answer_to' not in (f := known.fold(m))
+                    and not known.is_answer(m)
                 ]:
                     fields['missed'] = missed
                 if more:
                     fields['more_missed_after'] = last
-            self._shell = shell
-            self._reply = reply
-            self._latest = latest
-            try:
-                await _turn(client, json.dumps(fields, ensure_ascii=False), reply.see)
-            finally:
-                self._shell = False
-                self._reply = None
-                self._latest = None
+            self._left = UNATTENDED_TURNS
+            await self._converse(client, fields, _Turn(reply, latest, shell, attended=True))
             db.set_ai_last_message(*self._key, latest)
 
         await self._use(turn)
 
+    def run(self, task: Task) -> Awaitable[None]:
+        '''Runs the turn of `task`.'''
+        return self._use(lambda client: self._unattended(client, 'task', task=task.fields()))
+
+    async def _unattended(self, client: ClaudeSDKClient, event: str, **fields: object):
+        log.info('ai: %s: %s, %d turns left', self._id, event, self._left)
+        prompt: Fields = {
+            'event': event,
+            'date': stamp(datetime.now()),
+            'turns_left': self._left,
+            **fields,
+        }
+        reply = Reply(*self._key, None)
+        latest = db.last_message_id(*self._key) or 0
+        await self._converse(
+            client, prompt, _Turn(reply, latest, allows_shell=True, attended=False)
+        )
+        await reply.finish()
+
+    async def _converse(self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn):
+        self._now = turn
+        try:
+            await _turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
+        finally:
+            self._now = None
+
+    def _current(self) -> _Turn:
+        # The tools run only inside a turn.
+        assert self._now is not None
+        return self._now
+
     def _send(self, args: Mapping[str, object], media: MediaPayload) -> Awaitable[Message | None]:
-        # The send tool runs only inside a turn.
-        assert self._reply is not None
-        return self._reply.send(args, media)
+        return self._current().reply.send(args, media)
 
     def _react(self, message_id: int | None, emoji: str | None) -> Awaitable[None]:
-        # The react tool runs only inside a turn.
-        assert self._reply is not None
-        return self._reply.react(message_id, emoji)
+        return self._current().reply.react(message_id, emoji)
 
     def _answered(self) -> int:
-        # The chat tools run only inside a turn.
-        assert self._latest is not None
-        return self._latest
+        return self._current().latest
+
+    def add_task(self, at: int, note: str) -> int:
+        if unattended := not self._current().attended:
+            if not self._left:
+                raise ValueError('No turn without a message of your owner is left for a task.')
+            self._left -= 1
+        thread_id = self._key[1]
+        id = db.add_ai_task(thread_id, at, note, unattended)
+        _arm(Task(id, thread_id, at, note, unattended), at)
+        return id
+
+    def tasks(self) -> list[Task]:
+        return [t for t in _tasks() if t.thread_id == self._key[1]]
+
+    def cancel_task(self, id: int) -> bool:
+        if not db.delete_ai_task(id, self._key[1]):
+            return False
+        # A task whose turn runs has no timer.
+        if (timer := _timers.pop(id, None)) is not None:
+            timer.cancel()
+        return True
 
     def known(self) -> Awaitable[Known]:
         return asyncio.to_thread(Known.read, self._id, self._cwd)
@@ -557,19 +659,25 @@ class Session:
     async def _use[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
         async with self._lock:
             self._cancel_idle()
-            try:
-                result = await work(await self._connect())
-            except Exception:
-                await self._close(compact=False)
-                raise
-            # The application's stop waits for every task of its own
-            # `create_task`, and this one sleeps for most of an hour.
-            self._idle = asyncio.create_task(self._expire())
+            result = await self._run(work)
+            self._arm_idle()
         return result
 
+    async def _run[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
+        try:
+            return await work(await self._connect())
+        except Exception:
+            await self._close(compact=False)
+            raise
+
+    def _arm_idle(self):
+        # The application's stop waits for every task of its own
+        # `create_task`, and this one sleeps for most of an hour.
+        self._idle = asyncio.create_task(self._expire())
+
     async def retire(self):
-        # Cancelling first interrupts an idle compaction that holds the lock,
-        # and a turn that held it arms the idle close again.
+        # Cancelling first interrupts an idle compaction or wake that holds the
+        # lock, and a turn that held it arms the idle timer again.
         self._cancel_idle()
         async with self._lock:
             self._cancel_idle()
@@ -598,9 +706,13 @@ class Session:
         await asyncio.sleep(IDLE_SECS)
         async with self._lock:
             try:
-                await self._close(compact=True)
+                if not (self._key[0] == USER_ID and self._left and not quota.blocked()):
+                    return await self._close(compact=True)
+                self._left -= 1
+                await self._run(lambda client: self._unattended(client, 'wake'))
             finally:
                 self._idle = None
+            self._arm_idle()
 
     async def _close(self, *, compact: bool):
         if (client := self._client) is None:
@@ -618,6 +730,36 @@ class Session:
 
 
 sessions: dict[Key, Session] = {}
+# The timer of each task whose turn has not started, by its id.
+_timers: dict[int, asyncio.TimerHandle] = {}
+
+
+def _tasks() -> list[Task]:
+    return [Task(*row) for row in db.ai_tasks()]
+
+
+def _arm(task: Task, at: float):
+    _timers[task.id] = asyncio.get_running_loop().call_later(max(0, at - time.time()), _fire, task)
+
+
+def _fire(task: Task):
+    del _timers[task.id]
+    if task.unattended and quota.blocked():
+        # The quota may hold no time of its reset, which an idle period bounds.
+        return _arm(task, min(quota.until, time.time() + IDLE_SECS))
+    create_task(_due(task))
+
+
+async def _due(task: Task):
+    try:
+        await _load((USER_ID, task.thread_id), guest=False).run(task)
+    except Exception:
+        # `USER_ID` set the task, whose note reaches the chat even without a turn.
+        if not task.unattended:
+            await bot.send_message(USER_ID, task.note, message_thread_id=task.thread_id or None)
+        db.delete_ai_task(task.id, task.thread_id)
+        raise
+    db.delete_ai_task(task.id, task.thread_id)
 
 
 def _answer_key(chat_id: int, text: str) -> str:
@@ -671,13 +813,19 @@ def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -
     return prompt
 
 
+def _load(k: Key, *, guest: bool) -> Session:
+    if (s := sessions.get(k)) is None:
+        s = sessions[k] = Session(workdir(k[0]), k, guest=guest)
+    return s
+
+
 def _session(msg: Message, *, create: bool) -> Session | None:
     '''The session that answers `msg`, whose system prompt and tools the message
     that loads it decides.'''
     k = key(msg)
-    if (s := sessions.get(k)) is None and (create or db.get_ai_session(*k) is not None):
-        s = sessions[k] = Session(workdir(k[0]), k, guest=msg.guest_query_id is not None)
-    return s
+    if not (k in sessions or create or db.get_ai_session(*k) is not None):
+        return None
+    return _load(k, guest=msg.guest_query_id is not None)
 
 
 type Album = list[tuple[Responder, Message, str]]
@@ -707,7 +855,8 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     # Nobody but the owner writes in the private chat, so every turn there
     # allows the shell.
     shell = marked or msg.chat_id == USER_ID
-    r = Reply(rs, msg, await rs.reply('…'))
+    status = await rs.reply('…')
+    r = Reply(*key(msg), Origin(rs, msg.message_id, status))
     s = _session(msg, create=True)
     assert s is not None
     try:
@@ -719,17 +868,23 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
                 shell=shell,
             )
     except Exception as e:
-        await r.fail(e)
+        await status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
         raise
     await r.finish()
 
 
 async def start():
+    # A task that fell due while inoue was stopped runs at once.
+    for task in _tasks():
+        _arm(task, task.at)
     if mtproto is not None:
         await mtproto.start()
 
 
 async def stop():
+    for timer in _timers.values():
+        timer.cancel()
+    _timers.clear()
     await asyncio.gather(*(s.retire() for s in sessions.values()))
     if mtproto is not None:
         await mtproto.stop()

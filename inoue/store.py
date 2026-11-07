@@ -89,6 +89,14 @@ class DataStore:
                     note           TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS AiTask (
+                    id         INTEGER PRIMARY KEY NOT NULL,
+                    thread_id  INTEGER NOT NULL,
+                    at         INTEGER NOT NULL,
+                    note       TEXT    NOT NULL,
+                    unattended INTEGER NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS Message (
                     chat_id    INTEGER NOT NULL,
                     message_id INTEGER NOT NULL,
@@ -403,6 +411,32 @@ class DataStore:
             ).fetchall()
         )
 
+    def add_ai_task(self, thread_id: int, at: int, note: str, unattended: bool) -> int:
+        with self.conn:
+            r = self.conn.execute(
+                'INSERT INTO AiTask (thread_id, at, note, unattended) VALUES (?, ?, ?, ?) '
+                'RETURNING id;',
+                (thread_id, at, note, unattended),
+            )
+            return r.fetchone()[0]
+
+    def ai_tasks(self) -> list[tuple[int, int, int, str, bool]]:
+        '''The id, topic, time, note and whether an unattended turn set it, of
+        each task, earliest first.'''
+        return [
+            (id, thread_id, at, note, bool(unattended))
+            for id, thread_id, at, note, unattended in self.conn.execute(
+                'SELECT id, thread_id, at, note, unattended FROM AiTask ORDER BY at, id;'
+            )
+        ]
+
+    def delete_ai_task(self, id: int, thread_id: int) -> bool:
+        with self.conn:
+            r = self.conn.execute(
+                'DELETE FROM AiTask WHERE id = ? AND thread_id = ?;', (id, thread_id)
+            )
+            return r.rowcount > 0
+
     def save_message(self, chat_id: int, message_id: int, thread_id: int, data: str):
         with self.conn:
             self.conn.execute(
@@ -425,6 +459,13 @@ class DataStore:
         if row := cursor.fetchone():
             return row[0]
         return None
+
+    def last_message_id(self, chat_id: int, thread_id: int) -> int | None:
+        cursor = self.conn.execute(
+            'SELECT max(message_id) FROM Message WHERE chat_id = ? AND thread_id = ?;',
+            (chat_id, thread_id),
+        )
+        return cursor.fetchone()[0]
 
     def find_messages(
         self,

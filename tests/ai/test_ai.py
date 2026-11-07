@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar, cast
@@ -12,6 +13,8 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ContentBlock,
+    RateLimitEvent,
+    RateLimitInfo,
     ResultMessage,
     SystemMessage,
     TextBlock,
@@ -60,6 +63,8 @@ if TYPE_CHECKING:
     )
     from pathlib import Path
 
+    from claude_agent_sdk import RateLimitStatus, SdkMcpTool
+
 CHAT_ID = 42
 OPTIONS = ai._options
 OWNER = {'name': 'Host', 'username': 'host', 'role': 'owner'}
@@ -70,17 +75,22 @@ DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
 
 
 class FakeClient:
-    '''Answers each turn after `gate` opens, and fails a turn whose text is
-    "fail". `texts` records the text of each turn, or the prompt itself when it is
-    a command. `/compact` compacts when `compacts` is set, and a turn whose text
-    is "full" compacts as the CLI does when the context fills up. The context
-    holds `tokens` of messages besides `fixed` tokens of system prompt.'''
+    '''Answers each turn after `gate` opens and `hook` has run with its text,
+    and fails a turn whose text is "fail". `texts` records the text of each turn,
+    which is the note of a task or the event of another turn without a message,
+    or the prompt itself when it is a command. `/compact` compacts when
+    `compacts` is set, and a turn whose text is "full" compacts as the CLI does
+    when the context fills up. The context holds `tokens` of messages besides
+    `fixed` tokens of system prompt. Each turn reports `rate_limit` when it is
+    set.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
     tokens = 0
     fixed = 0
     compacts = True
+    hook: ClassVar[Callable[[str], Awaitable[object]] | None] = None
+    rate_limit: ClassVar[RateLimitInfo | None] = None
 
     def __init__(self, options: ClaudeAgentOptions):
         self.options = options
@@ -94,13 +104,21 @@ class FakeClient:
 
     async def query(self, prompt: str):
         self.prompts.append(prompt)
-        self.texts.append(json.loads(prompt)['message']['text'] if prompt[0] == '{' else prompt)
+        match json.loads(prompt) if prompt[0] == '{' else prompt:
+            case {'message': {'text': text}} | {'task': {'note': text}} | {'event': text}:
+                self.texts.append(text)
+            case _:
+                self.texts.append(prompt)
 
     async def receive_response(
         self,
-    ) -> AsyncIterator[AssistantMessage | SystemMessage | ResultMessage]:
+    ) -> AsyncIterator[AssistantMessage | SystemMessage | ResultMessage | RateLimitEvent]:
         await self.gate.wait()
         text = self.texts[-1]
+        if (hook := type(self).hook) is not None:
+            await hook(text)
+        if self.rate_limit is not None:
+            yield RateLimitEvent(self.rate_limit, 'uuid', 'sid')
         if text == '/compact' and self.compacts or text == 'full':
             before = self.tokens
             type(self).tokens //= 2
@@ -150,9 +168,12 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
     monkeypatch.setattr(FakeClient, 'instances', instances := [])
     monkeypatch.setattr(ai.bot.bot, 'first_name', 'Bo\u200bt')
     monkeypatch.setattr(ai.bot, 'username', 'the_bot')
+    monkeypatch.setattr(ai, '_timers', {})
+    monkeypatch.setattr(ai.quota, 'until', 0)
     gate.set()
     yield instances
     with db.conn:
+        db.conn.execute('DELETE FROM AiTask;')
         db.conn.execute('DELETE FROM AiSession;')
         db.conn.execute('DELETE FROM AiChat;')
         db.conn.execute('DELETE FROM Message;')
@@ -617,7 +638,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _react: object,
         _known: object,
         _latest: object,
-        _peers: object,
+        _private: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -670,7 +691,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _react: object,
         _known: object,
         latest: Callable[[], int],
-        _peers: object,
+        _private: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             seen.append(latest())
@@ -702,7 +723,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _react: object,
         _known: object,
         _latest: object,
-        _peers: object,
+        _private: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
             blocks: list[ContentBlock] = []
@@ -765,7 +786,7 @@ async def test_a_text_that_starts_with_reply_to_replies_to_that_message(
 async def test_a_turn_can_answer_with_a_reaction_alone(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
     rs, msg = guest('a')
-    reply = ai.Reply(rs, msg, rs.handle)
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
     await reply.react(None, '👍')
     await reply.react(9, None)
     await reply.finish()
@@ -779,7 +800,7 @@ async def test_a_turn_can_answer_with_a_reaction_alone(monkeypatch: pytest.Monke
 async def test_media_that_a_reply_cannot_take_fails_the_send():
     rs, msg = guest('a')
     rs.takes = False
-    reply = ai.Reply(rs, msg, rs.handle)
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
     args = {'sticker': 'cats_by_bot/0'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     with pytest.raises(ValueError, match='one inline message'):
@@ -790,7 +811,7 @@ async def test_media_that_a_reply_cannot_take_fails_the_send():
 async def test_a_send_returns_the_message_that_it_sent():
     rs, msg = guest('a')
     rs.handle.message = message = MagicMock(name='message')
-    reply = ai.Reply(rs, msg, rs.handle)
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
     args = {'sticker': 'cats_by_bot/0'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     assert await reply.send(args, STICKER) is message
@@ -840,7 +861,7 @@ def test_every_turn_has_the_same_tools():
         AsyncMock(),
         AsyncMock(),
         lambda: 1,
-        None,
+        [],
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -875,7 +896,7 @@ async def test_every_compaction_summarizes_the_chat():
         AsyncMock(),
         AsyncMock(),
         lambda: 1,
-        None,
+        [],
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']
@@ -1023,13 +1044,13 @@ async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     assert [c.options.cwd for c in clients] == [f'{ai.CWD}/chats/{CHAT_ID}', ai.CWD]
 
 
-async def test_only_the_private_chat_reads_and_posts_in_other_chats(
+async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chats(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    peers: list[object] = []
+    private: list[list[str]] = []
 
     def options(*args: object) -> ClaudeAgentOptions:
-        peers.append(args[-1])
+        private.append([t.name for t in cast('list[SdkMcpTool]', args[-1])])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
@@ -1037,7 +1058,7 @@ async def test_only_the_private_chat_reads_and_posts_in_other_chats(
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert [type(p) for p in peers] == [type(None), ai.Peers]
+    assert private == [[], ['schedule', 'read', 'post']]
 
 
 @pytest.mark.parametrize(
@@ -1168,3 +1189,276 @@ async def test_a_turn_in_the_owner_chat_carries_the_recorded_messages_of_its_top
     await handle_ai(rs, b, 'b')
     prompt = json.loads(clients[0].prompts[1])
     assert [m['id'] for m in prompt['missed']] == [2]
+
+
+@pytest.fixture
+def posts(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    '''The texts that the bot sends in a turn without a message.'''
+    monkeypatch.setattr(ai.bot, 'send_message', posts := AsyncMock())
+    return posts
+
+
+@pytest.fixture
+def fired(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Task]:
+    '''The turn of each task that falls due.'''
+    fired: list[asyncio.Task] = []
+
+    def track(coro: Coroutine[None, None, None]) -> asyncio.Task:
+        fired.append(task := asyncio.create_task(coro))
+        return task
+
+    monkeypatch.setattr(ai, 'create_task', track)
+    return fired
+
+
+async def owner(text: str) -> FakeResponder:
+    rs, msg = owner_chat(text)
+    await handle_ai(rs, msg, text)
+    return rs
+
+
+def unattended(client: FakeClient) -> list[dict[str, object]]:
+    '''The prompts of the turns without a message.'''
+    return [o for p in client.prompts if p[0] == '{' and 'event' in (o := json.loads(p))]
+
+
+async def test_an_idle_private_session_wakes_until_no_turn_is_left(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
+    rs = await owner('a')
+    await settle()
+    (client,) = clients
+    assert client.texts == ['a', 'wake', 'wake', '/compact']
+    assert [(o['event'], o['turns_left']) for o in unattended(client)] == [('wake', 1), ('wake', 0)]
+    assert client.disconnected
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to wake')] * 2
+    assert posts.call_args.kwargs == {'message_thread_id': None, 'reply_parameters': None}
+    # A wake sends no status message.
+    assert rs.output == ['…', 'answer to a']
+
+
+async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    await owner('a')
+    await settle()
+    await owner('b')
+    await settle()
+    assert [c.texts for c in clients] == [['a', 'wake'], ['b', 'wake']]
+    assert all(c.disconnected for c in clients)
+
+
+@pytest.mark.parametrize(
+    ('status', 'utilization', 'wakes'),
+    [('allowed', 0.79, True), ('allowed', 0.8, False), ('allowed_warning', 0.5, False)],
+)
+async def test_a_quota_near_its_limit_stops_the_wakes(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    status: str,
+    utilization: float,
+    wakes: bool,
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    window = {'utilization': utilization, 'resetsAt': time.time() + 3600}
+    info = RateLimitInfo(
+        cast('RateLimitStatus', status),
+        resets_at=int(time.time()) + 3600,
+        raw={'unifiedWindows': {'five_hour': window, 'seven_day': {'utilization': 0.1}}},
+    )
+    monkeypatch.setattr(FakeClient, 'rate_limit', info)
+    await owner('a')
+    await settle()
+    assert clients[0].texts == (['a', 'wake'] if wakes else ['a'])
+    assert clients[0].disconnected
+
+
+def at(hours: float) -> str:
+    return ai.stamp(datetime.now(UTC) + timedelta(hours=hours))
+
+
+@pytest.fixture
+def schedule(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict], Awaitable[dict]]:
+    '''Calls the schedule tool of the private chat.'''
+    tools: dict[str, SdkMcpTool] = {}
+
+    def options(*args: object) -> ClaudeAgentOptions:
+        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[-1]))
+        return ClaudeAgentOptions()
+
+    async def call(args: dict) -> dict:
+        # The SDK returns an exception of a tool as an error.
+        try:
+            return await tools['schedule'].handler(args)
+        except Exception as e:
+            return {'content': [{'type': 'text', 'text': str(e)}], 'is_error': True}
+
+    monkeypatch.setattr(ai, '_options', options)
+    return call
+
+
+def answers(results: list[dict]) -> list[object]:
+    return [(r.get('is_error', False), r['content'][0]['text']) for r in results]
+
+
+async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+    schedule: Callable[[dict], Awaitable[dict]],
+):
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
+    results: list[dict] = []
+    when = at(1)
+
+    async def hook(text: str):
+        if text == 'a':
+            results.append(await schedule({'at': when, 'note': 'stretch'}))
+            results.append(await schedule({}))
+        else:
+            results.append(await schedule({'cancel': id}))
+            results.append(await schedule({'cancel': id}))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await owner('a')
+    [(id, thread_id, due, note, by_bot)] = db.ai_tasks()
+    assert (thread_id, note, by_bot) == (0, 'stretch', False)
+    assert ai.stamp(datetime.fromtimestamp(due, UTC)) == when
+    timer = ai._timers[id]
+    listed = [{'id': id, 'at': when, 'note': 'stretch', 'by': 'owner'}]
+    assert answers(results) == [(False, f'Set task {id}.'), (False, json.dumps(listed))]
+
+    results.clear()
+    await owner('b')
+    assert answers(results) == [(False, f'Cancelled task {id}.'), (True, f'No task {id}.')]
+    assert db.ai_tasks() == []
+    assert ai._timers == {}
+    assert timer.cancelled()
+
+
+async def test_a_task_set_without_a_message_takes_a_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    schedule: Callable[[dict], Awaitable[dict]],
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    results: list[dict] = []
+
+    async def hook(text: str):
+        if text == 'wake':
+            results.append(await schedule({'at': at(1), 'note': 'first'}))
+            results.append(await schedule({'at': at(1), 'note': 'second'}))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await owner('a')
+    await settle()
+    assert clients[0].texts == ['a', 'wake']
+    [(id, _, _, note, by_bot)] = db.ai_tasks()
+    assert (note, by_bot) == ('first', True)
+    assert answers(results) == [
+        (False, f'Set task {id}.'),
+        (True, 'No turn without a message of your owner is left for a task.'),
+    ]
+
+
+async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    due = int(time.time()) - 60
+    id = db.add_ai_task(3, due, 'stretch', False)
+    await ai.start()
+    await spin()
+    await asyncio.gather(*fired)
+    (client,) = clients
+    assert client.texts == ['stretch']
+    [prompt] = unattended(client)
+    assert prompt['event'] == 'task'
+    assert prompt['turns_left'] == ai.UNATTENDED_TURNS
+    assert prompt['task'] == {
+        'id': id,
+        'at': ai.stamp(datetime.fromtimestamp(due, UTC)),
+        'note': 'stretch',
+        'by': 'owner',
+    }
+    assert posts.call_args.args == (USER_ID, 'answer to stretch')
+    assert posts.call_args.kwargs['message_thread_id'] == 3
+    assert db.ai_tasks() == []
+    assert db.get_ai_session(USER_ID, 3) is not None
+
+
+async def test_only_the_note_of_a_failed_task_of_the_owner_reaches_the_chat(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    due = int(time.time()) - 60
+    db.add_ai_task(0, due, 'fail', False)
+    db.add_ai_task(0, due + 1, 'fail', True)
+    await ai.start()
+    await spin()
+    results = await asyncio.gather(*fired, return_exceptions=True)
+    assert [type(r) for r in results] == [RuntimeError, RuntimeError]
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'fail')]
+    assert db.ai_tasks() == []
+
+
+async def test_a_task_of_the_owner_stays_when_its_note_fails_to_reach_the_chat(
+    posts: AsyncMock, fired: list[asyncio.Task]
+):
+    posts.side_effect = TimeoutError
+    db.add_ai_task(0, int(time.time()) - 60, 'fail', False)
+    await ai.start()
+    await spin()
+    with pytest.raises(TimeoutError):
+        await asyncio.gather(*fired)
+    assert len(db.ai_tasks()) == 1
+
+
+async def test_a_task_set_without_a_message_waits_while_the_quota_is_near_its_limit(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    ai.quota.until = time.time() + 100
+    due = int(time.time()) - 60
+    held = db.add_ai_task(0, due, 'held', True)
+    db.add_ai_task(0, due, 'owned', False)
+    await ai.start()
+    await spin()
+    await asyncio.gather(*fired)
+    assert [c.texts for c in clients] == [['owned']]
+    assert list(ai._timers) == [held]
+    assert 99 < ai._timers[held].when() - asyncio.get_running_loop().time() <= 100
+
+
+async def test_stop_cancels_the_timers_of_the_tasks():
+    db.add_ai_task(0, int(time.time()) + 3600, 'later', False)
+    await ai.start()
+    [timer] = ai._timers.values()
+    await ai.stop()
+    assert timer.cancelled()
+    assert ai._timers == {}
+    assert len(db.ai_tasks()) == 1
+
+
+async def test_a_turn_without_a_message_replies_to_no_message(posts: AsyncMock):
+    reply = ai.Reply(USER_ID, 3, None)
+    await reply.see(AssistantMessage([TextBlock('hi'), TextBlock('[[reply_to:5]] yo')], 'model'))
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'hi'), (USER_ID, 'yo')]
+    assert posts.call_args_list[0].kwargs == {'message_thread_id': 3, 'reply_parameters': None}
+    quote = posts.call_args_list[1].kwargs['reply_parameters']
+    assert (quote.message_id, quote.allow_sending_without_reply) == (5, True)
+
+    args = {'sticker': 'cats_by_bot/0'}
+    media = MagicMock(name='media')
+    media.send = AsyncMock(return_value=(message := MagicMock(name='message')))
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await reply.send(args, media) is message
+    media.send.assert_awaited_once_with(USER_ID, message_thread_id=3)
+
+    with pytest.raises(ValueError, match='message_id'):
+        await reply.react(None, '👍')
+    await reply.finish()

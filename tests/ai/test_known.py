@@ -148,3 +148,23 @@ def test_a_compaction_drops_the_chat_bot_and_sender_it_summarized(
     )
     p = {'chat': CHAT, 'bot': ME, 'message': {'id': 2, 'from': OWNER, 'text': 'b'}}
     assert Known.read(SESSION, str(tmp_path)).trim(p) == p
+
+
+def test_an_answer_of_a_turn_without_a_message_refers_to_no_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'q'})),
+        ('assistant', answer('A')),
+        ('user', prompt(event='wake', date='d', turns_left=9)),
+        ('assistant', answer('W')),
+    )
+    known = Known.read(SESSION, str(tmp_path))
+    assert known.fold({'id': 2, 'from': BOT, 'text': 'A'}) == {'id': 2, 'answer_to': 1}
+    assert known.fold({'id': 3, 'from': BOT, 'text': 'W'}) == {'id': 3}
+    assert known.is_answer({'id': 3, 'from': BOT, 'text': 'W'})
+    assert not known.is_answer({'id': 4, 'from': OWNER, 'text': 'W'})
