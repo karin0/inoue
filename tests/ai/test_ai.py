@@ -1078,6 +1078,11 @@ def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
     assert is_answer(sent(None, 'x' * 1023 + '…'))
 
 
+def test_claude_code_gets_the_ai_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ai, 'AI_ENV', {'GIT_CONFIG_GLOBAL': '/app/gitconfig'})
+    assert ai._cli_options('/ai').env == {'GIT_CONFIG_GLOBAL': '/app/gitconfig'}
+
+
 def test_every_turn_has_the_same_tools():
     options, _ = OPTIONS(
         '/ai/chats/42',

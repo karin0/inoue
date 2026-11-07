@@ -46,7 +46,7 @@ from bot import (
     truncate_text,
 )
 from inoue.db import db
-from inoue.env import MAX_TEXT_LENGTH, USER_ID
+from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
 from inoue.log import log
 from inoue.text import pre_block, visible
 
@@ -321,6 +321,7 @@ def _cli_options(cwd: str) -> ClaudeAgentOptions:
         # `CLAUDE.md` file that it would find by itself.
         settings=str(Path(CWD, '.claude', 'settings.json')),
         extra_args={'restricted': None},
+        env=dict(AI_ENV),
     )
 
 

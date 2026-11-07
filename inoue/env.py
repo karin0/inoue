@@ -1,12 +1,13 @@
 import os
 import sys
 
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from telegram.constants import MessageLimit
 
 if TYPE_CHECKING:
-    from collections.abc import MutableMapping
+    from collections.abc import Mapping, MutableMapping
 
 ME = os.environ['ME']
 ME_LOWER = ME.lower()
@@ -55,6 +56,17 @@ MEDIA_STAGING_MESSAGE_THREAD_ID = int(os.environ.get('MEDIA_STAGING_MESSAGE_THRE
 _KEPT = frozenset(
     ('PATH', 'HOME', 'USER', 'LANG', 'TZ', 'DBUS_SESSION_BUS_ADDRESS', 'PTB_TIMEDELTA')
 )
+
+
+def ai_env(environ: Mapping[str, str]) -> Mapping[str, str]:
+    '''The variables `AI_ENV_<NAME>` of `environ`, which only Claude Code and the
+    commands of its shell tool get, as `<NAME>`.'''
+    return MappingProxyType(
+        {k.removeprefix('AI_ENV_'): v for k, v in environ.items() if k.startswith('AI_ENV_')}
+    )
+
+
+AI_ENV = ai_env(os.environ)
 
 
 def confine(environ: MutableMapping[str, str]):

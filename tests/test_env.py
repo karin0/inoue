@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from inoue.env import confine
+from inoue.env import ai_env, confine
 
 
 def test_confine_keeps_paths_and_locale_and_drops_secrets_and_the_venv(
@@ -39,3 +39,8 @@ def test_confine_keeps_the_path_of_an_interpreter_outside_a_venv(
     environ = {'PATH': f'{sys.prefix}/bin:/usr/bin'}
     confine(environ)
     assert environ == {'PATH': f'{sys.prefix}/bin:/usr/bin'}
+
+
+def test_only_the_ai_env_variables_reach_claude_under_their_own_names():
+    environ = {'AI_ENV_GIT_CONFIG_GLOBAL': '/app/gitconfig', 'GIT_CONFIG_GLOBAL': '/home/u/g'}
+    assert ai_env(environ) == {'GIT_CONFIG_GLOBAL': '/app/gitconfig'}

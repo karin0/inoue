@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from claude_agent_sdk import HookMatcher, tool
 
-from inoue.env import ME_LOWER
+from inoue.env import AI_ENV, ME_LOWER
 from inoue.log import log
 from inoue.text import tilde
 
@@ -155,7 +155,7 @@ def _result(text: str, *, error: bool = False) -> dict[str, Any]:
 def shell_tool(
     cwd: str, chat_id: int, session_id: str, allowed: Callable[[], bool]
 ) -> SdkMcpTool[ShellArgs]:
-    env = {**os.environ, 'INOUE_AI_SESSION_ID': session_id}
+    env = {**os.environ, **AI_ENV, 'INOUE_AI_SESSION_ID': session_id}
 
     @tool(
         'shell',

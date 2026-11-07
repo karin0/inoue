@@ -317,7 +317,11 @@ Every value is read from the environment when inoue starts, and a missing
 required one crashes startup. Concrete values live in a gitignored `.env`. Once
 started, inoue keeps only the variables of the user's paths, locale and session
 bus in its environment, so no process it starts, such as a command or Claude
-Code with its hooks, inherits a secret. The kernel still shows the environment
+Code with its hooks, inherits a secret. Claude Code and the commands of its shell
+tool also get each variable `AI_ENV_<NAME>` as `<NAME>`, such as a
+`GIT_CONFIG_GLOBAL` of their own, while the other processes of inoue do not. These
+variables must hold no secret, and a path among them must be absolute, since
+Claude runs in several directories. The kernel still shows the environment
 that inoue started with in `/proc/<pid>/environ`, which every process of the
 same user can read, so a secret stays out of reach of commands only when it
 reaches inoue some other way than its starting environment.

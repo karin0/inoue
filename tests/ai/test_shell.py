@@ -97,10 +97,13 @@ async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs:
     assert stopped == []
 
 
-async def test_a_command_sees_the_id_of_its_session(stopped: list[str]):
+async def test_a_command_sees_the_id_of_its_session_and_the_ai_env(
+    monkeypatch: pytest.MonkeyPatch, stopped: list[str]
+):
+    monkeypatch.setattr(shell, 'AI_ENV', {'GIT_CONFIG_GLOBAL': '/app/gitconfig'})
     tool = shell.shell_tool('/', 42, 'sid', lambda: True)
-    out = await tool.handler({'command': 'echo "$INOUE_AI_SESSION_ID"'})
-    assert out['content'][0]['text'] == 'sid\n\n[exit status 0]'
+    out = await tool.handler({'command': 'echo "$INOUE_AI_SESSION_ID $GIT_CONFIG_GLOBAL"'})
+    assert out['content'][0]['text'] == 'sid /app/gitconfig\n\n[exit status 0]'
 
 
 @pytest.mark.parametrize('name', shell.FILE_TOOLS)
