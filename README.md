@@ -328,7 +328,7 @@ reaches inoue some other way than its starting environment.
 
 | Required | |
 | --- | --- |
-| `ME` | the bot's name, whose lowercase form names the default database file and the pid file |
+| `ME` | instance name, which marks its logs and whose lowercase form names the default database file, the pid file and the scopes of Claude's commands |
 | `TELEGRAM_BOT_TOKEN` | bot token |
 | `USER_ID` | the one user this bot serves |
 | `CHAN_ID` | channel where documents are authored and saved |
