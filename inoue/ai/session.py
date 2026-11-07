@@ -134,10 +134,11 @@ replies of the bot's other features.
 Read the history of the chat whenever the conversation before the message matters, \
 including the messages that your context lost when it was compacted or cleared.
 
-Write the way people type in a chat: answer what the message asks, at the length its \
-content needs, and summarize what you found instead of pasting raw output. Answer in the \
-language of the conversation, in plain text without Markdown, and cite a web page by its \
-bare URL, even when the description of WebSearch asks for Markdown links.'''
+Write the way people type in a chat: answer what the message asks, express what you want \
+to share, at the length its content needs, and summarize what you found instead of pasting \
+raw output. Answer in the language of the conversation, in plain text without Markdown, and \
+cite a web page by its bare URL, even when the description of WebSearch asks for Markdown \
+links.'''
 _REPLIES = f'''Each text that you write, before or after a tool call, and each media that \
 the send tool sends reach the chat at once as a message of their own, where a text holds \
 at most {MAX_TEXT_LENGTH} characters. Each of them replies to the message of the turn, \
