@@ -27,6 +27,7 @@ from claude_agent_sdk import (
     TextBlock,
     ToolUseBlock,
     create_sdk_mcp_server,
+    get_session_messages,
 )
 from claude_agent_sdk import Message as Event
 from telegram import Message, ReplyParameters
@@ -470,6 +471,16 @@ def context_tokens(model: str, usage: Mapping[str, int] | None) -> int | None:
     )
 
 
+def _context(session_id: str, cwd: str) -> int | None:
+    for m in reversed(get_session_messages(session_id, cwd)):
+        if (
+            m.type == 'assistant'
+            and (tokens := context_tokens(m.message['model'], m.message.get('usage'))) is not None
+        ):
+            return tokens
+    return None
+
+
 def _message_tokens(usage: ContextUsageResponse) -> int:
     # The CLI leaves out a category that has no tokens.
     return sum(c['tokens'] for c in usage['categories'] if c['name'] == 'Messages')
@@ -684,8 +695,11 @@ class Session:
 
         return await self._use(compact)
 
-    async def usage(self) -> ContextUsageResponse:
-        return await self._use(lambda client: client.get_context_usage())
+    def context(self) -> Awaitable[int | None]:
+        '''The tokens of the context that the latest API call after the last
+        compaction read. The transcript records them, so a turn that runs or a
+        closed client leaves them readable.'''
+        return asyncio.to_thread(_context, self._id, self._cwd)
 
     async def _use[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
         async with self._lock:
@@ -997,11 +1011,15 @@ async def _quota() -> str:
     return '\n'.join(lines)
 
 
+async def _usage_context(s: Session | None) -> str:
+    if s is None:
+        return 'No session in this chat.'
+    if (tokens := await s.context()) is None:
+        return 'Context: unknown until the next turn.'
+    return f'Context: {tokens} tokens'
+
+
 @command
 async def handle_usage(rs: Responder, msg: Message):
-    if (s := _session(msg, create=False)) is None:
-        context = 'No session in this chat.'
-    else:
-        u = await s.usage()
-        context = f'Context: {u["totalTokens"]} of {u["maxTokens"]} tokens ({u["percentage"]:.0f}%)'
-    await rs.reply_cached(f'{context}\n\n{await _quota()}')
+    context, usage = await asyncio.gather(_usage_context(_session(msg, create=False)), _quota())
+    await rs.reply_cached(f'{context}\n\n{usage}')

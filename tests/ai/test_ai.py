@@ -51,7 +51,7 @@ from inoue.ai.session import (
 )
 from inoue.db import db
 from inoue.env import USER_ID
-from tests.fakes import FakeResponder, blank, settle, transcript
+from tests.fakes import COMPACT, FakeResponder, blank, settle, transcript
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -1037,19 +1037,56 @@ async def test_compact_fails_loud_when_the_cli_does_not_compact(
     assert clients[0].disconnected
 
 
-async def test_usage_shows_the_context_and_the_quota(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+def call(model: str, cached: int) -> tuple[str, dict[str, object]]:
+    '''An assistant message of the transcript whose API call read `cached` tokens
+    from the cache besides 2 others.'''
+    usage = {
+        'input_tokens': 2 if cached else 0,
+        'cache_read_input_tokens': cached,
+        'cache_creation_input_tokens': 0,
+        'output_tokens': 9 if cached else 0,
+    }
+    return 'assistant', {'model': model, 'content': [], 'usage': usage}
+
+
+async def usage() -> str:
+    rs, msg = guest('/usage')
+    await handle_usage(rs, msg)
+    [(text, _, _)] = rs.replies
+    assert text is not None
+    return text
+
+
+async def test_usage_shows_the_context_of_the_latest_call_and_the_quota(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setattr(ai, '_quota', AsyncMock(return_value='Current session: 14% used'))
-    rs, msg = guest('/usage')
-    await handle_usage(rs, msg)
-    assert rs.replies == [('No session in this chat.\n\nCurrent session: 14% used', None, None)]
+    assert await usage() == 'No session in this chat.\n\nCurrent session: 14% used'
 
-    monkeypatch.setattr(FakeClient, 'tokens', 250)
     await ask('a')
-    rs, msg = guest('/usage')
-    await handle_usage(rs, msg)
-    assert rs.replies[0][0] == 'Context: 250 of 1000 tokens (25%)\n\nCurrent session: 14% used'
+    sid = stored_session()
+    assert sid is not None
+    # An error of the API, which the CLI writes as a message of its own, read no
+    # context.
+    transcript(
+        tmp_path,
+        ai.workdir(CHAT_ID),
+        sid,
+        ('user', 'a'),
+        call('claude', 1000),
+        call('claude', 88000),
+        call('<synthetic>', 0),
+    )
+    # A turn that runs leaves the context readable.
+    FakeClient.gate.clear()
+    turn = asyncio.create_task(ask('b'))
+    await spin()
+    assert await usage() == 'Context: 88002 tokens\n\nCurrent session: 14% used'
+    FakeClient.gate.set()
+    await turn
+
+    transcript(tmp_path, ai.workdir(CHAT_ID), sid, call('claude', 88000), COMPACT)
+    assert await usage() == 'Context: unknown until the next turn.\n\nCurrent session: 14% used'
 
 
 async def test_the_quota_keeps_only_the_usage_lines(
