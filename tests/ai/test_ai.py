@@ -368,7 +368,7 @@ async def test_the_status_names_the_running_tool_and_the_context(
 ):
     monkeypatch.setattr(ai, 'STATUS_SECS', 0)
     rs = await ask('a')
-    assert [e[0] for e in rs.handle.edits] == ['chat · 0s · 89k tokens']
+    assert [e[0] for e in rs.handle.edits] == ['chat · 0s · 89k · 99% cached']
     assert rs.output == ['…', 'answer to a']
     assert rs.handle.deleted
 
@@ -380,7 +380,35 @@ async def test_the_status_shows_the_arguments_of_the_tool_only_to_the_owner(
     rs, msg = guest('a')
     msg.chat_id = msg.chat.id = USER_ID
     await handle_ai(rs, msg, 'a')
-    assert [e[0] for e in rs.handle.edits] == ['chat · 0s · 89k tokens\n{"id": 3}']
+    assert [e[0] for e in rs.handle.edits] == ['chat · 0s · 89k · 99% cached\n{"id": 3}']
+
+
+async def test_the_status_shows_how_much_of_the_first_call_the_cache_held(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(ai, 'STATUS_SECS', 0)
+    rs, msg = guest('a')
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+
+    async def call(model: str, read: int, written: int):
+        usage = {
+            'input_tokens': 2,
+            'cache_read_input_tokens': read,
+            'cache_creation_input_tokens': written,
+        }
+        await reply.see(
+            AssistantMessage([ToolUseBlock('1', 'mcp__telegram__chat', {})], model, usage=usage)
+        )
+
+    # The cache had expired, and the calls after the first find what it wrote.
+    await call('claude', 0, 88000)
+    await call('<synthetic>', 0, 0)
+    await call('claude', 88002, 1000)
+    assert [e[0] for e in rs.handle.edits] == [
+        'chat · 0s · 88k · 0% cached',
+        'chat · 0s · 88k · 0% cached',
+        'chat · 0s · 89k · 0% cached',
+    ]
 
 
 async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[FakeClient]):

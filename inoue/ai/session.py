@@ -297,10 +297,13 @@ class Origin:
 class Reply:
     '''The messages of one turn in a chat or topic. Each text that Claude writes
     and each media that it sends goes out at once. In a turn that answers a
-    message, they reply to it, and a status message above them shows the tool the
-    turn runs, the time it has taken and the size of the context until the turn
-    ends. The status message shows the arguments of the tool only in the private
-    chat of `USER_ID`, since they may hold paths and chats of `USER_ID`.'''
+    message, they reply to it, and until the turn ends, a status message above
+    them shows the tool the turn runs, the time it has taken, the size of the
+    context, and the share of the first API call that the prompt cache held. The
+    later calls of a turn read nearly all of their context from the cache, which
+    the calls before them wrote. The status message shows the arguments of the
+    tool only in the private chat of `USER_ID`, since they may hold paths and
+    chats of `USER_ID`.'''
 
     __slots__ = (
         '_chat_id',
@@ -312,7 +315,7 @@ class Reply:
         '_seen',
         '_t0',
         '_last',
-        '_tokens',
+        '_context',
     )
 
     def __init__(self, chat_id: int, thread_id: int, origin: Origin | None):
@@ -326,13 +329,22 @@ class Reply:
         self._sends: list[Mapping[str, object]] = []
         self._seen = asyncio.Condition()
         self._t0 = self._last = time.monotonic()
-        self._tokens: int | None = None
+        # The tokens of the context of the latest API call, and the share of the
+        # first one that the cache held.
+        self._context: tuple[int, float] | None = None
 
     async def see(self, event: Event):
         if not isinstance(event, AssistantMessage):
             return
-        if (tokens := context_tokens(event.model, event.usage)) is not None:
-            self._tokens = tokens
+        if (usage := event.usage) is not None and (
+            tokens := context_tokens(event.model, usage)
+        ) is not None:
+            cached = (
+                usage.get('cache_read_input_tokens', 0) / tokens
+                if self._context is None
+                else self._context[1]
+            )
+            self._context = tokens, cached
         for b in event.content:
             match b:
                 case TextBlock(text=text) if text.strip():
@@ -406,8 +418,8 @@ class Reply:
             return
         self._last = now
         text = f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s'
-        if self._tokens is not None:
-            text += f' · {self._tokens / 1000:.0f}k tokens'
+        if (c := self._context) is not None:
+            text += f' · {c[0] / 1000:.0f}k · {c[1]:.0%} cached'
         if self._chat_id == USER_ID:
             text += '\n' + truncate_text(json.dumps(args, ensure_ascii=False), STATUS_ARGS)
         try:
@@ -459,10 +471,10 @@ async def _turn(
 _SYNTHETIC = '<synthetic>'
 
 
-def context_tokens(model: str, usage: Mapping[str, int] | None) -> int | None:
+def context_tokens(model: str, usage: Mapping[str, int]) -> int | None:
     '''The tokens of the context that the API call of an assistant message read,
     or None for a message that the CLI wrote itself.'''
-    if model == _SYNTHETIC or usage is None:
+    if model == _SYNTHETIC:
         return None
     return (
         usage['input_tokens']
@@ -475,7 +487,7 @@ def _context(session_id: str, cwd: str) -> int | None:
     for m in reversed(get_session_messages(session_id, cwd)):
         if (
             m.type == 'assistant'
-            and (tokens := context_tokens(m.message['model'], m.message.get('usage'))) is not None
+            and (tokens := context_tokens(m.message['model'], m.message['usage'])) is not None
         ):
             return tokens
     return None
