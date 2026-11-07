@@ -205,14 +205,24 @@ class DataStore:
 
     def iter_prefix(self, prefix: str) -> Iterable[str]:
         cursor = self.conn.execute(
-            'SELECT key FROM KV WHERE key LIKE ? ORDER BY key;', (prefix + '%',)
+            'SELECT key FROM KV WHERE key GLOB ? ORDER BY key;', (prefix + '*',)
         )
         for row in cursor:
             yield row[0]
 
     def count_prefix(self, prefix: str) -> int:
-        cursor = self.conn.execute('SELECT COUNT(*) FROM KV WHERE key LIKE ?;', (prefix + '%',))
+        cursor = self.conn.execute('SELECT COUNT(*) FROM KV WHERE key GLOB ?;', (prefix + '*',))
         return cursor.fetchone()[0]
+
+    def count_by_prefix(self) -> dict[str, int]:
+        '''The number of keys of each prefix, which ends before the first `-`,
+        and the keys of `encode_id` that start with `G` share the prefix `G`.'''
+        cursor = self.conn.execute(
+            '''SELECT CASE WHEN key GLOB 'G*' THEN 'G' ELSE substr(key, 1, instr(key, '-') - 1) END
+                   AS prefix, COUNT(*)
+               FROM KV GROUP BY prefix ORDER BY prefix;'''
+        )
+        return dict(cursor.fetchall())
 
     def get_command(self, name: str) -> str | None:
         cursor = self.conn.execute('SELECT cmd FROM Command WHERE name = ?;', (name,))

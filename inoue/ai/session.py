@@ -347,12 +347,13 @@ def _digest(prompt: str, tools: Sequence[str], hosted: Mapping[str, Sequence[Too
 
 @dataclass(frozen=True, slots=True)
 class Origin:
-    '''The message that a turn answers, the responder of that message, and the
-    status message of the turn.'''
+    '''The message that a turn answers, the responder of that message, the
+    status message of the turn, and whether the message is a guest message.'''
 
     rs: Responder
     message_id: int
     status: EditHandle
+    guest: bool
 
 
 class Reply:
@@ -467,7 +468,6 @@ class Reply:
                     else ReplyParameters(quote, allow_sending_without_reply=True)
                 ),
             )
-        remember_answer(self._chat_id, text)
         self._texts.append(text)
         self._sent = True
         self._draft = ''
@@ -519,9 +519,9 @@ class Reply:
 
     async def finish(self):
         # The answer to a guest message joins every text into one message.
-        if len(self._texts) > 1:
+        if (o := self._origin) is not None and o.guest and self._texts:
             remember_answer(self._chat_id, '\n\n'.join(self._texts))
-        if (o := self._origin) is not None and not (self._sent and await o.status.delete()):
+        if o is not None and not (self._sent and await o.status.delete()):
             await o.status.edit_text('(empty answer)')
 
     async def _tool(self, name: str, args: Mapping[str, object]):
@@ -1041,8 +1041,8 @@ def _answer_key(chat_id: int, text: str) -> str:
 
 
 def remember_answer(chat_id: int, text: str):
-    '''Records an answer by its text, since the bot never learns the id of an
-    answer to a guest message. The KV store keeps only its latest keys.'''
+    '''Records the answer to a guest message by its text, since the bot never
+    learns its id. The KV store keeps only its latest keys.'''
     db[_answer_key(chat_id, text)] = ''
 
 
@@ -1129,7 +1129,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     # allows the shell.
     shell = marked or msg.chat_id == USER_ID
     status = await rs.reply('…')
-    r = Reply(*key(msg), Origin(rs, msg.message_id, status))
+    r = Reply(*key(msg), Origin(rs, msg.message_id, status, msg.guest_query_id is not None))
     s = _session(msg, create=True)
     assert s is not None
     try:

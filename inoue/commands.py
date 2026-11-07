@@ -128,14 +128,11 @@ def set_commands(bot: Bot):
 
 def stats(me: User, header: str = ME) -> tuple[str, str]:
     info = f'{header}: {db.summary()}'
-    kv = []
-    tot = 0
-    for prefix in ('r', 'pm', 'u', 'c', 'G%'):
-        cnt = db.count_prefix(prefix + '-')
-        kv.append(f'{prefix}: {cnt}')
-        tot += cnt
-    kv.append(f'tot: {tot}')
-    kv = ', '.join(kv)
+    counts = db.count_by_prefix()
+    # The known prefixes show their zeros, and any other prefix shows after them.
+    known = ('r', 'pm', 'ai', 'u', 'c', 'g', 'G')
+    prefixes = (*known, *(p for p in counts if p not in known))
+    kv = ', '.join(f'{p}: {counts.get(p, 0)}' for p in prefixes)
     log.info('%s (%s)', info, kv)
     text = (
         f'{escape(greeting())}\n{escape(hitokoto())}\n{pre_block_raw(f"{info}\n{kv}")}'

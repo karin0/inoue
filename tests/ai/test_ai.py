@@ -226,7 +226,7 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
         db.conn.execute('DELETE FROM AiSession;')
         db.conn.execute('DELETE FROM AiChat;')
         db.conn.execute('DELETE FROM Message;')
-        db.conn.execute("DELETE FROM KV WHERE key LIKE 'ai-%';")
+        db.conn.execute("DELETE FROM KV WHERE key GLOB 'ai-*';")
 
 
 def guest(text: str) -> tuple[FakeResponder, MagicMock]:
@@ -424,7 +424,7 @@ async def test_the_status_shows_how_much_of_the_first_call_the_cache_held(
 ):
     monkeypatch.setattr(ai, 'STATUS_SECS', 0)
     rs, msg = guest('a')
-    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
 
     async def call(model: str, read: int, written: int):
         usage = {
@@ -456,7 +456,7 @@ def delta(text: str) -> StreamEvent:
 
 def previewing() -> tuple[FakeResponder, ai.Reply]:
     rs, msg = guest('a')
-    return rs, ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    return rs, ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
 
 
 async def test_the_status_previews_a_text_until_it_goes_out(monkeypatch: pytest.MonkeyPatch):
@@ -965,13 +965,12 @@ async def test_a_text_that_starts_with_reply_to_replies_to_that_message(
     rs = await ask('a')
     assert rs.output == ['…', 'hi', 'bye']
     assert rs.quotes == [None, 5, None]
-    assert is_answer(sent('hi'))
 
 
 async def test_a_turn_can_answer_with_a_reaction_alone(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
     rs, msg = guest('a')
-    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     await reply.react(None, '👍')
     await reply.react(9, None)
     await reply.finish()
@@ -985,7 +984,7 @@ async def test_a_turn_can_answer_with_a_reaction_alone(monkeypatch: pytest.Monke
 async def test_media_that_a_reply_cannot_take_fails_the_send():
     rs, msg = guest('a')
     rs.takes = False
-    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     args = {'sticker': 'cats_by_bot/0'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     with pytest.raises(ValueError, match='one inline message'):
@@ -996,7 +995,7 @@ async def test_media_that_a_reply_cannot_take_fails_the_send():
 async def test_a_rich_message_follows_the_texts_before_it_and_replies_through_the_responder():
     rs, msg = guest('a')
     rs.handle.message = message = MagicMock(name='message')
-    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     args = {'markdown': '# a'}
     call = asyncio.ensure_future(reply.send_rich(args, '# a'))
     await asyncio.sleep(0)
@@ -1009,7 +1008,7 @@ async def test_a_rich_message_follows_the_texts_before_it_and_replies_through_th
 async def test_a_rich_message_that_a_reply_cannot_take_fails_the_send():
     rs, msg = guest('a')
     rs.rich = None
-    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     args = {'markdown': '# a'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     with pytest.raises(ValueError, match='one inline message'):
@@ -1040,7 +1039,7 @@ async def test_a_rich_message_of_a_turn_without_a_message_goes_to_its_topic(
 async def test_a_send_returns_the_message_that_it_sent():
     rs, msg = guest('a')
     rs.handle.message = message = MagicMock(name='message')
-    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     args = {'sticker': 'cats_by_bot/0'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     assert await reply.send(args, STICKER) is message
@@ -1052,8 +1051,14 @@ def sent(text: str | None, caption: str | None = None, chat_id: int = CHAT_ID) -
     return m
 
 
-async def test_the_bot_knows_its_answers_by_their_text():
-    await ask('a')
+async def ask_guest(text: str):
+    rs, msg = guest(text)
+    msg.guest_query_id = 'guest'
+    await handle_ai(rs, msg, text)
+
+
+async def test_the_bot_knows_its_answers_to_guest_messages_by_their_text():
+    await ask_guest('a')
     assert is_answer(sent(' answer to a\n'))
     assert not is_answer(sent('answer to b'))
     assert not is_answer(sent('answer to a', chat_id=CHAT_ID + 1))
@@ -1063,14 +1068,18 @@ async def test_the_bot_knows_its_answers_by_their_text():
     assert not is_answer(None)
 
 
-async def test_the_bot_knows_each_text_of_an_answer_and_all_of_them_joined(
+async def test_the_bot_knows_an_answer_to_a_guest_message_by_its_texts_joined(
     monkeypatch: pytest.MonkeyPatch,
 ):
     answering(monkeypatch, 'one', 'two')
-    await ask('a')
-    assert is_answer(sent('one'))
-    assert is_answer(sent('two'))
+    await ask_guest('a')
     assert is_answer(sent(None, 'one\n\ntwo'))
+    assert not is_answer(sent('one'))
+
+
+async def test_the_bot_records_no_answer_to_a_message_whose_id_it_learns():
+    await ask('a')
+    assert not is_answer(sent('answer to a'))
 
 
 def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
