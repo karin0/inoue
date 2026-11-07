@@ -252,7 +252,9 @@ host's time zone moves no task, and a task that fell due while inoue was stopped
 runs once inoue starts. A session idle for most of the prompt cache's hour wakes
 for a turn while the cache still holds its context. Such a turn sends no status
 message, so the chat sees only what Claude writes and sends, and its texts reply
-to no message unless they start with `[[reply_to:<id>]]`. After each message of
+to no message unless they start with `[[reply_to:<id>]]`. Claude Code asks a turn
+that ends without a text for one, so a text of only `[[silent]]` stays out of the
+chat. After each message of
 `USER_ID`, only a fixed number of wakes, and of tasks that a turn without a
 message sets, may run, where such a task counts once it is set, so a loop of
 turns that Claude keeps alive ends. The count and the wakes live in memory, and

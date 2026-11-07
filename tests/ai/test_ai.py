@@ -1527,6 +1527,15 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
     assert rs.output == ['…', 'answer to a']
 
 
+async def test_a_silent_text_stays_out_of_the_chat(posts: AsyncMock):
+    reply = ai.Reply(USER_ID, 0, None)
+    await reply.see(AssistantMessage([TextBlock(' [[silent]]\n'), TextBlock('hi')], 'model'))
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'hi')]
+    rs, reply = previewing()
+    await reply.see(AssistantMessage([TextBlock('[[silent]]')], 'model'))
+    assert rs.replies == []
+
+
 async def test_a_compacted_private_session_closes_without_waking(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
 ):

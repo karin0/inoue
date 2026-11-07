@@ -105,6 +105,9 @@ SEND_TOOL = f'mcp__{SERVER}__send'
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 QUOTE = re.compile(r'\s*\[\[reply_to:(\d+)\]\]\s*')
 _QUOTE_HEAD = '[[reply_to:'
+# A text that stays out of the chat, since Claude Code asks a turn that ends
+# without a text for one.
+SILENT = '[[silent]]'
 # Telegram sends each message of an album as its own update, so a turn answers
 # an album once this time passes without another of its messages.
 ALBUM_SECS = 1
@@ -139,7 +142,7 @@ _REPLIES = f'''Each text that you write, before or after a tool call, and each m
 the send tool sends reach the chat at once as a message of their own, where a text holds \
 at most {MAX_TEXT_LENGTH} characters. Each of them replies to the message of the turn, \
 and a text that starts with `[[reply_to:<id>]]` replies to the message with that id \
-instead.'''
+instead. `{SILENT}` as an answer sends no message.'''
 _INLINE_REPLY = f'''Your answer is one inline message under your owner's message, which \
 joins every text that you write and carries at most one media, where a sticker appears \
 as a photo, and with a media the message holds at most {MessageLimit.CAPTION_LENGTH} \
@@ -161,9 +164,7 @@ is `wake` when no turn has run for {IDLE_SECS // 60} minutes, `task` when a `tas
 the schedule tool set falls due, or `pre-compact` right before your context is compacted. A \
 `pre-compact` turn runs in a copy of this session that is discarded after the turn, and the \
 compaction that follows writes the summary. `turns_left` counts the turns without a message \
-that may still run before your owner writes again, and each wake takes one. In such a turn, \
-the chat sees only what you write and send, and a text replies to no message unless it starts \
-with `[[reply_to:<id>]]`.'''
+that may still run before your owner writes again, and each wake takes one.'''
 
 _PRIVATE = f'''You are a Telegram bot that answers your owner in your private chat.
 
@@ -443,6 +444,8 @@ class Reply:
                     await self._tool(name, args)
 
     async def _say(self, text: str):
+        if text.strip() == SILENT:
+            return
         quote = None
         if m := QUOTE.match(text):
             quote, text = int(m[1]), text[m.end() :]
