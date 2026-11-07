@@ -420,14 +420,13 @@ def delta(text: str) -> StreamEvent:
     )
 
 
-def previewing(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeResponder, ai.Reply]:
-    monkeypatch.setattr(ai, 'PREVIEW_SECS', 0)
+def previewing() -> tuple[FakeResponder, ai.Reply]:
     rs, msg = guest('a')
     return rs, ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
 
 
 async def test_the_status_previews_a_text_until_it_goes_out(monkeypatch: pytest.MonkeyPatch):
-    rs, reply = previewing(monkeypatch)
+    rs, reply = previewing()
     for text in ('Hel', 'lo'):
         await reply.see(delta(text))
     await reply.see(AssistantMessage([TextBlock('Hello')], 'claude'))
@@ -435,15 +434,24 @@ async def test_the_status_previews_a_text_until_it_goes_out(monkeypatch: pytest.
     assert rs.output == ['Hello']
 
 
+async def test_the_preview_leaves_the_interval_that_the_status_asks_for():
+    rs, reply = previewing()
+    rs.handle.secs = 60
+    await reply.see(delta('Hello'))
+    await reply.see(AssistantMessage([TextBlock('Hello')], 'claude'))
+    assert rs.handle.edits == []
+    assert rs.output == ['Hello']
+
+
 async def test_the_preview_leaves_out_the_reply_to_of_a_text(monkeypatch: pytest.MonkeyPatch):
-    rs, reply = previewing(monkeypatch)
+    rs, reply = previewing()
     for text in (' [[reply', '_to:5', ']] hi'):
         await reply.see(delta(text))
     assert [e[0] for e in rs.handle.edits] == ['…\n\nhi']
 
 
 async def test_the_preview_waits_as_long_as_telegram_asks(monkeypatch: pytest.MonkeyPatch):
-    _, reply = previewing(monkeypatch)
+    _, reply = previewing()
     edit = AsyncMock(side_effect=RetryAfter(timedelta(minutes=1)))
     monkeypatch.setattr(FakeEditHandle, 'edit_text', edit)
     for text in ('a', 'b'):

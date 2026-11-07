@@ -60,3 +60,8 @@ def test_a_handle_returns_the_message_that_it_sent():
     sent = MagicMock(spec=Message, text='hi')
     assert MessageEditHandle.from_message(sent).get_message() is sent
     assert InlineMessageEditHandle('abc').get_message() is None
+
+
+def test_a_private_chat_takes_edits_faster_than_a_group_or_an_inline_message():
+    private, group = MessageEditHandle(5, 2).edit_secs(), MessageEditHandle(-5, 2).edit_secs()
+    assert private < group == InlineMessageEditHandle('abc').edit_secs()

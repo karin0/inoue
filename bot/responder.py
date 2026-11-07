@@ -302,6 +302,12 @@ class EditHandle(Protocol):
         keeps every inline message.'''
         ...
 
+    def edit_secs(self) -> float:
+        '''The seconds to leave between two edits that run for long. Telegram
+        limits a group to about 20 messages a minute, edits included, and
+        documents no limit of an inline message.'''
+        return 3
+
     def get_message_key(self) -> str | None:
         return None
 

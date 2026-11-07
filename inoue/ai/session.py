@@ -98,9 +98,6 @@ UNATTENDED_TURNS = 10
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
-# Telegram limits a group to about 20 messages a minute, edits included, and
-# once a chat exceeds it, the answer waits as well.
-PREVIEW_SECS = 1.5
 # The length of the arguments of a tool call in the status message.
 STATUS_ARGS = 200
 SEND_TOOL = f'mcp__{SERVER}__send'
@@ -365,7 +362,9 @@ class Reply:
                 parent_tool_use_id=None,
             ):
                 self._draft += text
-                if time.monotonic() - self._last >= PREVIEW_SECS:
+                if (o := self._origin) is not None and (
+                    time.monotonic() - self._last >= o.status.edit_secs()
+                ):
                     await self._show()
             case AssistantMessage():
                 await self._message(event)
@@ -499,7 +498,6 @@ class Reply:
             or (now := time.monotonic()) < self._pause
         ):
             return
-        self._last = now
         self._shown = text
         try:
             await o.status.edit_text(text)
@@ -508,6 +506,8 @@ class Reply:
             log.warning('ai: status: %s', e)
         except TelegramError as e:
             log.warning('ai: status: %s', e)
+        # The deltas that arrived during the edit wait for the next one.
+        self._last = time.monotonic()
 
 
 async def _turn(

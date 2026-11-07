@@ -135,6 +135,10 @@ class MessageEditHandle(BotEditHandle[Message | Literal[False]]):
     def get_message_key(self) -> str:
         return env.driver.message_key(self.chat_id, self.message_id)
 
+    def edit_secs(self) -> float:
+        # A private chat has the id of its user, which is positive.
+        return 0.3 if self.chat_id > 0 else super().edit_secs()
+
     def __repr__(self) -> str:
         return (
             f'MessageEditHandle({self.get_message_key()!r}, as_caption={self.as_caption}, '
