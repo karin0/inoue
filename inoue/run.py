@@ -11,7 +11,7 @@ from telegram.constants import ChatAction
 
 from bot import EditHandle, MessageArg, Responder, command, create_task
 
-from .env import MAX_TEXT_LENGTH, ME
+from .env import MAX_TEXT_LENGTH
 from .log import log
 from .misc import reply_file
 from .text import pre_block
@@ -81,7 +81,7 @@ async def producer(q: asyncio.Queue, pipe: asyncio.StreamReader):
         q.put_nowait(chunk)
 
 
-reg_file = re.compile(r'^' + re.escape(ME.upper()) + r'_SEND_FILE=(.+)$', re.MULTILINE)
+reg_file = re.compile(r'^INOUE_SEND_FILE=(.+)$', re.MULTILINE)
 
 SEND_LIMIT = 5
 

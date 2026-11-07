@@ -363,7 +363,8 @@ replaces the default `/help`.
 `gifski` for animated stickers, `bash` for `/run`, `sh` for the
 `system` and `communicate` builtins, a `run.sh` in `UPDATE_CWD` for
 `/update`, and `claude` and `systemd-run` with a running systemd user instance
-for Claude.
+for Claude. A command of `/run` or `/update` that prints a line
+`INOUE_SEND_FILE=<path>` has the bot send that file.
 
 ## Running
 
