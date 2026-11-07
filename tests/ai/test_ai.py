@@ -48,6 +48,7 @@ from inoue.ai.session import (
     handle_ai,
     handle_clear,
     handle_compact,
+    handle_fork,
     handle_mode,
     handle_session,
     handle_usage,
@@ -1482,6 +1483,98 @@ async def test_clear_takes_only_an_existing_directory_of_the_private_chat(
         ('Only the private chat moves a session to another directory.', None, None),
     ]
     assert db.get_ai_session(USER_ID, 0) is db.get_ai_session(CHAT_ID, 0) is None
+
+
+@pytest.fixture
+def topics(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    '''Creates topic 9 in the private chat of the owner.'''
+    create = AsyncMock(return_value=MagicMock(message_thread_id=9))
+    monkeypatch.setattr(ai.bot, 'create_forum_topic', create)
+    return create
+
+
+async def test_fork_copies_a_session_into_a_new_topic_at_once(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], topics: AsyncMock, posts: AsyncMock
+):
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
+    rs, msg = owner_chat('a', 3)
+    await handle_ai(rs, msg, 'a')
+    source = db.get_ai_session(USER_ID, 3)
+    assert source is not None
+    db.add_ai_grant(sid := cast('str', source[0]), 5, 0)
+    rs, msg = owner_chat('/fork', 3)
+    await handle_fork(rs, msg, '')
+    rs2, msg = owner_chat('b', 9)
+    await handle_ai(rs2, msg, 'b')
+
+    assert rs.replies == [('Forked the session into a new topic.', None, None)]
+    topics.assert_awaited_once_with(USER_ID, 'Fork')
+    fork = db.get_ai_session(USER_ID, 9)
+    assert fork is not None
+    copy = clients[1]
+    assert (copy.options.resume, copy.options.fork_session) == (sid, True)
+    assert (copy.options.session_id, copy.options.cwd) == (fork[0], ai.CWD)
+    assert unattended(copy) == [
+        {'event': 'fork', 'date': unattended(copy)[0]['date'], 'turns_left': 10, 'topic': 3}
+    ]
+    assert copy.texts == ['fork', 'b']
+    assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
+        ('answer to fork', 9)
+    ]
+    assert db.has_ai_grant(cast('str', fork[0]), 5, 7)
+    assert db.is_ai_chat(USER_ID, 9)
+    assert db.get_ai_session(USER_ID, 3) == source
+
+
+@pytest.mark.usefixtures('posts')
+async def test_fork_runs_the_copy_in_the_directory_that_follows_it(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path, topics: AsyncMock
+):
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
+    (tmp_path / 'repo').mkdir()
+    await owner('a')
+    rs, msg = owner_chat('/fork ../repo')
+    await handle_fork(rs, msg, '../repo')
+    assert clients[1].options.cwd == f'{tmp_path}/repo'
+    assert db.get_ai_session(USER_ID, 9) == (
+        clients[1].options.session_id,
+        f'{tmp_path}/repo',
+        None,
+    )
+
+
+async def test_a_failed_fork_leaves_no_session_in_its_topic(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], topics: AsyncMock
+):
+    await owner('a')
+
+    async def fail(text: str):
+        if text == 'fork':
+            raise RuntimeError('boom')
+
+    monkeypatch.setattr(FakeClient, 'hook', fail)
+    rs, msg = owner_chat('/fork')
+    with pytest.raises(RuntimeError):
+        await handle_fork(rs, msg, '')
+    assert rs.replies == [('RuntimeError: boom', None, None)]
+    assert db.get_ai_session(USER_ID, 9) is None
+    assert not db.is_ai_chat(USER_ID, 9)
+    assert (USER_ID, 9) not in ai.sessions
+
+
+async def test_fork_needs_a_session_of_the_private_chat(
+    clients: list[FakeClient], topics: AsyncMock
+):
+    rs, msg = owner_chat('/fork')
+    await handle_fork(rs, msg, '')
+    await ask('a')
+    rs2, msg = guest('/fork')
+    await handle_fork(rs2, msg, '')
+    assert rs.replies + rs2.replies == [
+        ('No session to fork.', None, None),
+        ('Only the private chat forks a session.', None, None),
+    ]
+    topics.assert_not_awaited()
 
 
 async def test_each_topic_has_its_own_session(clients: list[FakeClient]):

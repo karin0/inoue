@@ -169,7 +169,11 @@ guest messages of a chat share one. The sessions of the private chat of
 files of its own chat. Sent in the chat, `/clear` starts a new session in the
 directory of the session it ends, or in the private chat of `USER_ID` in the
 directory that follows the command, absolute or relative to `AI_CWD`, which
-`AiSession` keeps for the topic. `/compact` compacts
+`AiSession` keeps for the topic. In that chat, `/fork` copies the session into a
+new topic, in the directory that follows the command or in the session's own,
+along with the chats that `USER_ID` allowed the session to reach. The first turn of the copy runs at once as the
+event `fork`, since the CLI writes the copy only in a turn, and the session's
+lock keeps its own turns out until then. `/compact` compacts
 its context at once and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI. The session runs in Claude Code's restricted mode, which loads no

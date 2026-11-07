@@ -166,10 +166,12 @@ _PRE_COMPACT: Fields = (
 )
 _UNATTENDED = f'''A turn may also come without a message, as a JSON object whose `event` \
 is `wake` when no turn has run for {IDLE_SECS // 60} minutes, `task` when a `task` that \
-the schedule tool set falls due, or `pre-compact` right before your context is compacted. A \
-`pre-compact` turn runs in a copy of this session that is discarded after the turn, and the \
-compaction that follows writes the summary. `turns_left` counts the turns without a message \
-that may still run before your owner writes again, and each wake takes one.'''
+the schedule tool set falls due, `pre-compact` right before your context is compacted, or \
+`fork` in a new topic that your owner copied this session into, whose `topic` is the topic \
+of the original, 0 for the chat outside every topic. A `pre-compact` turn runs in a copy of \
+this session that is discarded after the turn, and the compaction that follows writes the \
+summary. `turns_left` counts the turns without a message that may still run before your \
+owner writes again, and each wake takes one.'''
 
 _PRIVATE = f'''You are a Telegram bot that answers your owner in your private chat.
 
@@ -718,7 +720,8 @@ class Session:
         self._now: _Turn | None = None
         # The turns without a message of `USER_ID` that may still run.
         self._left = UNATTENDED_TURNS
-        # The session that the next client resumes once it has a transcript.
+        # The session that the next client resumes once it has a transcript,
+        # which is another session that `fork` copies.
         self._resume = sid
         if sid is None:
             sid = str(uuid.uuid4())
@@ -939,6 +942,25 @@ class Session:
                 return s
         return None
 
+    async def fork(self, thread_id: int, cwd: str | None):
+        '''Copies the session into the topic `thread_id` of its chat, where the
+        copy runs in `cwd` or in the directory of this session. The first turn
+        of the copy runs at once, which writes its transcript, and the lock keeps
+        the turns of this session out until then.'''
+        k = (self._key[0], thread_id)
+        async with self._lock:
+            db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
+            s = Session(k, guest=False)
+            s._resume = self._id
+            try:
+                await s._use(lambda client: s._unattended(client, 'fork', topic=self._key[1]))
+            except Exception:
+                db.delete_ai_session(*k)
+                raise
+        db.copy_ai_grants(self._id, s._id)
+        db.add_ai_chat(*k)
+        sessions[k] = s
+
     def _idle_digest(self, cli: str) -> str:
         return hashlib.sha256(f'{self._prefix}\0{cli}'.encode()).hexdigest()
 
@@ -961,7 +983,10 @@ class Session:
             resume = self._resume
             client = ClaudeSDKClient(
                 dataclasses.replace(
-                    self._options, resume=resume, session_id=None if resume else self._id
+                    self._options,
+                    resume=resume,
+                    session_id=None if resume == self._id else self._id,
+                    fork_session=resume not in (None, self._id),
                 )
             )
             async with asyncio.timeout(CONNECT_SECS):
@@ -1239,6 +1264,25 @@ async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
         create_task(s.retire())
     text = 'Cleared the session.' if cleared else 'No session to clear.'
     await rs.reply_cached(f'{text} The next one runs in {cwd}.' if arg else text)
+
+
+@command
+async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat forks a session.')
+    if (s := _session(msg, create=False)) is None:
+        return await rs.reply_cached('No session to fork.')
+    try:
+        cwd = _directory(msg, arg) if arg else None
+    except ValueError as e:
+        return await rs.reply_cached(str(e))
+    topic = await bot.create_forum_topic(USER_ID, 'Fork')
+    try:
+        await s.fork(topic.message_thread_id, cwd)
+    except Exception as e:
+        await rs.reply_cached(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
+        raise
+    await rs.reply_cached('Forked the session into a new topic.')
 
 
 @command

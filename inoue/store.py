@@ -371,6 +371,12 @@ class DataStore:
             )
             return ended is not None
 
+    def delete_ai_session(self, chat_id: int, thread_id: int):
+        with self.conn:
+            self.conn.execute(
+                'DELETE FROM AiSession WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
+            )
+
     def has_ai_grant(self, session_id: str, chat_id: int, topic_id: int) -> bool:
         '''Whether the session may use the topic, where a grant of topic 0 covers
         the whole chat.'''
@@ -390,6 +396,14 @@ class DataStore:
             )
             return r.fetchone()[0]
 
+    def copy_ai_grants(self, source: str, session_id: str):
+        with self.conn:
+            self.conn.execute(
+                '''INSERT INTO AiGrant (session_id, chat_id, topic_id)
+                   SELECT ?, chat_id, topic_id FROM AiGrant WHERE session_id = ?;''',
+                (session_id, source),
+            )
+
     def delete_ai_grant(self, id: int):
         with self.conn:
             self.conn.execute('DELETE FROM AiGrant WHERE id = ?;', (id,))
@@ -399,6 +413,13 @@ class DataStore:
             'SELECT 1 FROM AiChat WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
         )
         return cursor.fetchone() is not None
+
+    def add_ai_chat(self, chat_id: int, thread_id: int):
+        with self.conn:
+            self.conn.execute(
+                'INSERT OR IGNORE INTO AiChat (chat_id, thread_id) VALUES (?, ?);',
+                (chat_id, thread_id),
+            )
 
     def toggle_ai_chat(self, chat_id: int, thread_id: int) -> bool:
         '''Whether the chat is an AI chat after the toggle.'''
