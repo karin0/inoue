@@ -34,6 +34,7 @@ from inoue.db import db
 from inoue.env import USER_ID
 from inoue.text import visible
 
+from . import packs
 from .chat_tools import (
     HISTORY_LIMIT,
     MEDIA_DESCRIPTION,
@@ -55,10 +56,10 @@ from .chat_tools import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
     from datetime import timedelta
 
-    from telegram import Animation, Audio, Video
+    from telegram import Animation, Audio, StickerSet, Video
     from telethon.hints import EntityLike
 
     from bot import MediaPayload
@@ -144,15 +145,33 @@ def _origin(o: MessageOrigin) -> Person:
             raise TypeError(f'unknown forward origin: {o.type}')
 
 
-def describe(m: Message, text: str) -> Fields:
+type Packs = Mapping[str, StickerSet | None]
+
+
+async def packs_of(msgs: Iterable[Message]) -> Packs:
+    '''The packs of the stickers in `msgs`, which `describe` places them in.'''
+    return await packs.fetch(s.set_name for m in msgs if (s := m.sticker) and s.set_name)
+
+
+def _place(s: Sticker, found: Packs) -> Fields | None:
+    if (name := s.set_name) is None:
+        return None
+    unique_id = s.file_unique_id
+    stickers = () if (p := found[name]) is None else p.stickers
+    number = next((i for i, x in enumerate(stickers) if x.file_unique_id == unique_id), None)
+    return packs.place(name, number, unique_id)
+
+
+def describe(m: Message, text: str, found: Packs) -> Fields:
+    '''`m` with the text `text`, whose sticker lies in a pack of `found`.'''
     sender = _sender(m)
     fields: Fields = {'id': m.message_id, 'from': named(*sender), 'text': visible(text)}
     if (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
         fields['forwarded_from'] = named(*origin)
     if (a := attachment(m)) is not None:
         kind, f = a
-        emoji, pack = (f.emoji, f.set_name) if isinstance(f, Sticker) else (None, None)
-        fields['media'] = media(kind, *_file(f), emoji=emoji, pack=pack, seconds=_seconds(f))
+        emoji, place = (f.emoji, _place(f, found)) if isinstance(f, Sticker) else (None, None)
+        fields['media'] = media(kind, *_file(f), emoji=emoji, sticker=place, seconds=_seconds(f))
     for t in MessageType:
         if t not in _SHOWN and (v := getattr(m, t)):
             fields[t.value] = raw(_dict(v))
@@ -195,8 +214,15 @@ def forget(chat_id: int, message_id: int):
         db.delete_message(chat_id, message_id)
 
 
-def _entry(m: Message) -> Fields:
-    fields = describe(m, m.text or m.caption or '')
+async def _entries(rows: Iterable[str]) -> list[Fields]:
+    '''The entries of `rows`, which hold messages newest first, oldest first.'''
+    msgs = [_load(data) for data in rows][::-1]
+    found = await packs_of(msgs)
+    return [_entry(m, found) for m in msgs]
+
+
+def _entry(m: Message, found: Packs) -> Fields:
+    fields = describe(m, m.text or m.caption or '', found)
     fields['date'] = stamp(m.date)
     if (r := reply(m)) is not None:
         fields['reply_to'] = r.message_id
@@ -221,8 +247,7 @@ class Record:
         rows = db.find_messages(
             self.chat_id, self.thread_id, after=after, before=before, limit=MISSED_LIMIT + 1
         )
-        entries = [_entry(_load(data)) for data in reversed(rows[:MISSED_LIMIT])]
-        return entries, len(rows) > MISSED_LIMIT
+        return await _entries(rows[:MISSED_LIMIT]), len(rows) > MISSED_LIMIT
 
     def _message(self, message_id: int) -> Message:
         if (data := db.get_message(self.chat_id, message_id)) is None:
@@ -273,8 +298,7 @@ class Record:
                 query=args.get('query'),
                 sender_id=sender_id,
             )
-            entries = (_entry(_load(data)) for data in reversed(rows))
-            return {'content': [listing(entries, await known())]}
+            return {'content': [listing(await _entries(rows), await known())]}
 
         @tool('media', MEDIA_DESCRIPTION, MediaArgs)
         async def media(args: MediaArgs) -> ToolResult:

@@ -31,6 +31,8 @@ from telegram import (
     MessageOriginHiddenUser,
     MessageOriginUser,
     PhotoSize,
+    Sticker,
+    StickerSet,
     User,
 )
 from telegram import Message as TgMessage
@@ -38,6 +40,7 @@ from telegram.constants import ChatType
 from telegram.error import RetryAfter
 
 from bot import MediaPayload, StickerPayload
+from inoue.ai import packs
 from inoue.ai import session as ai
 from inoue.ai.history import record
 from inoue.ai.known import Known
@@ -487,6 +490,27 @@ async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[F
             'media': {'kind': 'photo', 'mime': 'image/jpeg'},
         },
     }
+
+
+async def test_the_prompt_places_the_sticker_of_the_reply_in_its_pack(
+    clients: list[FakeClient], monkeypatch: pytest.MonkeyPatch
+):
+    s = Sticker('f', 'u', 512, 512, False, False, Sticker.REGULAR, emoji='🥰', set_name='cats')
+    get = AsyncMock(return_value=StickerSet('cats', 'Cats', (s,), Sticker.REGULAR))
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
+    rs, msg = guest('!what is this')
+    replied = msg.reply_to_message = MagicMock(name='replied')
+    blank(replied)
+    replied.sticker = s
+    replied.message_id = 21
+    replied.from_user.full_name = 'Guest'
+    replied.from_user.username = None
+    replied.from_user.id = 5
+    replied.text = replied.forward_origin = replied.forum_topic_created = None
+    await handle_ai(rs, msg, '!what is this')
+    prompt = json.loads(clients[0].prompts[0])
+    assert prompt['reply_to']['media']['sticker'] == 'cats/0'
+    get.assert_awaited_once_with('cats')
 
 
 async def test_the_message_that_loads_a_session_decides_its_system_prompt(

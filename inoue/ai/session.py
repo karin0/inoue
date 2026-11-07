@@ -52,7 +52,7 @@ from inoue.text import pre_block, visible
 
 from . import shell
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
-from .history import Record, describe, reply, thread
+from .history import Record, describe, packs_of, reply, thread
 from .known import Known
 from .mtproto import mtproto
 from .packs import stickers_tool
@@ -946,19 +946,21 @@ def _chat(msg: Message) -> Fields:
 
 # Every name and text that people wrote stays inside a JSON string, where no
 # newline or quote of theirs can forge another message or role.
-def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -> Fields:
+async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -> Fields:
+    r = reply(msg)
+    found = await packs_of((msg, *album, *(() if r is None else (r,))))
     prompt: Fields = {
         'chat': _chat(msg),
         'bot': {'name': visible(bot.bot.first_name), 'username': bot.username},
         'date': stamp(msg.date),
-        'message': describe(msg, text),
+        'message': describe(msg, text, found),
     }
     if msg.chat_id != USER_ID:
         prompt['shell'] = shell
     if album:
-        prompt['album'] = [describe(m, m.caption or '') for m in album]
-    if (m := reply(msg)) is not None:
-        prompt['reply_to'] = describe(m, m.text or m.caption or '')
+        prompt['album'] = [describe(m, m.caption or '', found) for m in album]
+    if r is not None:
+        prompt['reply_to'] = describe(r, r.text or r.caption or '', found)
     if (q := msg.quote) is not None:
         prompt['quote'] = visible(q.text)
     return prompt
@@ -1013,7 +1015,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     try:
         with rs.keep_chat_action(ChatAction.TYPING):
             await s.ask(
-                _prompt(msg, text, album, shell=shell),
+                await _prompt(msg, text, album, shell=shell),
                 (m.message_id for m in (msg, *album)),
                 r,
                 shell=shell,

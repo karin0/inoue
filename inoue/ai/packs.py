@@ -15,11 +15,14 @@ from telegram.error import TelegramError
 
 from bot import StickerPayload, bot, download
 from inoue.db import db
+from inoue.log import log
 from inoue.text import visible
 
 from .chat_tools import IMAGE_SIDE, ToolResult, error, image
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from claude_agent_sdk import SdkMcpTool
     from telegram import StickerSet
 
@@ -52,6 +55,30 @@ async def sticker(address: str) -> StickerPayload[Sticker]:
     if not (number.isdigit() and int(number) < len(stickers)):
         raise ValueError(f'No sticker {address}.')
     return StickerPayload(stickers[int(number)])
+
+
+async def fetch(names: Iterable[str]) -> dict[str, StickerSet | None]:
+    '''The packs named `names`, each None when Telegram fails to return it.'''
+
+    async def pack(name: str) -> StickerSet | None:
+        try:
+            return await bot.get_sticker_set(name)
+        except TelegramError as e:
+            log.warning('packs: %s: %s', name, e)
+            return None
+
+    unique = list(dict.fromkeys(names))
+    return dict(zip(unique, await asyncio.gather(*map(pack, unique)), strict=True))
+
+
+def place(name: str, number: int | None, unique_id: str | None) -> Fields:
+    '''The address of the sticker numbered `number` in the pack `name`, or the
+    pack alone without the number, with the note of the sticker whose unique id
+    is `unique_id`.'''
+    fields: Fields = {'sticker': f'{name}/{number}'} if number is not None else {'pack': name}
+    if unique_id is not None and (note := db.ai_sticker_notes_of((unique_id,)).get(unique_id)):
+        fields['note'] = note
+    return fields
 
 
 async def _thumbnail(s: Sticker) -> bytes | None:
@@ -172,8 +199,8 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
     @tool(
         'stickers',
         'Without arguments, list the sticker packs that you saved. With the `name` of a '
-        'pack, such as the `pack` of a sticker, list its stickers and show them as a grid '
-        'of images, or only list them with `text_only`. With `save`, save the pack when '
+        'pack, as in the `<pack>/<number>` of a sticker, list its stickers and show them '
+        'as a grid of images, or only list them with `text_only`. With `save`, save the pack when '
         'it is true, or remove it from the saved packs when it is false, without showing '
         'it. With a '
         '`note` and either a `sticker` as `<pack>/<number>` or the `message_id` of a '

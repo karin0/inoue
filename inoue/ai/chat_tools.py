@@ -208,12 +208,13 @@ def media(
     name: str | None,
     *,
     emoji: str | None,
-    pack: str | None,
+    sticker: Fields | None,
     seconds: float | None,
 ) -> Fields:
     '''The `media` of a message in a prompt or in the history, where `emoji` and
-    `pack` belong to a sticker, and `seconds` is the duration of a voice message,
-    an audio, a video or an animation.'''
+    `sticker`, the place of a sticker in its pack, belong to a sticker, and
+    `seconds` is the duration of a voice message, an audio, a video or an
+    animation.'''
     fields: Fields = {'kind': kind}
     if mime:
         fields['mime'] = mime
@@ -221,8 +222,8 @@ def media(
         fields['name'] = name
     if emoji:
         fields['emoji'] = emoji
-    if pack:
-        fields['pack'] = pack
+    if sticker is not None:
+        fields |= sticker
     if seconds is not None:
         fields['seconds'] = round(seconds)
     return fields

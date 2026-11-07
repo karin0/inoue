@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from PIL import Image
+from telegram.error import BadRequest
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import (
@@ -42,8 +43,9 @@ from telethon.tl.types import (
 )
 from telethon.tl.types.users import UserFull as UserFullResult
 
-from inoue.ai import chat_tools, mtproto
+from inoue.ai import chat_tools, mtproto, packs
 from inoue.ai.known import Known
+from inoue.db import db
 from inoue.env import USER_ID
 
 if TYPE_CHECKING:
@@ -608,7 +610,6 @@ CATS_SET = MagicMock(
 
 def sticker_reader(*messages: MagicMock) -> mtproto.Mtproto:
     reader = object.__new__(mtproto.Mtproto)
-    reader._packs = {}
 
     async def iter_messages(_entity: object, **_kwargs: int) -> AsyncIterator[MagicMock]:
         for m in reversed(messages):
@@ -623,17 +624,39 @@ def sticker_reader(*messages: MagicMock) -> mtproto.Mtproto:
     return reader
 
 
-async def test_a_history_entry_shows_the_emoji_and_the_pack_of_a_sticker_looking_the_pack_up_once(
+async def test_a_history_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    stickers = (MagicMock(file_unique_id='u4'), MagicMock(file_unique_id='u5'))
+    get = AsyncMock(return_value=MagicMock(stickers=stickers))
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
+    db.set_ai_sticker_note('u5', 'cats_by_bot', 'a cat')
     reader = sticker_reader(sticker_message(4, CATS), sticker_message(5, CATS))
-    missed, _ = await reader.chat(42).missed(0, 6)
+    try:
+        missed, _ = await reader.chat(42).missed(0, 6)
+    finally:
+        with db.conn:
+            db.conn.execute('DELETE FROM AiStickerNote;')
+    sticker = {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰'}
     assert [m['media'] for m in missed] == [
-        {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰', 'pack': 'cats_by_bot'}
-    ] * 2
+        sticker | {'sticker': 'cats_by_bot/0'},
+        sticker | {'sticker': 'cats_by_bot/1', 'note': 'a cat'},
+    ]
     (call,) = cast('MagicMock', reader.client).call_args_list
     assert call.args[0].stickerset == CATS
+    get.assert_awaited_once_with('cats_by_bot')
+
+
+async def test_a_history_entry_shows_the_number_of_a_sticker_whose_pack_the_bot_api_lacks(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    get = AsyncMock(side_effect=BadRequest('Stickerset_invalid'))
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
+    reader = sticker_reader(sticker_message(5, CATS))
+    missed, _ = await reader.chat(42).missed(0, 6)
+    assert cast('dict[str, object]', missed[0]['media'])['sticker'] == 'cats_by_bot/1'
 
 
 async def test_a_sticker_of_a_pack_is_sent_as_the_bot_api_sees_it(monkeypatch: pytest.MonkeyPatch):

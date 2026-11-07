@@ -8,13 +8,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from PIL import Image
-from telegram import Message, Sticker
+from telegram import Message, Sticker, StickerSet
+from telegram.error import BadRequest
 from telethon.tl.types import InputPeerUser
 
 from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
-from inoue.ai import chat_tools, history
+from inoue.ai import chat_tools, history, packs
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
 from inoue.ai.send import send_tool
@@ -31,14 +32,34 @@ BOT_ID = 7
 OWNER = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
 BOT = {'id': BOT_ID, 'is_bot': True, 'first_name': 'Bot', 'username': 'the_bot'}
 NOTHING = Known({}, {}, {}, None)
+STICKER = {
+    'file_id': 's',
+    'file_unique_id': 's',
+    'width': 512,
+    'height': 512,
+    'is_animated': False,
+    'is_video': False,
+    'type': 'regular',
+    'set_name': 'cats_by_bot',
+    'emoji': '🥰',
+}
+# The pack lists the sticker of `STICKER` as its second one.
+PACK = StickerSet(
+    'cats_by_bot',
+    'Cats',
+    (Sticker('o', 'o', 512, 512, False, False, Sticker.REGULAR), Sticker.de_json(STICKER, None)),
+    Sticker.REGULAR,
+)
 
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     monkeypatch.setattr(chat_tools.bot.bot, 'id', BOT_ID)
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', AsyncMock(return_value=PACK))
     yield
     with db.conn:
         db.conn.execute('DELETE FROM Message;')
+        db.conn.execute('DELETE FROM AiStickerNote;')
 
 
 def message(
@@ -354,7 +375,7 @@ LOCATION = {'latitude': 35.7, 'longitude': 139.7}
 def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
     extra: dict[str, object], shown: dict[str, object]
 ):
-    fields = history.describe(Message.de_json(message(3) | extra, None), '')
+    fields = history.describe(Message.de_json(message(3) | extra, None), '', {})
     del fields['from']
     assert fields == {'id': 3, 'text': '', **shown}
 
@@ -419,19 +440,6 @@ async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author():
         await profile.handler({'message_id': 3})
 
 
-STICKER = {
-    'file_id': 's',
-    'file_unique_id': 's',
-    'width': 512,
-    'height': 512,
-    'is_animated': False,
-    'is_video': False,
-    'type': 'regular',
-    'set_name': 'cats_by_bot',
-    'emoji': '🥰',
-}
-
-
 async def test_the_history_keeps_a_rich_message_that_the_bot_sent():
     rich = {'blocks': [{'type': 'paragraph', 'text': 'Hi'}]}
     respond(message(2, sender=BOT, rich_message=rich))
@@ -449,7 +457,30 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     assert await read({}, known=known) == [{'id': 2}]
 
 
-async def test_an_entry_shows_the_emoji_and_the_pack_of_a_sticker():
+async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note():
+    db.set_ai_sticker_note('s', 'cats_by_bot', 'a cat')
+    receive(message(1, sticker=STICKER))
+    (entry,) = await read({})
+    assert entry['media'] == {
+        'kind': 'sticker',
+        'mime': 'image/webp',
+        'emoji': '🥰',
+        'sticker': 'cats_by_bot/1',
+        'note': 'a cat',
+    }
+
+
+@pytest.mark.parametrize(
+    'get',
+    [
+        AsyncMock(side_effect=BadRequest('Stickerset_invalid')),
+        AsyncMock(return_value=StickerSet('cats_by_bot', 'Cats', (), Sticker.REGULAR)),
+    ],
+)
+async def test_an_entry_shows_only_the_pack_of_a_sticker_that_the_pack_lacks(
+    monkeypatch: pytest.MonkeyPatch, get: AsyncMock
+):
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
     receive(message(1, sticker=STICKER))
     (entry,) = await read({})
     assert entry['media'] == {

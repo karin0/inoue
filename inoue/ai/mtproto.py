@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 
@@ -30,6 +31,7 @@ from telethon.utils import (
 from bot import StickerPayload, bot
 from inoue.text import visible
 
+from . import packs
 from .chat_tools import (
     HISTORY_LIMIT,
     MEDIA_DESCRIPTION,
@@ -53,10 +55,11 @@ from .chat_tools import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from claude_agent_sdk import SdkMcpTool
     from telegram import Sticker
+    from telegram import StickerSet as BotStickerSet
     from telethon.hints import EntityLike
     from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
@@ -113,9 +116,9 @@ def topic_of(m: Message) -> int | None:
             return None
 
 
-def _describe(m: Message, pack: str | None, *, topics: bool = False) -> Fields:
-    '''`m`, whose sticker belongs to the pack named `pack`, with its forum topic
-    when `topics` holds.'''
+def _describe(m: Message, place: Fields | None, *, topics: bool = False) -> Fields:
+    '''`m`, whose sticker lies at `place` in its pack, with its forum topic when
+    `topics` holds.'''
     sender = m.sender
     username = sender.username if isinstance(sender, User | Channel) else None
     fields: Fields = {
@@ -136,7 +139,7 @@ def _describe(m: Message, pack: str | None, *, topics: bool = False) -> Fields:
     if (f := m.file) is not None:
         emoji, seconds = (f.emoji, None) if m.sticker else (None, f.duration)
         fields['media'] = media(
-            _kind(m), _mime(m, f), f.name, emoji=emoji, pack=pack, seconds=seconds
+            _kind(m), _mime(m, f), f.name, emoji=emoji, sticker=place, seconds=seconds
         )
     # A link preview repeats the text's link.
     elif m.media is not None and not isinstance(m.media, MessageMediaWebPage):
@@ -150,16 +153,32 @@ def _describe(m: Message, pack: str | None, *, topics: bool = False) -> Fields:
     return fields
 
 
+def _place(
+    m: Message, sets: Mapping[int, StickerSet], found: Mapping[str, BotStickerSet | None]
+) -> Fields | None:
+    '''The place of the sticker in `m` in its pack, which `sets` holds by its id
+    as MTProto lists it, and `found` by its name as the Bot API lists it in the
+    same order.'''
+    if (s := _sticker_set(m)) is None or (doc := m.sticker) is None:
+        return None
+    r = sets[s.id]
+    name = r.set.short_name
+    number = next((i for i, d in enumerate(r.documents) if d.id == doc.id), None)
+    stickers = () if (p := found[name]) is None else p.stickers
+    unique_id = (
+        stickers[number].file_unique_id if number is not None and number < len(stickers) else None
+    )
+    return packs.place(name, number, unique_id)
+
+
 class Mtproto:
     '''Reads chats as `USER_ID` over MTProto, which sees every message of a chat
     where the Bot API shows a guest message and the message it replies to.'''
 
-    __slots__ = ('client', '_packs')
+    __slots__ = ('client',)
 
     def __init__(self, session: str, api_id: int, api_hash: str):
         self.client = TelegramClient(session, api_id, api_hash)
-        # The name of each sticker pack by its id.
-        self._packs: dict[int, str] = {}
 
     async def start(self):
         await self.client.connect()
@@ -187,21 +206,17 @@ class Mtproto:
             return await self.client.get_input_entity(id)
 
     async def _sticker_set(self, s: InputStickerSetID) -> StickerSet:
-        r = cast('StickerSet', await self.client(GetStickerSetRequest(s, 0)))
-        self._packs[s.id] = r.set.short_name
-        return r
-
-    async def pack(self, m: Message) -> str | None:
-        '''The name of the pack of the sticker in `m`.'''
-        if (s := _sticker_set(m)) is None:
-            return None
-        if (name := self._packs.get(s.id)) is None:
-            name = (await self._sticker_set(s)).set.short_name
-        return name
+        return cast('StickerSet', await self.client(GetStickerSetRequest(s, 0)))
 
     async def describe(self, msgs: Iterable[Message], *, topics: bool = False) -> list[Fields]:
         '''`msgs`, each with its forum topic when `topics` holds.'''
-        return [_describe(m, await self.pack(m), topics=topics) for m in msgs]
+        msgs = list(msgs)
+        ids = {s.id: s for m in msgs if (s := _sticker_set(m)) is not None}
+        sets = dict(
+            zip(ids, await asyncio.gather(*map(self._sticker_set, ids.values())), strict=True)
+        )
+        found = await packs.fetch(r.set.short_name for r in sets.values())
+        return [_describe(m, _place(m, sets, found), topics=topics) for m in msgs]
 
     async def peer(self, chat: str) -> EntityLike:
         '''The peer of `chat`, a username or a Bot API id.'''

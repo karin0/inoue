@@ -21,7 +21,7 @@ from inoue.text import tilde
 
 from . import packs
 from .chat_tools import ToolResult, error
-from .history import describe
+from .history import describe, packs_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -111,7 +111,7 @@ def send_tool(
         text = (
             'Edited into the inline message.'
             if sent is None
-            else json.dumps(describe(sent, ''), ensure_ascii=False)
+            else json.dumps(describe(sent, '', await packs_of((sent,))), ensure_ascii=False)
         )
         return {'content': [{'type': 'text', 'text': text}]}
 
