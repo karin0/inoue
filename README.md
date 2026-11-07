@@ -28,11 +28,8 @@ standalone through `python -m render_core.cli`.
 `inoue`: `bot/env.py` declares a `Driver` protocol that `inoue/driver.py`
 implements and registers, which keeps this deployment's chat ids, database and
 commands out of `bot/`. `inoue` replies through the protocols of `bot/`, and
-when it needs what they lack, such as a form of media that an inline message
-takes, it adds a capability to `Responder`, `EditHandle` or `MediaPayload` that
-every implementation answers, so a command asks before acting and works for
-every kind of chat. Ruff's banned-api rule keeps the concrete responders out of
-`inoue`.
+`AGENTS.md` holds the rules for extending them and the other rules for changing
+the tree.
 
 `inoue/` is everything specific to this bot. Its render half spans five
 modules. `render.py` handles commands, buttons and callbacks, `render_ctx.py`
@@ -184,9 +181,7 @@ and react to a message with an emoji.
 Through `inoue/ai/transcript.py`, they search the session's own transcript,
 which keeps the tool results that a compaction leaves out of the context. The
 CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
-records it. Each tool description states only how to call the tool and what the
-call does, and leaves to Claude when to call it and to the result what the result
-holds. The `AiStickerPack` table keeps the packs that Claude saves for
+records it. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat, and `AiStickerNote` keeps the note that Claude writes about a sticker
 by the sticker's unique id and pack, which the stickers tool searches or lists for a pack. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
