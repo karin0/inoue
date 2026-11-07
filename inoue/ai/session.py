@@ -94,6 +94,8 @@ UNATTENDED_TURNS = 10
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
+# The length of the arguments of a tool call in the status message.
+STATUS_ARGS = 200
 SEND_TOOL = f'mcp__{SERVER}__send'
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 QUOTE = re.compile(r'\s*\[\[reply_to:(\d+)\]\]\s*')
@@ -295,7 +297,9 @@ class Reply:
     '''The messages of one turn in a chat or topic. Each text that Claude writes
     and each media that it sends goes out at once. In a turn that answers a
     message, they reply to it, and a status message above them shows the tool the
-    turn runs and the time it has taken until the turn ends.'''
+    turn runs, the time it has taken and the size of the context until the turn
+    ends. The status message shows the arguments of the tool only in the private
+    chat of `USER_ID`, since they may hold paths and chats of `USER_ID`.'''
 
     __slots__ = (
         '_chat_id',
@@ -307,6 +311,7 @@ class Reply:
         '_seen',
         '_t0',
         '_last',
+        '_tokens',
     )
 
     def __init__(self, chat_id: int, thread_id: int, origin: Origin | None):
@@ -320,10 +325,13 @@ class Reply:
         self._sends: list[Mapping[str, object]] = []
         self._seen = asyncio.Condition()
         self._t0 = self._last = time.monotonic()
+        self._tokens: int | None = None
 
     async def see(self, event: Event):
         if not isinstance(event, AssistantMessage):
             return
+        if (tokens := context_tokens(event.model, event.usage)) is not None:
+            self._tokens = tokens
         for b in event.content:
             match b:
                 case TextBlock(text=text) if text.strip():
@@ -333,7 +341,7 @@ class Reply:
                         async with self._seen:
                             self._sends.append(args)
                             self._seen.notify_all()
-                    await self._tool(name)
+                    await self._tool(name, args)
 
     async def _say(self, text: str):
         quote = None
@@ -392,12 +400,17 @@ class Reply:
         if (o := self._origin) is not None and not (self._sent and await o.status.delete()):
             await o.status.edit_text('(empty answer)')
 
-    async def _tool(self, name: str):
+    async def _tool(self, name: str, args: Mapping[str, object]):
         if (o := self._origin) is None or (now := time.monotonic()) - self._last < STATUS_SECS:
             return
         self._last = now
+        text = f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s'
+        if self._tokens is not None:
+            text += f' · {self._tokens / 1000:.0f}k tokens'
+        if self._chat_id == USER_ID:
+            text += '\n' + truncate_text(json.dumps(args, ensure_ascii=False), STATUS_ARGS)
         try:
-            await o.status.edit_text(f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s')
+            await o.status.edit_text(text)
         except TelegramError as e:
             log.warning('ai: status: %s', e)
 
@@ -438,6 +451,23 @@ async def _turn(
                 case _:
                     await see(m)
     raise RuntimeError('Claude Code ended the turn without a result')
+
+
+# The CLI writes an error of the API, such as an overload, as an assistant
+# message of this model, whose usage counts no tokens.
+_SYNTHETIC = '<synthetic>'
+
+
+def context_tokens(model: str, usage: Mapping[str, int] | None) -> int | None:
+    '''The tokens of the context that the API call of an assistant message read,
+    or None for a message that the CLI wrote itself.'''
+    if model == _SYNTHETIC or usage is None:
+        return None
+    return (
+        usage['input_tokens']
+        + usage.get('cache_read_input_tokens', 0)
+        + usage.get('cache_creation_input_tokens', 0)
+    )
 
 
 def _message_tokens(usage: ContextUsageResponse) -> int:

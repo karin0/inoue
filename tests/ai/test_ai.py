@@ -131,7 +131,15 @@ class FakeClient:
             yield SystemMessage(
                 'compact_boundary', {'session_id': 'sid', 'compact_metadata': stats}
             )
-        yield AssistantMessage([ToolUseBlock('1', 'mcp__telegram__chat', {})], 'model')
+        usage = {
+            'input_tokens': 2,
+            'cache_read_input_tokens': 88000,
+            'cache_creation_input_tokens': 500,
+            'output_tokens': 9,
+        }
+        yield AssistantMessage(
+            [ToolUseBlock('1', 'mcp__telegram__chat', {'id': 3})], 'model', usage=usage
+        )
         failed = text == 'fail'
         if not failed:
             yield AssistantMessage([TextBlock(f'answer to {text}')], 'model')
@@ -355,12 +363,24 @@ async def test_a_turn_fails_when_the_cli_it_reconnects_to_dies_too(
     assert all(c.disconnected for c in clients)
 
 
-async def test_the_status_names_the_running_tool(monkeypatch: pytest.MonkeyPatch):
+async def test_the_status_names_the_running_tool_and_the_context(
+    monkeypatch: pytest.MonkeyPatch,
+):
     monkeypatch.setattr(ai, 'STATUS_SECS', 0)
     rs = await ask('a')
-    assert [e[0] for e in rs.handle.edits] == ['chat · 0s']
+    assert [e[0] for e in rs.handle.edits] == ['chat · 0s · 89k tokens']
     assert rs.output == ['…', 'answer to a']
     assert rs.handle.deleted
+
+
+async def test_the_status_shows_the_arguments_of_the_tool_only_to_the_owner(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(ai, 'STATUS_SECS', 0)
+    rs, msg = guest('a')
+    msg.chat_id = msg.chat.id = USER_ID
+    await handle_ai(rs, msg, 'a')
+    assert [e[0] for e in rs.handle.edits] == ['chat · 0s · 89k tokens\n{"id": 3}']
 
 
 async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[FakeClient]):
