@@ -4,7 +4,6 @@ import io
 import json
 import math
 
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,9 +24,11 @@ from inoue.ai.send import send_tool
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.ffmpeg import capture_ffmpeg
+from tests.fakes import tgs
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from pathlib import Path
 
     from claude_agent_sdk import SdkMcpTool
 
@@ -466,35 +467,31 @@ async def test_the_media_tool_repeats_the_only_frame_of_a_still_animation(
     assert set(map(nearest, cells(grid_of(content), 4))) == {'blue'}
 
 
-async def test_the_media_tool_renders_an_animated_sticker_before_its_frames(
-    monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]
+async def test_the_media_tool_shows_frames_evenly_spaced_over_an_animated_sticker(
+    files: dict[str, bytes],
 ):
-    files['t'] = b'tgs'
-    rendered: list[tuple[bytes, int | None]] = []
-
-    async def tgs_to_gif(path: str, fps: int | None = None) -> bytes:
-        rendered.append((Path(path).read_bytes(), fps))
-        return await encode(*colors(*COLORS), '-f', 'gif')
-
-    monkeypatch.setattr(frames, 'tgs_to_gif', tgs_to_gif)
+    files['t'] = tgs(*COLORS)
     receive(message(1, sticker=video_sticker('t', animated=True)))
     content = (await tools()['media'].handler({'message_id': 1, 'frames': 4}))['content']
-    assert rendered == [(b'tgs', frames.TGS_FPS)]
+    assert content[0] == {
+        'type': 'text',
+        'text': 'Frames of this sticker of 4.00 s, row by row, at 0.50, 1.50, 2.40, 3.40 s.',
+    }
     assert list(map(nearest, cells(grid_of(content), 4))) == list(COLORS)
 
 
 async def test_the_media_tool_fails_once_the_frames_take_too_long(
     monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]
 ):
-    files['t'] = b'tgs'
+    files['v'] = b'video'
 
-    async def tgs_to_gif(path: str, fps: int | None = None) -> bytes:
+    async def probe(path: str) -> tuple[str, float, float]:
         await asyncio.sleep(1)
         raise AssertionError(path)
 
-    monkeypatch.setattr(frames, 'tgs_to_gif', tgs_to_gif)
+    monkeypatch.setattr(frames, '_probe', probe)
     monkeypatch.setattr(frames, 'FRAMES_TIMEOUT', 0.01)
-    receive(message(1, sticker=video_sticker('t', animated=True)))
+    receive(message(1, animation=animation('v', 'video/mp4')))
     with pytest.raises(RuntimeError, match=r'Extracting the frames took over 0\.01 s\.'):
         await tools()['media'].handler({'message_id': 1, 'frames': 4})
 

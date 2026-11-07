@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import itertools
 import json
 import os
@@ -8,6 +9,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
+from PIL import ImageColor
 from telegram import Message
 from telegram.constants import MessageAttachmentType, MessageType
 
@@ -285,3 +287,29 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
         )
         parent = u
     (project / f'{session_id}.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in lines))
+
+
+def tgs(*colors: str) -> bytes:
+    '''An animated sticker file at 10 frames per second that fills its 32 pixels
+    with each color of `colors` for a second.'''
+    transform = {
+        k: {'a': 0, 'k': v}
+        for k, v in (('o', 100), ('r', 0), ('p', [0, 0]), ('a', [0, 0]), ('s', [100, 100]))
+    }
+    keys = [
+        {'t': 10 * i, 's': [c / 255 for c in ImageColor.getrgb(color)] + [1], 'h': 1}
+        for i, color in enumerate(colors)
+    ]
+    shapes = [
+        {
+            'ty': 'rc',
+            'p': {'a': 0, 'k': [16, 16]},
+            's': {'a': 0, 'k': [32, 32]},
+            'r': {'a': 0, 'k': 0},
+        },
+        {'ty': 'fl', 'o': {'a': 0, 'k': 100}, 'c': {'a': 1, 'k': keys}},
+    ]
+    end = 10 * len(colors)
+    layer = {'ty': 4, 'ind': 1, 'ip': 0, 'op': end, 'st': 0, 'ks': transform, 'shapes': shapes}
+    animation = {'v': '5.5.2', 'fr': 10, 'ip': 0, 'op': end, 'w': 32, 'h': 32, 'layers': [layer]}
+    return gzip.compress(json.dumps(animation).encode())

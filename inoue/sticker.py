@@ -11,6 +11,7 @@ from typing import cast
 
 from pathvalidate import sanitize_filename
 from PIL import Image
+from rlottie_python.rlottie_wrapper import LottieAnimation
 from telegram import Animation, Document, Message, PhotoSize, Sticker
 from telegram.constants import ChatAction
 
@@ -23,9 +24,7 @@ STICKER_SIDE = 512
 MAX_FILE_SIZE = 10 << 20
 MAX_WEBM_SIZE = 256_000
 
-LOTTIE_TO_PNG = 'lottie_to_png'
 GIFSKI = 'gifski'
-TGS_FPS = 50
 GIF_QUALITY = 90
 ASSETS_DIR = 'assets/sticker'
 
@@ -113,25 +112,39 @@ async def _run(*args: str) -> bytes:
     return out
 
 
-async def tgs_to_gif(path: str, fps: int = TGS_FPS) -> bytes:
-    side = str(STICKER_SIDE)
+def open_tgs(data: bytes) -> LottieAnimation:
+    '''The animation of the animated sticker file `data`.'''
+    lottie = LottieAnimation.from_data(gzip.decompress(data).decode())
+    # rlottie leaves the animation null on data that it cannot read.
+    if not lottie.animation_p:
+        raise ValueError('The file is not a Lottie animation.')
+    return lottie
+
+
+def tgs_frames(lottie: LottieAnimation) -> int:
+    # rlottie counts the out point as a frame, while the animation ends before it.
+    return lottie.lottie_animation_get_totalframe() - 1
+
+
+def _render_tgs(data: bytes, dir: str) -> tuple[list[str], float]:
+    '''Write each frame of the animated sticker file `data` to `dir`, and return
+    their paths in order and the frame rate.'''
+    paths = []
+    with open_tgs(data) as lottie:
+        for i in range(tgs_frames(lottie)):
+            frame = lottie.render_pillow_frame(i, width=STICKER_SIDE, height=STICKER_SIDE)
+            paths.append(path := str(Path(dir, f'{i}.png')))
+            frame.save(path, compress_level=1)
+        return paths, lottie.lottie_animation_get_framerate()
+
+
+async def tgs_to_gif(path: str) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
-        lottie = Path(tmp, 'animation.json')
-        lottie.write_bytes(gzip.decompress(Path(path).read_bytes()))
-        frames = Path(tmp, 'frames')
-        # lottie_to_png crashes on an output directory that does not exist.
-        frames.mkdir()
-        await _run(
-            LOTTIE_TO_PNG,
-            *('--width', side, '--height', side, '--fps', str(fps)),
-            *('--output', str(frames), str(lottie)),
-        )
-        # lottie_to_png numbers its frames with leading zeros.
-        pngs = sorted(map(str, frames.glob('*.png')))
+        frames, fps = await asyncio.to_thread(_render_tgs, Path(path).read_bytes(), tmp)
         return await _run(
             GIFSKI,
-            *('--quiet', '--output', '-', '--fps', str(fps), '--quality', str(GIF_QUALITY)),
-            *('--width', side, '--height', side, *pngs),
+            *('--quiet', '--output', '-', '--fps', f'{fps:g}', '--quality', str(GIF_QUALITY)),
+            *frames,
         )
 
 
