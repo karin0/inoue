@@ -8,6 +8,7 @@ from .app import bot
 from .env import log
 from .payload import MediaPayload, MediaPayloadWithInput, payload_has_input
 from .responder import EditHandle, ReplyMarkup, Responder
+from .rich import send_rich
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -295,6 +296,19 @@ class MessageResponder(Responder):
             env.driver.discard(key)
             log.warning('Failed to edit response: %s -> %s: %s: %s', key, val, type(e).__name__, e)
             return await _do_reply()
+
+    def takes_rich(self) -> bool:
+        return True
+
+    async def reply_rich(self, markdown: str) -> MessageEditHandle:
+        m = self.msg
+        sent = await send_rich(
+            m.chat_id,
+            markdown,
+            message_thread_id=m.message_thread_id if m.is_topic_message else None,
+            reply_to=m.message_id,
+        )
+        return MessageEditHandle.from_message(sent)
 
     def reply_chat_action(self, action: ChatAction) -> Awaitable[bool]:
         return self.msg.reply_chat_action(action)

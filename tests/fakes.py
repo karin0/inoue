@@ -97,10 +97,11 @@ def blank(msg: MagicMock):
 
 class FakeResponder(Responder):
     '''Records every reply in `replies`, its `quote` in `quotes`, and its text or
-    its media in `output`, and answers each one with `handle`, a handle on the
-    message this responder wraps. A reply takes media while `takes` holds.'''
+        its media in `output`, and answers each one with `handle`, a handle on the
+        message this responder wraps. A reply takes media while `takes` holds, and
+    records each rich message in `rich`, which is None when replies cannot be rich.'''
 
-    __slots__ = ('_msg', 'replies', 'quotes', 'output', 'handle', 'takes')
+    __slots__ = ('_msg', 'replies', 'quotes', 'output', 'handle', 'takes', 'rich')
 
     def __init__(self, text: str = '', *, message_id: int | None = None):
         super().__init__()
@@ -120,6 +121,7 @@ class FakeResponder(Responder):
         self.output: list[str | MediaPayload | None] = []
         self.handle = FakeEditHandle(self.get_message_key(), self)
         self.takes = True
+        self.rich: list[str] | None = []
 
     async def reply(
         self,
@@ -141,6 +143,14 @@ class FakeResponder(Responder):
 
     def takes_media(self, media) -> bool:
         return self.takes
+
+    def takes_rich(self) -> bool:
+        return self.rich is not None
+
+    async def reply_rich(self, markdown: str) -> FakeEditHandle:
+        assert self.rich is not None
+        self.rich.append(markdown)
+        return self.handle
 
     def reply_copy(self, from_chat_id: int, message_id: int):
         raise NotImplementedError

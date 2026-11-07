@@ -104,6 +104,15 @@ class Responder(Protocol):
         '''Whether a reply can carry `media`.'''
         return True
 
+    def takes_rich(self) -> bool:
+        '''Whether a reply can be a rich message.'''
+        return False
+
+    def reply_rich(self, markdown: str) -> Awaitable[EditHandle]:
+        '''Replies with a rich message of `markdown`, which only a responder that
+        `takes_rich` does.'''
+        raise TypeError(f'Cannot reply with a rich message: {self}')
+
     def can_defer(self) -> bool:
         '''Whether `defer_until` can hold the replies back.'''
         return False

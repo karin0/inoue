@@ -456,6 +456,7 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
         _history: object,
         _allowed: object,
         _send: object,
+        _rich: object,
         react: object,
         *_: object,
     ) -> ClaudeAgentOptions:
@@ -710,6 +711,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _history: object,
         shell_allowed: Callable[[], bool],
         _attach: object,
+        _rich: object,
         _react: object,
         _known: object,
         _latest: object,
@@ -763,6 +765,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _history: object,
         _allowed: object,
         _attach: object,
+        _rich: object,
         _react: object,
         _known: object,
         latest: Callable[[], int],
@@ -795,6 +798,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _history: object,
         _allowed: object,
         send: Callable[[Mapping[str, object], MediaPayload], Awaitable[TgMessage | None]],
+        _rich: object,
         _react: object,
         _known: object,
         _latest: object,
@@ -883,6 +887,50 @@ async def test_media_that_a_reply_cannot_take_fails_the_send():
     assert rs.output == []
 
 
+async def test_a_rich_message_follows_the_texts_before_it_and_replies_through_the_responder():
+    rs, msg = guest('a')
+    rs.handle.message = message = MagicMock(name='message')
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    args = {'markdown': '# a'}
+    call = asyncio.ensure_future(reply.send_rich(args, '# a'))
+    await asyncio.sleep(0)
+    assert rs.rich == []
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await call is message
+    assert rs.rich == ['# a']
+
+
+async def test_a_rich_message_that_a_reply_cannot_take_fails_the_send():
+    rs, msg = guest('a')
+    rs.rich = None
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+    args = {'markdown': '# a'}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    with pytest.raises(ValueError, match='one inline message'):
+        await reply.send_rich(args, '# a')
+
+
+async def test_a_rich_message_of_a_turn_without_a_message_goes_to_its_topic(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    request = AsyncMock(return_value=(sent := MagicMock(name='sent')))
+    monkeypatch.setattr(ai.bot, 'do_api_request', request)
+    reply = ai.Reply(CHAT_ID, 5, None)
+    args = {'markdown': '# a'}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await reply.send_rich(args, '# a') is sent
+    request.assert_awaited_once_with(
+        'sendRichMessage',
+        {
+            'chat_id': CHAT_ID,
+            'message_thread_id': 5,
+            'rich_message': {'markdown': '# a'},
+            'reply_parameters': None,
+        },
+        TgMessage,
+    )
+
+
 async def test_a_send_returns_the_message_that_it_sent():
     rs, msg = guest('a')
     rs.handle.message = message = MagicMock(name='message')
@@ -935,6 +983,7 @@ def test_every_turn_has_the_same_tools():
         AsyncMock(),
         AsyncMock(),
         AsyncMock(),
+        AsyncMock(),
         lambda: 1,
         [],
     )
@@ -967,6 +1016,7 @@ async def test_every_compaction_summarizes_the_chat():
         'prompt',
         MagicMock(),
         lambda: False,
+        AsyncMock(),
         AsyncMock(),
         AsyncMock(),
         AsyncMock(),

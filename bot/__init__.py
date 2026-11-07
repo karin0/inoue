@@ -21,6 +21,7 @@ from .payload import (
     download,
 )
 from .responder import EditHandle, Responder
+from .rich import send_rich
 from .text import escape, html_escape, shorten, truncate_text
 
 __all__ = [
@@ -32,6 +33,7 @@ __all__ = [
     'UPLOAD_LIMIT',
     'create_task',
     'Responder',
+    'send_rich',
     'EditHandle',
     'escape',
     'html_escape',

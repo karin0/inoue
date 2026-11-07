@@ -41,6 +41,7 @@ class SendArgs(TypedDict):
     path: NotRequired[str]
     message_id: NotRequired[int]
     sticker: NotRequired[str]
+    markdown: NotRequired[str]
 
 
 def payload(file: Path) -> MediaPayload[Path]:
@@ -63,6 +64,7 @@ def send_tool(
     history: History | None,
     allowed: Callable[[], bool],
     deliver: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
+    rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
 ) -> SdkMcpTool[SendArgs]:
     root = Path(cwd).resolve()
 
@@ -79,25 +81,29 @@ def send_tool(
 
     @tool(
         'send',
-        'Send media to the chat: a file on the host by its `path`, absolute or relative to '
-        'your working directory, where the file must lie in a turn without the shell, the '
-        'media of a message by its `message_id`, or a sticker that the stickers tool shows, '
-        'as `<pack>/<number>`. A WebP file is sent as a sticker.',
+        'Send one of these to the chat: a file on the host by its `path`, absolute or '
+        'relative to your working directory, where the file must lie in a turn without the '
+        'shell; the media of a message by its `message_id`; a sticker that the stickers tool '
+        'shows, as `<pack>/<number>`; or a rich message in `markdown`, which Telegram shows '
+        'formatted. A WebP file is sent as a sticker. Telegram reads GitHub Flavored '
+        'Markdown with `||spoiler||`, `==marked text==` and `$formula$`, so escape a literal '
+        'dollar sign as `\\$`.',
         SendArgs,
     )
     async def send(args: SendArgs) -> ToolResult:
         match args:
             case {'path': str(name)} if len(args) == 1:
-                media = file(name)
+                sent = await deliver(args, file(name))
             case {'message_id': int(id)} if len(args) == 1 and history is not None:
-                media = await history.payload(id)
+                sent = await deliver(args, await history.payload(id))
             case {'message_id': int()} if len(args) == 1:
                 return error('This chat has no history to read.')
             case {'sticker': str(address)} if len(args) == 1:
-                media = await packs.sticker(address)
+                sent = await deliver(args, await packs.sticker(address))
+            case {'markdown': str(markdown)} if len(args) == 1:
+                sent = await rich(args, markdown)
             case _:
-                return error('Give one of `path`, `message_id` and `sticker`.')
-        sent = await deliver(args, media)
+                return error('Give one of `path`, `message_id`, `sticker` and `markdown`.')
         log.info('send: %d: %s', chat_id, args)
         # The description lets a later prompt refer to the message by its id, and
         # only an edit of an inline message, which the Bot API answers with no

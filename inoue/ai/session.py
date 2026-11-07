@@ -41,6 +41,7 @@ from bot import (
     bot,
     command,
     create_task,
+    send_rich,
     truncate_text,
 )
 from inoue.db import db
@@ -129,7 +130,7 @@ including the messages that your context lost when it was compacted or cleared.
 Write the way people type in a chat: answer what the message asks, at the length its \
 content needs, and summarize what you found instead of pasting raw output. Answer in the \
 language of the conversation, in plain text without Markdown, and cite a web page by its \
-bare URL, even when a tool's description asks for another format.'''
+bare URL, even when the description of WebSearch asks for Markdown links.'''
 _REPLIES = f'''Each text that you write, before or after a tool call, and each media that \
 the send tool sends reach the chat at once as a message of their own, where a text holds \
 at most {MAX_TEXT_LENGTH} characters. Each of them replies to the message of the turn, \
@@ -231,6 +232,7 @@ def _options(
     history: History | None,
     shell_allowed: Callable[[], bool],
     send: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
+    rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
     react: Callable[[int | None, str | None], Awaitable[None]] | None,
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
@@ -250,7 +252,7 @@ def _options(
             SERVER,
             tools=[
                 *chat_tools,
-                send_tool(cwd, chat_id, history, shell_allowed, send),
+                send_tool(cwd, chat_id, history, shell_allowed, send, rich),
                 stickers_tool(CWD, history),
                 transcript.tool(),
             ],
@@ -381,12 +383,8 @@ class Reply:
         self._sent = True
 
     async def send(self, args: Mapping[str, object], media: MediaPayload) -> Message | None:
-        '''Sends `media` for the send call with `args`. The CLI writes the call
-        before it runs the tool, but the SDK runs the tool beside `see`, which may
-        still be sending the texts before the call.'''
-        async with self._seen:
-            await self._seen.wait_for(lambda: args in self._sends)
-            self._sends.remove(args)
+        '''Sends `media` for the send call with `args`.'''
+        await self._reach(args)
         if (o := self._origin) is None:
             sent = await media.send(self._chat_id, message_thread_id=self._thread_id or None)
         elif not o.rs.takes_media(media):
@@ -395,6 +393,28 @@ class Reply:
             sent = (await o.rs.reply(media=media)).get_message()
         self._sent = True
         return sent
+
+    async def send_rich(self, args: Mapping[str, object], markdown: str) -> Message | None:
+        '''Sends a rich message of `markdown` for the send call with `args`.'''
+        await self._reach(args)
+        if (o := self._origin) is None:
+            sent = await send_rich(
+                self._chat_id, markdown, message_thread_id=self._thread_id or None, reply_to=None
+            )
+        elif not o.rs.takes_rich():
+            raise ValueError('This answer is one inline message, which cannot be rich.')
+        else:
+            sent = (await o.rs.reply_rich(markdown)).get_message()
+        self._sent = True
+        return sent
+
+    async def _reach(self, args: Mapping[str, object]):
+        '''Waits until `see` reaches the send call with `args`. The CLI writes the
+        call before it runs the tool, but the SDK runs the tool beside `see`, which
+        may still be sending the texts before the call.'''
+        async with self._seen:
+            await self._seen.wait_for(lambda: args in self._sends)
+            self._sends.remove(args)
 
     async def react(self, message_id: int | None, emoji: str | None):
         '''Reacts to the message `message_id`, or to the one this reply answers,
@@ -591,6 +611,7 @@ class Session:
             history,
             lambda: self._now is not None and self._now.allows_shell,
             self._send,
+            self._send_rich,
             # The bot is no member of the chat of a guest message.
             None if guest else self._react,
             self.known,
@@ -665,6 +686,9 @@ class Session:
 
     def _send(self, args: Mapping[str, object], media: MediaPayload) -> Awaitable[Message | None]:
         return self._current().reply.send(args, media)
+
+    def _send_rich(self, args: Mapping[str, object], markdown: str) -> Awaitable[Message | None]:
+        return self._current().reply.send_rich(args, markdown)
 
     def _react(self, message_id: int | None, emoji: str | None) -> Awaitable[None]:
         return self._current().reply.react(message_id, emoji)
