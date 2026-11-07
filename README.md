@@ -167,8 +167,8 @@ guest messages of a chat share one. The sessions of the private chat of
 `USER_ID` with the bot run in `AI_CWD`, and those of another chat run in
 `AI_CWD/chats/<chat id>`, so that a turn without the shell reaches only the
 files of its own chat. Sent in the chat, `/clear` starts a new session, `/compact` compacts
-its context at once, `/usage` shows the size of its context and the
-subscription's quota, and `/session` prints the command that opens a fork of it
+its context at once and closes the session until its next turn, so the session
+does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI. The session runs in Claude Code's restricted mode, which loads no
 settings or `CLAUDE.md` file by itself, and inoue passes it
 `AI_CWD/.claude/settings.json` so that the hooks there can record the session

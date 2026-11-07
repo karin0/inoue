@@ -1474,6 +1474,24 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
     assert rs.output == ['…', 'answer to a']
 
 
+async def test_a_compacted_private_session_closes_without_waking(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    monkeypatch.setattr(FakeClient, 'tokens', 800)
+    await owner('a')
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    rs, msg = owner_chat('/compact')
+    await handle_compact(rs, msg)
+    await settle()
+    (client,) = clients
+    assert client.texts == ['a', '/compact']
+    assert client.disconnected
+    posts.assert_not_called()
+
+    await owner('b')
+    assert clients[1].options.resume == client.options.session_id
+
+
 async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
 ):

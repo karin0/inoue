@@ -783,7 +783,8 @@ class Session:
         return asyncio.to_thread(Known.read, self._id, self._cwd)
 
     async def compact(self) -> tuple[int, int]:
-        '''Returns the tokens of the context before and after compacting it.'''
+        '''Returns the tokens of the context before and after compacting it, and
+        closes the session until its next turn, so that it does not wake.'''
 
         async def compact(client: ClaudeSDKClient) -> tuple[int, int]:
             before = (await client.get_context_usage())['totalTokens']
@@ -791,7 +792,11 @@ class Session:
                 raise RuntimeError(f'not compacted: {result}')
             return before, (await client.get_context_usage())['totalTokens']
 
-        return await self._use(compact)
+        async with self._lock:
+            self._cancel_idle()
+            tokens = await self._run(compact)
+            await self._close(compact=False)
+        return tokens
 
     def context(self) -> Awaitable[int | None]:
         '''The tokens of the context that the latest API call after the last
