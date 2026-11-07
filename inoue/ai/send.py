@@ -105,15 +105,17 @@ def send_tool(
             case _:
                 return error('Give one of `path`, `message_id`, `sticker` and `markdown`.')
         log.info('send: %d: %s', chat_id, args)
-        # The description lets a later prompt refer to the message by its id, and
-        # only an edit of an inline message, which the Bot API answers with no
+        # Only an edit of an inline message, which the Bot API answers with no
         # message, leaves none to describe.
-        text = (
-            'Edited into the inline message.'
-            if sent is None
-            else json.dumps(describe(sent, '', await packs_of((sent,))), ensure_ascii=False)
-        )
-        return {'content': [{'type': 'text', 'text': text}]}
+        if sent is None:
+            return {'content': [{'type': 'text', 'text': 'Edited into the inline message.'}]}
+        # The sender, the text and the media let a later prompt refer to the
+        # message by its id, and `rich` only marks the rich form, which the
+        # markdown of the call holds.
+        fields = describe(sent, '', await packs_of((sent,)))
+        if 'rich' in fields:
+            fields['rich'] = True
+        return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 
     return send
 

@@ -165,7 +165,9 @@ def _place(s: Sticker, found: Packs) -> Fields | None:
 def describe(m: Message, text: str, found: Packs) -> Fields:
     '''`m` with the text `text`, whose sticker lies in a pack of `found`.'''
     sender = _sender(m)
-    fields: Fields = {'id': m.message_id, 'from': named(*sender), 'text': visible(text)}
+    fields: Fields = {'id': m.message_id, 'from': named(*sender)}
+    if text:
+        fields['text'] = visible(text)
     if (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
         fields['forwarded_from'] = named(*origin)
     if (a := attachment(m)) is not None:

@@ -377,7 +377,7 @@ def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
 ):
     fields = history.describe(Message.de_json(message(3) | extra, None), '', {})
     del fields['from']
-    assert fields == {'id': 3, 'text': '', **shown}
+    assert fields == {'id': 3, **shown}
 
 
 @pytest.mark.parametrize(

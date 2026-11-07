@@ -113,13 +113,24 @@ async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.SendArgs
     assert attached == []
 
 
-async def test_send_sends_markdown_as_a_rich_message(tmp_path: Path):
-    sent = Message(7, datetime(2026, 11, 7, tzinfo=UTC), Chat(42, Chat.PRIVATE))
+async def test_send_sends_markdown_as_a_rich_message_and_only_marks_its_rich_form(
+    tmp_path: Path,
+):
+    sent = Message(
+        7,
+        datetime(2026, 11, 7, tzinfo=UTC),
+        Chat(42, Chat.PRIVATE),
+        api_kwargs={'rich_message': {'blocks': [{'type': 'paragraph', 'text': '1'}]}},
+    )
     rich = AsyncMock(return_value=sent)
     attached, attach = attacher()
     args: send.SendArgs = {'markdown': '| a |\n|---|\n| 1 |'}
     result = await send_tool(str(tmp_path), 42, None, lambda: True, attach, rich).handler(args)
-    assert json.loads(result['content'][0]['text'])['id'] == 7
+    assert json.loads(result['content'][0]['text']) == {
+        'id': 7,
+        'from': {'name': '?'},
+        'rich': True,
+    }
     rich.assert_awaited_once_with(args, args['markdown'])
     assert attached == []
 

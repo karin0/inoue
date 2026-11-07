@@ -2,6 +2,7 @@ import asyncio
 import json
 import uuid
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -46,6 +47,16 @@ def message(id: int, text: str, edited: int | None = None) -> MagicMock:
         rich_message=None,
         message=text,
     )
+
+
+POSTED = datetime(2026, 11, 7, 12, 27, tzinfo=UTC)
+
+
+def posted() -> MagicMock:
+    '''The message 10 that a post sends, which Telegram dates.'''
+    m = message(10, 'hi')
+    m.date = POSTED
+    return m
 
 
 class Owner:
@@ -268,7 +279,7 @@ async def test_post_returns_the_replies_once_the_chat_is_quiet(monkeypatch: pyte
         [message(12, 'more'), message(11, 'answer', edited=1)],
     ]
     client = MagicMock(
-        send_message=AsyncMock(return_value=message(10, 'hi')),
+        send_message=AsyncMock(return_value=posted()),
         get_messages=AsyncMock(side_effect=lambda *_, **__: polls.pop(0) if polls else last),
     )
     last = [message(12, 'more'), message(11, 'answer', edited=1)]
@@ -283,7 +294,10 @@ async def test_post_returns_the_replies_once_the_chat_is_quiet(monkeypatch: pyte
         'reply_to': 5,
     }
     assert texts(result, 'replies') == ['answer', 'more']
-    assert json.loads(result['content'][0]['text'])['sent']['text'] == 'hi'
+    assert json.loads(result['content'][0]['text'])['sent'] == {
+        'id': 10,
+        'date': chat_tools.stamp(POSTED),
+    }
 
 
 async def test_post_stops_waiting_at_its_limit(monkeypatch: pytest.MonkeyPatch):
@@ -292,7 +306,7 @@ async def test_post_stops_waiting_at_its_limit(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(peers, 'WAIT_LIMIT', 0)
     sid = str(uuid.uuid4())
     db.add_ai_grant(sid, 9, 0)
-    client = MagicMock(send_message=AsyncMock(return_value=message(10, 'hi')))
+    client = MagicMock(send_message=AsyncMock(return_value=posted()))
     result = await tools(client, sid)['post'].handler({'chat': 'over_bot', 'text': 'hi', 'wait': 5})
     assert json.loads(result['content'][0]['text'])['timed_out']
     assert client.send_message.call_args.kwargs['reply_to'] is None
@@ -339,7 +353,7 @@ async def test_a_post_in_a_topic_replies_only_within_it(
     target = message(9, 'x')
     target.reply_to = header
     client = MagicMock(
-        send_message=AsyncMock(return_value=message(10, 'hi')),
+        send_message=AsyncMock(return_value=posted()),
         get_messages=AsyncMock(return_value=target),
     )
     post = tools(client, sid)['post'].handler(

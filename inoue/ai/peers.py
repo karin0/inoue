@@ -20,11 +20,12 @@ from inoue.env import USER_ID
 from inoue.log import log
 from inoue.text import tilde, visible
 
-from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult
+from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult, stamp
 from .mtproto import CHUNK, topic_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import datetime
 
     from telethon.hints import EntityLike
     from telethon.tl import patched
@@ -270,7 +271,8 @@ class Peers:
             )
             sent = cast('patched.Message', sent)
             log.info('ai: %s: posted %d in %s', self._session_id, sent.id, args['chat'])
-            fields: Fields = {'sent': (await self._mtproto.describe([sent]))[0]}
+            # The call holds the content of the message.
+            fields: Fields = {'sent': {'id': sent.id, 'date': stamp(cast('datetime', sent.date))}}
             if (quiet := args.get('wait')) is not None:
                 fields |= await self._replies(peer, topic, sent.id, quiet)
             return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
