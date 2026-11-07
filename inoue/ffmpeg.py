@@ -13,6 +13,17 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+async def communicate(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    '''The output and the error output of `proc`, which is killed if its caller
+    is cancelled, such as by a timeout.'''
+    try:
+        return await proc.communicate()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
 async def _run_ffmpeg(
     args: tuple[str, ...], prog: str, stdout: int | None, desc: str
 ) -> tuple[bytes, bytes]:
@@ -25,7 +36,7 @@ async def _run_ffmpeg(
         stderr=asyncio.subprocess.PIPE,
     )
     desc = f'{prog} ({desc})' if desc else prog
-    out, err = await proc.communicate()
+    out, err = await communicate(proc)
 
     if err:
         sys.stderr.buffer.write(err)

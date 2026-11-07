@@ -418,6 +418,7 @@ class MtprotoChat:
                 f.size,
                 lambda: _download(m),
                 lambda: m.download_media(file=bytes, thumb=-1),
+                args.get('frames'),
             )
             if not args.get('save'):
                 return shown

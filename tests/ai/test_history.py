@@ -1,13 +1,16 @@
+import asyncio
 import base64
 import io
 import json
+import math
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from PIL import Image
+from PIL import Image, ImageColor
 from telegram import Message, Sticker, StickerSet
 from telegram.error import BadRequest
 from telethon.tl.types import InputPeerUser
@@ -15,16 +18,16 @@ from telethon.tl.types import InputPeerUser
 from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
-from inoue.ai import chat_tools, history, packs
+from inoue.ai import chat_tools, frames, history, packs
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
 from inoue.ai.send import send_tool
 from inoue.db import db
 from inoue.env import USER_ID
+from inoue.ffmpeg import capture_ffmpeg
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from pathlib import Path
 
     from claude_agent_sdk import SdkMcpTool
 
@@ -345,6 +348,181 @@ async def test_the_media_tool_saves_the_file_beside_what_it_shows(
     ]
     assert content[0] == {'type': 'text', 'text': f'Saved at ~/media/{USER_ID}_1.jpg.'}
     assert content[1]['type'] == 'image'
+
+
+COLORS = ('red', 'lime', 'blue', 'white')
+
+
+async def encode(*args: str) -> bytes:
+    return await capture_ffmpeg(*args, 'pipe:1')
+
+
+def colors(*names: str) -> tuple[str, ...]:
+    '''The ffmpeg arguments of a video at 10 frames per second that shows each
+    color of `names` for a second.'''
+    sources = [f'color={c}:s=32x32:d=1:r=10' for c in names]
+    return (
+        *(arg for source in sources for arg in ('-f', 'lavfi', '-i', source)),
+        '-filter_complex',
+        f'concat=n={len(names)}',
+    )
+
+
+def animation(file_id: str, mime: str, size: int = 1) -> dict[str, object]:
+    return {
+        'file_id': file_id,
+        'file_unique_id': file_id,
+        'width': 32,
+        'height': 32,
+        'duration': 4,
+        'mime_type': mime,
+        'file_size': size,
+    }
+
+
+def video_sticker(file_id: str, *, animated: bool = False) -> dict[str, object]:
+    return {
+        'file_id': file_id,
+        'file_unique_id': file_id,
+        'width': 32,
+        'height': 32,
+        'is_animated': animated,
+        'is_video': not animated,
+        'type': 'regular',
+    }
+
+
+def grid_of(content: list[dict[str, Any]]) -> Image.Image:
+    return Image.open(io.BytesIO(base64.b64decode(content[1]['data'])))
+
+
+def cells(im: Image.Image, count: int) -> list[tuple[int, ...]]:
+    '''The color at the center of each of the first `count` cells of the grid.'''
+    columns = math.ceil(math.sqrt(count))
+    side = im.width // columns
+    return [
+        cast(
+            'tuple[int, ...]',
+            im.getpixel((side * (i % columns) + side // 2, side * (i // columns) + side // 2)),
+        )
+        for i in range(count)
+    ]
+
+
+def nearest(color: tuple[int, ...]) -> str:
+    '''The name of the color of `COLORS` or black that lies nearest `color`.'''
+
+    def distance(name: str) -> int:
+        return sum((a - b) ** 2 for a, b in zip(color, ImageColor.getrgb(name), strict=True))
+
+    return min((*COLORS, 'black'), key=distance)
+
+
+@pytest.mark.parametrize('start', [0, 5])
+async def test_the_media_tool_shows_frames_evenly_spaced_over_a_video(
+    files: dict[str, bytes], start: int
+):
+    files['v'] = await encode(*colors(*COLORS), '-output_ts_offset', str(start), '-f', 'matroska')
+    receive(message(1, animation=animation('v', 'video/mp4')))
+    content = (await tools()['media'].handler({'message_id': 1, 'frames': 4}))['content']
+    assert content[0] == {
+        'type': 'text',
+        'text': 'Frames of this animation of 4.00 s, row by row, at 0.49, 1.46, 2.44, 3.41 s.',
+    }
+    im = grid_of(content)
+    assert im.size == (frames.GRID_SIDE, frames.GRID_SIDE)
+    assert list(map(nearest, cells(im, 4))) == list(COLORS)
+
+
+async def test_the_media_tool_shows_the_transparency_of_a_video_sticker_on_white(
+    files: dict[str, bytes],
+):
+    files['s'] = await encode(
+        '-f',
+        'lavfi',
+        '-i',
+        'color=red@0:s=32x32:d=1:r=10,format=yuva420p',
+        '-c:v',
+        'libvpx-vp9',
+        '-pix_fmt',
+        'yuva420p',
+        '-auto-alt-ref',
+        '0',
+        '-f',
+        'webm',
+    )
+    receive(message(1, sticker=video_sticker('s')))
+    content = (await tools()['media'].handler({'message_id': 1, 'frames': 1}))['content']
+    assert nearest(cells(grid_of(content), 1)[0]) == 'white'
+
+
+async def test_the_media_tool_repeats_the_only_frame_of_a_still_animation(
+    files: dict[str, bytes],
+):
+    files['g'] = await encode('-f', 'lavfi', '-i', 'color=blue:s=32x32:d=0.1:r=10', '-f', 'gif')
+    receive(message(1, animation=animation('g', 'image/gif')))
+    content = (await tools()['media'].handler({'message_id': 1, 'frames': 4}))['content']
+    assert content[0]['text'].endswith('at 0.00, 0.00, 0.00, 0.00 s.')
+    assert set(map(nearest, cells(grid_of(content), 4))) == {'blue'}
+
+
+async def test_the_media_tool_renders_an_animated_sticker_before_its_frames(
+    monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]
+):
+    files['t'] = b'tgs'
+    rendered: list[tuple[bytes, int | None]] = []
+
+    async def tgs_to_gif(path: str, fps: int | None = None) -> bytes:
+        rendered.append((Path(path).read_bytes(), fps))
+        return await encode(*colors(*COLORS), '-f', 'gif')
+
+    monkeypatch.setattr(frames, 'tgs_to_gif', tgs_to_gif)
+    receive(message(1, sticker=video_sticker('t', animated=True)))
+    content = (await tools()['media'].handler({'message_id': 1, 'frames': 4}))['content']
+    assert rendered == [(b'tgs', frames.TGS_FPS)]
+    assert list(map(nearest, cells(grid_of(content), 4))) == list(COLORS)
+
+
+async def test_the_media_tool_fails_once_the_frames_take_too_long(
+    monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]
+):
+    files['t'] = b'tgs'
+
+    async def tgs_to_gif(path: str, fps: int | None = None) -> bytes:
+        await asyncio.sleep(1)
+        raise AssertionError(path)
+
+    monkeypatch.setattr(frames, 'tgs_to_gif', tgs_to_gif)
+    monkeypatch.setattr(frames, 'FRAMES_TIMEOUT', 0.01)
+    receive(message(1, sticker=video_sticker('t', animated=True)))
+    with pytest.raises(RuntimeError, match=r'Extracting the frames took over 0\.01 s\.'):
+        await tools()['media'].handler({'message_id': 1, 'frames': 4})
+
+
+@pytest.mark.parametrize(
+    ('m', 'count', 'text'),
+    [
+        (message(1, photo=[photo('p', 4)]), 4, 'The photo of type image/jpeg has no frames.'),
+        (message(1, animation=animation('v', 'video/mp4')), 0, '`frames` must be from 1 to 16.'),
+        (message(1, animation=animation('v', 'video/mp4')), 17, '`frames` must be from 1 to 16.'),
+        (
+            message(1, animation=animation('v', 'video/mp4', frames.FRAMES_LIMIT + 1)),
+            4,
+            (
+                f'The animation has {frames.FRAMES_LIMIT + 1} bytes, over the limit of '
+                f'{frames.FRAMES_LIMIT}.'
+            ),
+        ),
+    ],
+)
+async def test_the_media_tool_refuses_frames_that_it_cannot_show(
+    m: dict[str, object], count: int, text: str
+):
+    receive(m)
+    assert await tools()['media'].handler({'message_id': 1, 'frames': count}) == {
+        'content': [{'type': 'text', 'text': text}],
+        'is_error': True,
+    }
 
 
 LOCATION = {'latitude': 35.7, 'longitude': 139.7}

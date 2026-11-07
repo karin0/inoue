@@ -340,8 +340,8 @@ replaces the default `/help`.
 
 ## External programs
 
-`ffmpeg` and `ffprobe` for audio and video, `rg` for `/rg`, `lottie_to_gif.sh`
-on `PATH` for animated sticker conversion, `bash` for `/run`, `sh` for the
+`ffmpeg` with `libvpx-vp9` and `ffprobe` for audio and video, `rg` for `/rg`,
+`lottie_to_gif.sh` on `PATH` for animated stickers, `bash` for `/run`, `sh` for the
 `system` and `communicate` builtins, a `run.sh` in `UPDATE_CWD` for
 `/update`, and `claude` and `systemd-run` with a running systemd user instance
 for Claude.
@@ -354,4 +354,5 @@ updates and holds `<me>.pid` in the working directory.
 `uv sync --all-extras` prepares the tree, and `.github/workflows/ci.yml` runs
 ruff check, ruff format, pyright and pytest over it.
 `render_core/test_render.py` covers the language and `tests/` covers the bot.
-The BPM detection tests call `ffmpeg`.
+The BPM detection tests and the tests of the frames that the media tool shows
+call `ffmpeg`.

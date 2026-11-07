@@ -14,7 +14,7 @@ from telegram.constants import ChatAction
 
 from bot import DocumentPayload, MessageArg, Responder, bot, command
 
-from .ffmpeg import capture_ffmpeg
+from .ffmpeg import capture_ffmpeg, communicate
 from .log import log
 
 STICKER_SIDE = 512
@@ -98,16 +98,17 @@ async def webm_to_gif(src: str) -> bytes:
     )
 
 
-async def tgs_to_gif(path: str) -> bytes:
+async def tgs_to_gif(path: str, fps: int | None = None) -> bytes:
     proc = await asyncio.create_subprocess_exec(
         LOTTIE_TO_GIF,
         path,
+        *(() if fps is None else ('--fps', str(fps))),
         '--output',
         '-',
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    out, err = await proc.communicate()
+    out, err = await communicate(proc)
     if proc.returncode:
         raise RuntimeError(f'lottie_to_gif failed: {err.decode(errors="replace")}')
     return out

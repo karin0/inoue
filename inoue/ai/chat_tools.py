@@ -12,6 +12,8 @@ from bot import bot
 from inoue.env import USER_ID
 from inoue.text import tilde, visible
 
+from .frames import FRAMES_LIMIT, MAX_FRAMES, animated, grid
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
@@ -50,7 +52,10 @@ TOOLS = tuple(
 
 MEDIA_DESCRIPTION = (
     'Download an image or a text file of a message, or the thumbnail of another '
-    'file. With `save`, also save the file on the host and return its path.'
+    f'file. With `frames`, from 1 to {MAX_FRAMES}, show that many frames of a '
+    'video, an animation or an animated sticker instead, evenly spaced over its '
+    'duration in one grid image. With `save`, also save the file on the host and '
+    'return its path.'
 )
 
 type ToolResult = dict[str, Any]
@@ -71,6 +76,7 @@ class MessageArgs(TypedDict):
 
 
 class MediaArgs(MessageArgs):
+    frames: NotRequired[int]
     save: NotRequired[bool]
 
 
@@ -132,10 +138,22 @@ async def show(
     size: int | None,
     download: Callable[[], Awaitable[bytes]],
     thumbnail: Callable[[], Awaitable[bytes | None]],
+    frames: int | None,
 ) -> ToolResult:
     '''The tool result that shows a file of `kind`, which `download` reads,
-    and whose thumbnail `thumbnail` reads.'''
+    and whose thumbnail `thumbnail` reads, or `frames` frames of it.'''
     mime = mime or ''
+    if frames is not None:
+        if not animated(mime):
+            return error(f'The {kind} of type {mime or "unknown"} has no frames.')
+        if not 1 <= frames <= MAX_FRAMES:
+            return error(f'`frames` must be from 1 to {MAX_FRAMES}.')
+        if (size or 0) > FRAMES_LIMIT:
+            return error(f'The {kind} has {size} bytes, over the limit of {FRAMES_LIMIT}.')
+        data, times, duration = await grid(await download(), mime, frames)
+        at = ', '.join(f'{t:.2f}' for t in times)
+        text = f'Frames of this {kind} of {duration:.2f} s, row by row, at {at} s.'
+        return {'content': [{'type': 'text', 'text': text}, *image(data, 'image/jpeg')['content']]}
     if mime.startswith('image/'):
         if (size or 0) > IMAGE_LIMIT:
             return error(f'The image has {size} bytes, over the limit of {IMAGE_LIMIT}.')

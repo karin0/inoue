@@ -314,7 +314,12 @@ class Record:
                 return None if thumb is None else await download(thumb.file_id)
 
             shown = await show(
-                kind, _file(f)[0], f.file_size, lambda: download(f.file_id), thumbnail
+                kind,
+                _file(f)[0],
+                f.file_size,
+                lambda: download(f.file_id),
+                thumbnail,
+                args.get('frames'),
             )
             if not args.get('save'):
                 return shown
