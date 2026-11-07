@@ -17,6 +17,7 @@ from claude_agent_sdk import (
     RateLimitEvent,
     RateLimitInfo,
     ResultMessage,
+    StreamEvent,
     SystemMessage,
     TextBlock,
     ToolUseBlock,
@@ -34,6 +35,7 @@ from telegram import (
 )
 from telegram import Message as TgMessage
 from telegram.constants import ChatType
+from telegram.error import RetryAfter
 
 from bot import MediaPayload, StickerPayload
 from inoue.ai import session as ai
@@ -51,7 +53,7 @@ from inoue.ai.session import (
 )
 from inoue.db import db
 from inoue.env import USER_ID
-from tests.fakes import COMPACT, FakeResponder, blank, settle, transcript
+from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, settle, transcript
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -406,9 +408,47 @@ async def test_the_status_shows_how_much_of_the_first_call_the_cache_held(
     await call('claude', 88002, 1000)
     assert [e[0] for e in rs.handle.edits] == [
         'chat · 0s · 88k · 0% cached',
-        'chat · 0s · 88k · 0% cached',
         'chat · 0s · 89k · 0% cached',
     ]
+
+
+def delta(text: str) -> StreamEvent:
+    return StreamEvent(
+        'u',
+        's',
+        {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': text}},
+    )
+
+
+def previewing(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeResponder, ai.Reply]:
+    monkeypatch.setattr(ai, 'PREVIEW_SECS', 0)
+    rs, msg = guest('a')
+    return rs, ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle))
+
+
+async def test_the_status_previews_a_text_until_it_goes_out(monkeypatch: pytest.MonkeyPatch):
+    rs, reply = previewing(monkeypatch)
+    for text in ('Hel', 'lo'):
+        await reply.see(delta(text))
+    await reply.see(AssistantMessage([TextBlock('Hello')], 'claude'))
+    assert [e[0] for e in rs.handle.edits] == ['…\n\nHel', '…\n\nHello', '…']
+    assert rs.output == ['Hello']
+
+
+async def test_the_preview_leaves_out_the_reply_to_of_a_text(monkeypatch: pytest.MonkeyPatch):
+    rs, reply = previewing(monkeypatch)
+    for text in (' [[reply', '_to:5', ']] hi'):
+        await reply.see(delta(text))
+    assert [e[0] for e in rs.handle.edits] == ['…\n\nhi']
+
+
+async def test_the_preview_waits_as_long_as_telegram_asks(monkeypatch: pytest.MonkeyPatch):
+    _, reply = previewing(monkeypatch)
+    edit = AsyncMock(side_effect=RetryAfter(timedelta(minutes=1)))
+    monkeypatch.setattr(FakeEditHandle, 'edit_text', edit)
+    for text in ('a', 'b'):
+        await reply.see(delta(text))
+    assert edit.await_count == 1
 
 
 async def test_the_prompt_quotes_the_visible_reply_and_its_media(clients: list[FakeClient]):

@@ -23,6 +23,7 @@ from claude_agent_sdk import (
     HookMatcher,
     RateLimitEvent,
     ResultMessage,
+    StreamEvent,
     SystemMessage,
     TextBlock,
     ToolUseBlock,
@@ -32,7 +33,7 @@ from claude_agent_sdk import (
 from claude_agent_sdk import Message as Event
 from telegram import Message, ReplyParameters
 from telegram.constants import ChatAction, ChatType, MessageLimit
-from telegram.error import TelegramError
+from telegram.error import RetryAfter, TelegramError
 
 from bot import (
     EditHandle,
@@ -62,6 +63,7 @@ from .transcript import Transcript
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from datetime import timedelta
 
     from claude_agent_sdk import (
         ContextUsageResponse,
@@ -96,11 +98,15 @@ UNATTENDED_TURNS = 10
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
+# Telegram limits a group to about 20 messages a minute, edits included, and
+# once a chat exceeds it, the answer waits as well.
+PREVIEW_SECS = 1.5
 # The length of the arguments of a tool call in the status message.
 STATUS_ARGS = 200
 SEND_TOOL = f'mcp__{SERVER}__send'
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 QUOTE = re.compile(r'\s*\[\[reply_to:(\d+)\]\]\s*')
+_QUOTE_HEAD = '[[reply_to:'
 # Telegram sends each message of an album as its own update, so a turn answers
 # an album once this time passes without another of its messages.
 ALBUM_SECS = 1
@@ -268,6 +274,7 @@ def _options(
         strict_mcp_config=True,
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         permission_mode='dontAsk',
+        include_partial_messages=True,
         hooks={
             'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
             'PreCompact': [HookMatcher(hooks=[_instruct_compaction])],
@@ -305,7 +312,8 @@ class Reply:
     later calls of a turn read nearly all of their context from the cache, which
     the calls before them wrote. The status message shows the arguments of the
     tool only in the private chat of `USER_ID`, since they may hold paths and
-    chats of `USER_ID`.'''
+    chats of `USER_ID`. Below them, it shows the text that Claude is writing,
+    until the text goes out.'''
 
     __slots__ = (
         '_chat_id',
@@ -317,7 +325,11 @@ class Reply:
         '_seen',
         '_t0',
         '_last',
+        '_pause',
         '_context',
+        '_line',
+        '_draft',
+        '_shown',
     )
 
     def __init__(self, chat_id: int, thread_id: int, origin: Origin | None):
@@ -331,13 +343,34 @@ class Reply:
         self._sends: list[Mapping[str, object]] = []
         self._seen = asyncio.Condition()
         self._t0 = self._last = time.monotonic()
+        # Telegram asks for no edit before this time.
+        self._pause: float = 0
         # The tokens of the context of the latest API call, and the share of the
         # first one that the cache held.
         self._context: tuple[int, float] | None = None
+        self._line = '…'
+        self._draft = ''
+        # The text of the status message.
+        self._shown = self._line
 
     async def see(self, event: Event):
-        if not isinstance(event, AssistantMessage):
-            return
+        match event:
+            case StreamEvent(event={'type': 'content_block_start'}, parent_tool_use_id=None):
+                self._draft = ''
+            case StreamEvent(
+                event={
+                    'type': 'content_block_delta',
+                    'delta': {'type': 'text_delta', 'text': text},
+                },
+                parent_tool_use_id=None,
+            ):
+                self._draft += text
+                if time.monotonic() - self._last >= PREVIEW_SECS:
+                    await self._show()
+            case AssistantMessage():
+                await self._message(event)
+
+    async def _message(self, event: AssistantMessage):
         if (usage := event.usage) is not None and (
             tokens := context_tokens(event.model, usage)
         ) is not None:
@@ -381,6 +414,8 @@ class Reply:
         remember_answer(self._chat_id, text)
         self._texts.append(text)
         self._sent = True
+        self._draft = ''
+        await self._show()
 
     async def send(self, args: Mapping[str, object], media: MediaPayload) -> Message | None:
         '''Sends `media` for the send call with `args`.'''
@@ -434,16 +469,43 @@ class Reply:
             await o.status.edit_text('(empty answer)')
 
     async def _tool(self, name: str, args: Mapping[str, object]):
-        if (o := self._origin) is None or (now := time.monotonic()) - self._last < STATUS_SECS:
-            return
-        self._last = now
+        now = time.monotonic()
         text = f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s'
         if (c := self._context) is not None:
             text += f' · {c[0] / 1000:.0f}k · {c[1]:.0%} cached'
         if self._chat_id == USER_ID:
             text += '\n' + truncate_text(json.dumps(args, ensure_ascii=False), STATUS_ARGS)
+        self._line = text
+        if now - self._last >= STATUS_SECS:
+            await self._show()
+
+    def _preview(self) -> str:
+        '''The part of the text that Claude is writing that its message will show.'''
+        if m := QUOTE.match(self._draft):
+            return self._draft[m.end() :]
+        # The text may go on to a `[[reply_to:<id>]]`.
+        text = self._draft.lstrip()
+        return '' if text.startswith(_QUOTE_HEAD) or _QUOTE_HEAD.startswith(text) else text
+
+    async def _show(self):
+        '''Edits the status message to show the status line and the preview.'''
+        preview = self._preview()
+        text = truncate_text(
+            f'{self._line}\n\n{preview}' if preview.strip() else self._line, MAX_TEXT_LENGTH
+        )
+        if (
+            (o := self._origin) is None
+            or text == self._shown
+            or (now := time.monotonic()) < self._pause
+        ):
+            return
+        self._last = now
+        self._shown = text
         try:
             await o.status.edit_text(text)
+        except RetryAfter as e:
+            self._pause = now + cast('timedelta', e.retry_after).total_seconds()
+            log.warning('ai: status: %s', e)
         except TelegramError as e:
             log.warning('ai: status: %s', e)
 
