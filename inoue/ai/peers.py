@@ -107,7 +107,7 @@ class Peers:
         name = visible(get_display_name(entity))
         if username := getattr(entity, 'username', None):
             name += f' (@{username})'
-        text = f'Claude asks to read and post as you in {name}' + (
+        text = f'{bot.bot.first_name} asks to read and post as you in {name}' + (
             f', topic {topic}.' if topic else '.'
         )
         n = next(_numbers)

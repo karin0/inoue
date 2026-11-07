@@ -63,6 +63,7 @@ class Owner:
 @pytest.fixture
 def owner(monkeypatch: pytest.MonkeyPatch) -> Owner:
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    monkeypatch.setattr(chat_tools.bot.bot, 'first_name', 'Inoue')
     return Owner(monkeypatch)
 
 
@@ -94,7 +95,7 @@ async def test_a_chat_is_read_only_once_the_owner_allows_it(owner: Owner):
     call = asyncio.ensure_future(read.handler({'chat': 'over_bot', 'topic': 5}))
     await until(lambda: owner.requests)
     [request] = owner.requests
-    assert request.text == 'Claude asks to read and post as you in Over (@over_bot), topic 5.'
+    assert request.text == 'Inoue asks to read and post as you in Over (@over_bot), topic 5.'
     client.get_messages.assert_not_called()
     await owner.press(request, 'Allow')
     assert texts(await call) == ['a', 'b']
