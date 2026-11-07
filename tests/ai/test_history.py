@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 
 from typing import TYPE_CHECKING, Any, cast
@@ -6,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from PIL import Image
 from telegram import Message, Sticker
 from telethon.tl.types import InputPeerUser
 
@@ -244,13 +246,47 @@ def photo(file_id: str, size: int) -> dict[str, object]:
     }
 
 
+def picture(size: tuple[int, int], mode: str = 'RGB', format: str = 'JPEG') -> bytes:
+    out = io.BytesIO()
+    Image.new(mode, size).save(out, format)
+    return out.getvalue()
+
+
 async def test_the_media_tool_shows_the_largest_photo(files: dict[str, bytes]):
-    files['big'] = b'jpeg'
+    files['big'] = picture((2000, 1000))
     receive(message(1, photo=[photo('small', 1), photo('big', 4)]))
     assert await tools()['media'].handler({'message_id': 1}) == {
         'content': [
-            {'type': 'image', 'data': base64.b64encode(b'jpeg').decode(), 'mimeType': 'image/jpeg'}
+            {
+                'type': 'image',
+                'data': base64.b64encode(files['big']).decode(),
+                'mimeType': 'image/jpeg',
+            }
         ]
+    }
+
+
+@pytest.mark.parametrize(
+    ('mode', 'format', 'mime'), [('RGB', 'WEBP', 'image/jpeg'), ('RGBA', 'PNG', 'image/png')]
+)
+async def test_the_media_tool_shrinks_an_image_to_the_side_that_the_api_takes(
+    files: dict[str, bytes], mode: str, format: str, mime: str
+):
+    files['big'] = picture((3000, 1500), mode, format)
+    document = {'file_id': 'big', 'file_unique_id': 'big', 'mime_type': 'image/webp'}
+    receive(message(1, document=document))
+    shown = (await tools()['media'].handler({'message_id': 1}))['content'][0]
+    assert shown['mimeType'] == mime
+    with Image.open(io.BytesIO(base64.b64decode(shown['data']))) as im:
+        assert im.size == (chat_tools.IMAGE_SIDE, chat_tools.IMAGE_SIDE // 2)
+
+
+async def test_the_media_tool_fails_on_an_image_that_it_cannot_read(files: dict[str, bytes]):
+    files['p'] = b'jpeg'
+    receive(message(1, photo=[photo('p', 4)]))
+    assert await tools()['media'].handler({'message_id': 1}) == {
+        'content': [{'type': 'text', 'text': 'The image/jpeg file is not an image.'}],
+        'is_error': True,
     }
 
 
@@ -281,7 +317,7 @@ async def test_the_media_tool_saves_the_file_beside_what_it_shows(
     monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes], tmp_path: Path
 ):
     monkeypatch.setenv('HOME', str(tmp_path))
-    files['p'] = b'jpeg'
+    files['p'] = picture((1, 1))
     receive(message(1, photo=[photo('p', 4)]))
     content = (await tools(cwd=str(tmp_path))['media'].handler({'message_id': 1, 'save': True}))[
         'content'

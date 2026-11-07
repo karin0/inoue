@@ -1,8 +1,12 @@
+import asyncio
 import base64
+import io
 import json
 
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
+
+from PIL import Image, UnidentifiedImageError
 
 from bot import bot
 from inoue.env import USER_ID
@@ -21,6 +25,9 @@ HISTORY_LIMIT = 200
 MISSED_LIMIT = 20
 # The Claude API rejects larger images.
 IMAGE_LIMIT = 5 << 20
+# The Claude API rejects a request that holds many images if one of them has a
+# longer side, which a long session soon reaches.
+IMAGE_SIDE = 2000
 TEXT_LIMIT = 100_000
 SAVE_DIR = 'media'
 
@@ -98,6 +105,20 @@ def image(data: bytes, mime: str) -> ToolResult:
     }
 
 
+def _fit(data: bytes, mime: str) -> tuple[bytes, str]:
+    '''The image `data` of `mime`, shrunk to `IMAGE_SIDE` if it is larger.'''
+    with Image.open(io.BytesIO(data)) as im:
+        if max(im.size) <= IMAGE_SIDE:
+            return data, mime
+        im.thumbnail((IMAGE_SIDE, IMAGE_SIDE))
+        out = io.BytesIO()
+        if im.has_transparency_data:
+            im.save(out, 'PNG')
+            return out.getvalue(), 'image/png'
+        im.convert('RGB').save(out, 'JPEG', quality=90)
+        return out.getvalue(), 'image/jpeg'
+
+
 def listing(entries: Iterable[Fields], known: Known) -> Fields:
     return {
         'type': 'text',
@@ -118,7 +139,11 @@ async def show(
     if mime.startswith('image/'):
         if (size or 0) > IMAGE_LIMIT:
             return error(f'The image has {size} bytes, over the limit of {IMAGE_LIMIT}.')
-        return image(await download(), mime)
+        data = await download()
+        try:
+            return image(*await asyncio.to_thread(_fit, data, mime))
+        except UnidentifiedImageError:
+            return error(f'The {mime} file is not an image.')
     if mime.startswith('text/') or mime == 'application/json':
         if (size or 0) > TEXT_LIMIT:
             return error(f'The file has {size} bytes, over the limit of {TEXT_LIMIT}.')
