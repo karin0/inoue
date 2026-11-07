@@ -192,7 +192,11 @@ file paths and file contents that your owner did not ask to show.{_EXTRA}'''
 _PUBLIC = _public(_REPLIES)
 _INLINE = _public(_INLINE_REPLY)
 
-COMPACT_INSTRUCTIONS = '''Write the summary in the language of the conversation, \
+COMPACT_INSTRUCTIONS = '''In the analysis, go through the conversation in order and note \
+for each message its id, who sent it, what it said and how you reacted, so that the \
+summary can fill its headings from it.
+
+Write the summary in the language of the conversation, \
 under these headings alone, leaving out every heading of the default structure, \
 such as Pending Tasks and Current Work. The conversation may open with the summary \
 of an earlier compaction, which is discarded along with the rest of the conversation, \
