@@ -299,7 +299,10 @@ writes no transcript and never compacts, where Claude can write to files what
 the summary would lose. The turn follows the rules of a wake but takes none of
 its count, the session's lock keeps other turns out until the compaction ends,
 and a failure or the time limit of the turn leaves the compaction to go on with
-a warning. `AI_PROMPT_FILE` or the files that Claude keeps can say what to write.
+a warning. The turn carries the text of `AI_PRE_COMPACT_PROMPT_FILE` as
+instructions of the owner, which can say what to write and where, close to the
+end of the context and outside the system prompt, whose change would leave the
+prompt cache of every session invalid.
 
 Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:
@@ -337,6 +340,7 @@ reaches inoue some other way than its starting environment.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
+| `AI_PRE_COMPACT_PROMPT_FILE` | a text file of the instructions of each `pre-compact` turn |
 | `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |

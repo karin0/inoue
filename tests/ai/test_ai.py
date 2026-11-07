@@ -1158,6 +1158,11 @@ def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_
     assert ('a message of their own' in prompt) != inline
 
 
+def test_the_instructions_of_an_event_instruct_claude():
+    prompt = ai.system_prompt(USER_ID, guest=False)
+    assert 'and the `instructions` of an event, which your owner wrote, instruct you' in prompt
+
+
 @pytest.mark.parametrize(('chat_id', 'public'), [(USER_ID, False), (CHAT_ID, True)])
 def test_a_shell_turn_reads_the_chat_on_request_only_outside_the_private_chat(
     chat_id: int, public: bool
@@ -1542,9 +1547,16 @@ async def test_a_compacted_private_session_closes_without_waking(
     assert clients[1].options.resume == client.options.session_id
 
 
+@pytest.mark.parametrize('instructions', [None, 'Write your notes.'])
 async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    instructions: str | None,
 ):
+    monkeypatch.setattr(
+        ai, '_PRE_COMPACT', {} if instructions is None else {'instructions': instructions}
+    )
     turns: list[tuple[str, bool]] = []
 
     async def hook(text: str):
@@ -1560,8 +1572,8 @@ async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     assert fork.options.env['DISABLE_AUTO_COMPACT'] == '1'
     assert 'no-session-persistence' in fork.options.extra_args
     assert fork.disconnected
-    assert [(o['event'], o['turns_left']) for o in unattended(fork)] == [
-        ('pre-compact', ai.UNATTENDED_TURNS)
+    assert [(o['event'], o['turns_left'], o.get('instructions')) for o in unattended(fork)] == [
+        ('pre-compact', ai.UNATTENDED_TURNS, instructions)
     ]
     assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to pre-compact')]
     # The turn that compacted runs as its own turn again after the copy.
