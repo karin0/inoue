@@ -290,7 +290,15 @@ and cancels them.
 Every compaction summarizes the chat under headings that inoue gives through a
 PreCompact hook in place of Claude Code's headings for coding, and the summary
 lists each answered message with its id, so a later turn can read the message
-again through the chat tools.
+again through the chat tools. The summary comes from an inference that runs no
+tool, and no session can resume the messages before a compaction, so in the
+private chat of `USER_ID` the hook first runs a turn of the event `pre-compact`
+in a fork of the session, which resumes the context before the compaction,
+writes no transcript and never compacts, where Claude can write to files what
+the summary would lose. The turn follows the rules of a wake but takes none of
+its count, the session's lock keeps other turns out until the compaction ends,
+and a failure or the time limit of the turn leaves the compaction to go on with
+a warning. `AI_PROMPT_FILE` or the files that Claude keeps can say what to write.
 
 Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:

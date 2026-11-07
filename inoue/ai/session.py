@@ -97,6 +97,7 @@ COMPACT_TOKENS = 150_000
 UNATTENDED_TURNS = 10
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
+PRE_COMPACT_SECS = 10 * 60
 STATUS_SECS = 3
 # The length of the arguments of a tool call in the status message.
 STATUS_ARGS = 200
@@ -150,11 +151,14 @@ _EXTRA = (
     else f'\n\n{Path(prompt_file).read_text()}'
 )
 _UNATTENDED = f'''A turn may also come without a message, as a JSON object whose `event` \
-is `wake` when no turn has run for {IDLE_SECS // 60} minutes, or `task` when a `task` that \
-the schedule tool set falls due. `turns_left` counts the turns without a message that may \
-still run before your owner writes again, and each wake takes one. In such a turn, the chat \
-sees only what you write and send, and a text replies to no message unless it starts with \
-`[[reply_to:<id>]]`.'''
+is `wake` when no turn has run for {IDLE_SECS // 60} minutes, `task` when a `task` that \
+the schedule tool set falls due, or `pre-compact` right before your context is compacted. A \
+`pre-compact` turn runs in a copy of this session that is discarded after the turn, so only \
+the files that you write and the messages that you send outlast it, and the compaction that \
+follows writes the summary of your context. `turns_left` counts the turns without a message \
+that may still run before your owner writes again, and each wake takes one. In such a turn, \
+the chat sees only what you write and send, and a text replies to no message unless it starts \
+with `[[reply_to:<id>]]`.'''
 
 _PRIVATE = f'''You are a Telegram bot that answers your owner in your private chat.
 
@@ -209,12 +213,21 @@ Other: what you will need after the compaction that no heading above takes, unde
 this heading only when there is such a thing.'''
 
 
-async def _instruct_compaction(
-    _input: HookInput, _tool_use_id: str | None, _context: HookContext
-) -> HookJSONOutput:
-    # The CLI appends the `systemMessage` of a PreCompact hook to the
-    # instructions of the summary, for every compaction.
-    return {'systemMessage': COMPACT_INSTRUCTIONS}
+def _compaction_hook(before: Callable[[], Awaitable[None]] | None) -> HookMatcher:
+    '''The hook that runs `before` ahead of every compaction, which waits for the
+    hook, and gives the instructions of the summary.'''
+
+    async def instruct(
+        _input: HookInput, _tool_use_id: str | None, _context: HookContext
+    ) -> HookJSONOutput:
+        if before is not None:
+            await before()
+        # The CLI appends the `systemMessage` of a PreCompact hook to the
+        # instructions of the summary.
+        return {'systemMessage': COMPACT_INSTRUCTIONS}
+
+    # `before` ends within `PRE_COMPACT_SECS`, after which it disconnects a client.
+    return HookMatcher(hooks=[instruct], timeout=PRE_COMPACT_SECS + CONNECT_SECS)
 
 
 def system_prompt(chat_id: int, *, guest: bool) -> str:
@@ -240,10 +253,12 @@ def _options(
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
     private: Sequence[Tool],
+    before_compaction: Callable[[], Awaitable[None]] | None,
 ) -> tuple[ClaudeAgentOptions, str]:
     '''The options of a session, with the digest of the system prompt and the
     tools that the options give, where `private` are the tools of the private
-    chat of `USER_ID` with the bot.'''
+    chat of `USER_ID` with the bot, and `before_compaction` runs ahead of every
+    compaction.'''
     assert CWD is not None
     # The tools stay the same in every turn, which keeps the prompt cache valid.
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
@@ -275,7 +290,7 @@ def _options(
         include_partial_messages=True,
         hooks={
             'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
-            'PreCompact': [HookMatcher(hooks=[_instruct_compaction])],
+            'PreCompact': [_compaction_hook(before_compaction)],
         },
         # The CLI writes a tool result twice in one line of its output, and an
         # image in it as base64.
@@ -659,7 +674,9 @@ class Session:
 
     The session of the private chat of `USER_ID` with the bot also runs turns
     without a message: a wake when it idles, while `UNATTENDED_TURNS` and the
-    quota allow, and each task that the schedule tool set.'''
+    quota allow, each task that the schedule tool set, and a turn in a copy of
+    the session before each compaction, which writes what the context should
+    keep.'''
 
     __slots__ = (
         '_cwd',
@@ -713,6 +730,7 @@ class Session:
             self.known,
             self._answered,
             private,
+            self._pre_compact if key[0] == USER_ID else None,
         )
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
@@ -772,11 +790,30 @@ class Session:
         await reply.finish()
 
     async def _converse(self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn):
-        self._now = turn
+        # A `pre-compact` turn runs inside the turn whose compaction it precedes,
+        # which runs no tool until the compaction ends.
+        outer, self._now = self._now, turn
         try:
             await _turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
         finally:
-            self._now = None
+            self._now = outer
+
+    async def _pre_compact(self):
+        '''Runs a `pre-compact` turn in a copy of the session, which resumes the
+        context before the compaction, writes no transcript and never compacts.
+        Its failure leaves the compaction to go on.'''
+        options = dataclasses.replace(
+            self._options,
+            resume=self._id,
+            fork_session=True,
+            env={**self._options.env, 'DISABLE_AUTO_COMPACT': '1'},
+            extra_args={**self._options.extra_args, 'no-session-persistence': None},
+        )
+        try:
+            async with asyncio.timeout(PRE_COMPACT_SECS), ClaudeSDKClient(options) as client:
+                await self._unattended(client, 'pre-compact')
+        except Exception as e:
+            log.warning('ai: %s: pre-compact: %r', self._id, e)
 
     def _current(self) -> _Turn:
         # The tools run only inside a turn.

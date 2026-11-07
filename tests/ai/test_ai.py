@@ -4,7 +4,7 @@ import os
 import time
 
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar, Self, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -86,10 +86,11 @@ class FakeClient:
     which is the note of a task or the event of another turn without a message,
     or the prompt itself when it is a command. `/compact` compacts when
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
-    when the context fills up. The context holds `tokens` of messages besides
-    `fixed` tokens of system prompt, for a CLI of `version` that resolved
-    `model`. Each turn reports `rate_limit` when it is set. A `dead` client
-    refuses every prompt, as the SDK does once the CLI exits.'''
+    when the context fills up, each after the PreCompact hooks of `options`.
+    The context holds `tokens` of messages besides `fixed` tokens of system
+    prompt, for a CLI of `version` that resolved `model`. Each turn reports
+    `rate_limit` when it is set. A `dead` client refuses every prompt, as the
+    SDK does once the CLI exits.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
@@ -112,6 +113,12 @@ class FakeClient:
     async def connect(self):
         pass
 
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object):
+        await self.disconnect()
+
     async def query(self, prompt: str):
         if self.dead:
             raise CLIConnectionError('Cannot write to terminated process (exit code: 143)')
@@ -127,11 +134,15 @@ class FakeClient:
     ) -> AsyncIterator[AssistantMessage | SystemMessage | ResultMessage | RateLimitEvent]:
         await self.gate.wait()
         text = self.texts[-1]
+        if compacts := text == '/compact' and self.compacts or text == 'full':
+            for matcher in (self.options.hooks or {}).get('PreCompact', []):
+                for h in matcher.hooks:
+                    await h(MagicMock(), None, MagicMock())
         if (hook := type(self).hook) is not None:
             await hook(text)
         if self.rate_limit is not None:
             yield RateLimitEvent(self.rate_limit, 'uuid', 'sid')
-        if text == '/compact' and self.compacts or text == 'full':
+        if compacts:
             before = self.tokens
             type(self).tokens //= 2
             stats = {'trigger': 'manual', 'pre_tokens': before, 'post_tokens': self.tokens}
@@ -186,8 +197,13 @@ DIGEST = 'digest'
 
 def fake_options(*args: object) -> tuple[ClaudeAgentOptions, str]:
     '''Options whose digest tells the system prompt and whether the session
-    reacts, which differ between the session of a guest message and another.'''
-    return ClaudeAgentOptions(), f'{args[3]}, {args[8] is not None}'
+    reacts, which differ between the session of a guest message and another,
+    with the PreCompact hook that runs the turn before a compaction.'''
+    before = cast('Callable[[], Awaitable[None]] | None', args[12])
+    return (
+        ClaudeAgentOptions(hooks={'PreCompact': [ai._compaction_hook(before)]}),
+        f'{args[3]}, {args[8] is not None}',
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -803,6 +819,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _known: object,
         _latest: object,
         _private: object,
+        _before_compaction: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -857,6 +874,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _known: object,
         latest: Callable[[], int],
         _private: object,
+        _before_compaction: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             seen.append(latest())
@@ -890,6 +908,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _known: object,
         _latest: object,
         _private: object,
+        _before_compaction: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
             blocks: list[ContentBlock] = []
@@ -1073,6 +1092,7 @@ def test_every_turn_has_the_same_tools():
         AsyncMock(),
         lambda: 1,
         [],
+        None,
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -1095,7 +1115,9 @@ def test_every_turn_has_the_same_tools():
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
 
 
-async def test_every_compaction_summarizes_the_chat():
+@pytest.mark.parametrize('runs_before', [False, True])
+async def test_every_compaction_summarizes_the_chat(runs_before: bool):
+    before = AsyncMock() if runs_before else None
     options, _ = OPTIONS(
         '/ai/chats/42',
         CHAT_ID,
@@ -1109,12 +1131,17 @@ async def test_every_compaction_summarizes_the_chat():
         AsyncMock(),
         lambda: 1,
         [],
+        before,
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']
     assert matcher.matcher is None
     [hook] = matcher.hooks
     assert await hook(MagicMock(), None, MagicMock()) == {'systemMessage': ai.COMPACT_INSTRUCTIONS}
+    if before is not None:
+        before.assert_awaited_once()
+    # The CLI waits for the hook as long as the turn before the compaction runs.
+    assert cast('int', matcher.timeout) > ai.PRE_COMPACT_SECS
 
 
 @pytest.mark.parametrize(
@@ -1299,7 +1326,7 @@ async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chat
     private: list[list[str]] = []
 
     def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
-        private.append([t.name for t in cast('list[SdkMcpTool]', args[-1])])
+        private.append([t.name for t in cast('list[SdkMcpTool]', args[11])])
         return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
@@ -1479,11 +1506,17 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
     monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
     rs = await owner('a')
     await settle()
-    (client,) = clients
+    client, fork = clients
     assert client.texts == ['a', 'wake', 'wake', '/compact']
     assert [(o['event'], o['turns_left']) for o in unattended(client)] == [('wake', 1), ('wake', 0)]
+    # The turn before the compaction takes no turn without a message.
+    assert [(o['event'], o['turns_left']) for o in unattended(fork)] == [('pre-compact', 0)]
     assert client.disconnected
-    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to wake')] * 2
+    assert [c.args for c in posts.call_args_list] == [
+        (USER_ID, 'answer to wake'),
+        (USER_ID, 'answer to wake'),
+        (USER_ID, 'answer to pre-compact'),
+    ]
     assert posts.call_args.kwargs == {'message_thread_id': None, 'reply_parameters': None}
     # A wake sends no status message.
     assert rs.output == ['…', 'answer to a']
@@ -1498,14 +1531,81 @@ async def test_a_compacted_private_session_closes_without_waking(
     rs, msg = owner_chat('/compact')
     await handle_compact(rs, msg)
     await settle()
-    (client,) = clients
+    client, fork = clients
     assert client.texts == ['a', '/compact']
+    assert fork.texts == ['pre-compact']
     assert client.disconnected
     assert not db.ai_idle_sessions()
-    posts.assert_not_called()
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to pre-compact')]
 
     await owner('b')
     assert clients[1].options.resume == client.options.session_id
+
+
+async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    turns: list[tuple[str, bool]] = []
+
+    async def hook(text: str):
+        turns.append((text, ai.sessions[USER_ID, 0]._current().attended))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    monkeypatch.setattr(FakeClient, 'tokens', 800)
+    await owner('a')
+    rs = await owner('full')
+    client, fork = clients
+    assert fork.options.resume == client.options.session_id
+    assert fork.options.fork_session
+    assert fork.options.env['DISABLE_AUTO_COMPACT'] == '1'
+    assert 'no-session-persistence' in fork.options.extra_args
+    assert fork.disconnected
+    assert [(o['event'], o['turns_left']) for o in unattended(fork)] == [
+        ('pre-compact', ai.UNATTENDED_TURNS)
+    ]
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to pre-compact')]
+    # The turn that compacted runs as its own turn again after the copy.
+    assert turns == [('a', True), ('pre-compact', False), ('full', True)]
+    assert answer(rs) == 'answer to full'
+
+
+@pytest.mark.parametrize('fails', ['error', 'timeout'])
+async def test_a_failed_turn_before_a_compaction_leaves_the_compaction_to_go_on(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fails: str,
+):
+    caplog.set_level('INFO')
+
+    async def hook(text: str):
+        if text == 'pre-compact':
+            if fails == 'error':
+                raise RuntimeError('boom')
+            await asyncio.sleep(1)
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    monkeypatch.setattr(ai, 'PRE_COMPACT_SECS', 0.01)
+    monkeypatch.setattr(FakeClient, 'tokens', 800)
+    await owner('a')
+    rs = await owner('full')
+    assert clients[1].disconnected
+    sid = clients[0].options.session_id
+    error = "RuntimeError('boom')" if fails == 'error' else 'TimeoutError()'
+    assert [
+        (r.levelname, r.getMessage()) for r in caplog.records if 'pre-compact:' in r.getMessage()
+    ] == [('WARNING', f'ai: {sid}: pre-compact: {error}')]
+    assert compactions(caplog) == [
+        'ai: sid: compacted (auto): 800 tokens of context -> 400 tokens of messages'
+    ]
+    assert answer(rs) == 'answer to full'
+
+
+async def test_a_public_session_compacts_without_a_turn_before(clients: list[FakeClient]):
+    await ask('a')
+    await ask('full')
+    assert len(clients) == 1
 
 
 async def restart(
@@ -1629,7 +1729,7 @@ def schedule(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict], Awaitable[dict
     tools: dict[str, SdkMcpTool] = {}
 
     def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
-        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[-1]))
+        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[11]))
         return ClaudeAgentOptions(), DIGEST
 
     async def call(args: dict) -> dict:
