@@ -1,5 +1,7 @@
 import asyncio
+import gzip
 import os
+import tempfile
 
 from collections.abc import Awaitable
 from dataclasses import dataclass
@@ -21,7 +23,10 @@ STICKER_SIDE = 512
 MAX_FILE_SIZE = 10 << 20
 MAX_WEBM_SIZE = 256_000
 
-LOTTIE_TO_GIF = 'lottie_to_gif.sh'
+LOTTIE_TO_PNG = 'lottie_to_png'
+GIFSKI = 'gifski'
+TGS_FPS = 50
+GIF_QUALITY = 90
 ASSETS_DIR = 'assets/sticker'
 
 WEBM_ARGS = (
@@ -98,20 +103,36 @@ async def webm_to_gif(src: str) -> bytes:
     )
 
 
-async def tgs_to_gif(path: str, fps: int | None = None) -> bytes:
+async def _run(*args: str) -> bytes:
     proc = await asyncio.create_subprocess_exec(
-        LOTTIE_TO_GIF,
-        path,
-        *(() if fps is None else ('--fps', str(fps))),
-        '--output',
-        '-',
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
     out, err = await communicate(proc)
     if proc.returncode:
-        raise RuntimeError(f'lottie_to_gif failed: {err.decode(errors="replace")}')
+        raise RuntimeError(f'{args[0]} failed: {err.decode(errors="replace").strip()}')
     return out
+
+
+async def tgs_to_gif(path: str, fps: int = TGS_FPS) -> bytes:
+    side = str(STICKER_SIDE)
+    with tempfile.TemporaryDirectory() as tmp:
+        lottie = Path(tmp, 'animation.json')
+        lottie.write_bytes(gzip.decompress(Path(path).read_bytes()))
+        frames = Path(tmp, 'frames')
+        # lottie_to_png crashes on an output directory that does not exist.
+        frames.mkdir()
+        await _run(
+            LOTTIE_TO_PNG,
+            *('--width', side, '--height', side, '--fps', str(fps)),
+            *('--output', str(frames), str(lottie)),
+        )
+        # lottie_to_png numbers its frames with leading zeros.
+        pngs = sorted(map(str, frames.glob('*.png')))
+        return await _run(
+            GIFSKI,
+            *('--quiet', '--output', '-', '--fps', str(fps), '--quality', str(GIF_QUALITY)),
+            *('--width', side, '--height', side, *pngs),
+        )
 
 
 class TooLarge(ValueError):

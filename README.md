@@ -341,7 +341,7 @@ replaces the default `/help`.
 ## External programs
 
 `ffmpeg` with `libvpx-vp9` and `ffprobe` for audio and video, `rg` for `/rg`,
-`lottie_to_gif.sh` on `PATH` for animated stickers, `bash` for `/run`, `sh` for the
+`lottie_to_png` from lottie-converter and `gifski` for animated stickers, `bash` for `/run`, `sh` for the
 `system` and `communicate` builtins, a `run.sh` in `UPDATE_CWD` for
 `/update`, and `claude` and `systemd-run` with a running systemd user instance
 for Claude.
