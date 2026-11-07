@@ -12,6 +12,7 @@ import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    CLIConnectionError,
     ContentBlock,
     RateLimitEvent,
     RateLimitInfo,
@@ -82,13 +83,15 @@ class FakeClient:
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
     when the context fills up. The context holds `tokens` of messages besides
     `fixed` tokens of system prompt. Each turn reports `rate_limit` when it is
-    set.'''
+    set. A `dead` client refuses every prompt, as the SDK does once the CLI
+    exits.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
     tokens = 0
     fixed = 0
     compacts = True
+    dead = False
     hook: ClassVar[Callable[[str], Awaitable[object]] | None] = None
     rate_limit: ClassVar[RateLimitInfo | None] = None
 
@@ -103,6 +106,8 @@ class FakeClient:
         pass
 
     async def query(self, prompt: str):
+        if self.dead:
+            raise CLIConnectionError('Cannot write to terminated process (exit code: 143)')
         self.prompts.append(prompt)
         match json.loads(prompt) if prompt[0] == '{' else prompt:
             case {'message': {'text': text}} | {'task': {'note': text}} | {'event': text}:
@@ -326,6 +331,28 @@ async def test_a_failed_turn_shows_the_error_and_the_next_turn_resumes(
 
     await ask('a')
     assert clients[1].options.resume == clients[0].options.session_id
+
+
+async def test_a_turn_reconnects_once_to_a_cli_that_died_while_idle(
+    clients: list[FakeClient],
+):
+    await ask('a')
+    clients[0].dead = True
+    assert answer(await ask('b')) == 'answer to b'
+    assert clients[0].disconnected
+    assert clients[1].options.resume == clients[0].options.session_id
+    assert clients[1].texts == ['b']
+
+
+async def test_a_turn_fails_when_the_cli_it_reconnects_to_dies_too(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(FakeClient, 'dead', True)
+    rs, msg = guest('a')
+    with pytest.raises(CLIConnectionError):
+        await handle_ai(rs, msg, 'a')
+    assert len(clients) == 2
+    assert all(c.disconnected for c in clients)
 
 
 async def test_the_status_names_the_running_tool(monkeypatch: pytest.MonkeyPatch):

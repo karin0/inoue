@@ -18,6 +18,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    CLIConnectionError,
     ContextUsageResponse,
     HookMatcher,
     RateLimitEvent,
@@ -665,7 +666,15 @@ class Session:
 
     async def _run[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
         try:
-            return await work(await self._connect())
+            try:
+                return await work(await self._connect())
+            except CLIConnectionError as e:
+                # The SDK raises this when it fails to start the CLI or to write
+                # to it, so the CLI saw nothing of the work, and may have died
+                # while the session was idle.
+                log.warning('ai: %s: %s, reconnecting', self._id, e)
+                await self._close(compact=False)
+                return await work(await self._connect())
         except Exception:
             await self._close(compact=False)
             raise
