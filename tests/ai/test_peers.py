@@ -8,7 +8,18 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from telegram import Message
-from telethon.tl.types import InputPeerUser, MessageReplyHeader, User
+from telethon.tl.functions.messages import GetForumTopicsRequest
+from telethon.tl.types import (
+    ForumTopic,
+    ForumTopicDeleted,
+    InputPeerUser,
+    MessageActionTopicCreate,
+    MessageReplyHeader,
+    PeerNotifySettings,
+    PeerUser,
+    User,
+)
+from telethon.tl.types.messages import ForumTopics
 
 from inoue.ai import chat_tools, mtproto, peers
 from inoue.db import db
@@ -137,6 +148,79 @@ async def test_a_revoked_grant_is_asked_for_again(owner: Owner):
     call = asyncio.ensure_future(read.handler({'chat': 'over_bot'}))
     await until(lambda: len(owner.requests) == 2)
     call.cancel()
+
+
+def in_topic(m: MagicMock, header: MessageReplyHeader) -> MagicMock:
+    m.reply_to = header
+    return m
+
+
+async def test_a_read_outside_a_topic_shows_the_topic_of_each_message():
+    sid = str(uuid.uuid4())
+    db.add_ai_grant(sid, 9, 0)
+    created = message(5, '')
+    created.action = MessageActionTopicCreate('Plans', 0)
+    msgs = [
+        message(9, 'outside'),
+        in_topic(
+            message(8, 'reply'),
+            MessageReplyHeader(forum_topic=True, reply_to_msg_id=6, reply_to_top_id=5),
+        ),
+        in_topic(message(6, 'first'), MessageReplyHeader(forum_topic=True, reply_to_msg_id=5)),
+        created,
+    ]
+    client = MagicMock(get_messages=AsyncMock(return_value=msgs))
+    read = tools(client, sid)['read']
+    entries = json.loads((await read.handler({'chat': 'over_bot'}))['content'][0]['text'])
+    assert [e.get('topic') for e in entries] == [5, 5, 5, None]
+    entries = json.loads(
+        (await read.handler({'chat': 'over_bot', 'topic': 5}))['content'][0]['text']
+    )
+    assert [e.get('topic') for e in entries] == [None] * 4
+
+
+def forum_topic(id: int, title: str, top: int) -> ForumTopic:
+    return ForumTopic(
+        id, None, PeerUser(9), title, 0, top, 0, 0, 0, 0, 0, 0, PeerUser(9), PeerNotifySettings()
+    )
+
+
+async def test_topics_lists_the_latest_active_topics_with_their_last_messages():
+    sid = str(uuid.uuid4())
+    db.add_ai_grant(sid, 9, 0)
+    topics = [
+        forum_topic(5, 'Pla\u200bns', 12),
+        ForumTopicDeleted(3),
+        forum_topic(1, 'General', 11),
+    ]
+    client = AsyncMock(return_value=ForumTopics(3, topics, [], [], [], 0))
+    client.get_messages = AsyncMock(return_value=[message(12, 'latest'), None])
+    result = await tools(client, sid)['read'].handler(
+        {'chat': 'over_bot', 'topics': True, 'query': 'p', 'limit': 2}
+    )
+    [request] = client.call_args.args
+    assert isinstance(request, GetForumTopicsRequest)
+    assert (request.peer, request.limit, request.q) == (PEER, 2, 'p')
+    assert client.get_messages.call_args.kwargs['ids'] == [12, 11]
+    entries = json.loads(result['content'][0]['text'])
+    assert [(e['id'], e['title'], e['last'] and e['last']['text']) for e in entries] == [
+        (5, 'Plans', 'latest'),
+        (1, 'General', None),
+    ]
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        {'chat': 'over_bot', 'topic': 5, 'topics': True},
+        {'chat': 'over_bot', 'topics': True, 'before_id': 3},
+    ],
+)
+async def test_topics_lists_the_topics_of_a_whole_chat(args: dict[str, object]):
+    client = MagicMock()
+    with pytest.raises(ValueError, match='topics'):
+        await tools(client)['read'].handler(args)
+    client.get_input_entity.assert_not_called()
 
 
 def test_a_grant_of_a_topic_covers_only_that_topic_and_one_of_the_chat_every_topic():

@@ -13,6 +13,7 @@ from telethon.tl.types import (
     Channel,
     InputStickerSetID,
     InputStickerSetShortName,
+    MessageActionTopicCreate,
     MessageMediaWebPage,
     MessageReplyHeader,
     PeerUser,
@@ -101,8 +102,20 @@ def _sticker_set(m: Message) -> InputStickerSetID | None:
     return s if isinstance(s := f.sticker_set, InputStickerSetID) else None
 
 
-def _describe(m: Message, pack: str | None) -> Fields:
-    '''`m`, whose sticker belongs to the pack named `pack`.'''
+def topic_of(m: Message) -> int | None:
+    '''The forum topic of `m`, whose id is that of the message that created it.'''
+    if isinstance(m.action, MessageActionTopicCreate):
+        return m.id
+    match m.reply_to:
+        case MessageReplyHeader(forum_topic=True, reply_to_top_id=top, reply_to_msg_id=id):
+            return top or id
+        case _:
+            return None
+
+
+def _describe(m: Message, pack: str | None, *, topics: bool = False) -> Fields:
+    '''`m`, whose sticker belongs to the pack named `pack`, with its forum topic
+    when `topics` holds.'''
     sender = m.sender
     username = sender.username if isinstance(sender, User | Channel) else None
     fields: Fields = {
@@ -111,6 +124,8 @@ def _describe(m: Message, pack: str | None) -> Fields:
     }
     if m.date is not None:
         fields['date'] = stamp(m.date)
+    if topics and (t := topic_of(m)) is not None:
+        fields['topic'] = t
     # In a forum topic, a message that replies to nothing replies to the topic's
     # first message, and a reply to another message sets `reply_to_top_id`.
     match m.reply_to:
@@ -184,8 +199,9 @@ class Mtproto:
             name = (await self._sticker_set(s)).set.short_name
         return name
 
-    async def describe(self, msgs: Iterable[Message]) -> list[Fields]:
-        return [_describe(m, await self.pack(m)) for m in msgs]
+    async def describe(self, msgs: Iterable[Message], *, topics: bool = False) -> list[Fields]:
+        '''`msgs`, each with its forum topic when `topics` holds.'''
+        return [_describe(m, await self.pack(m), topics=topics) for m in msgs]
 
     async def peer(self, chat: str) -> EntityLike:
         '''The peer of `chat`, a username or a Bot API id.'''

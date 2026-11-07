@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import tool
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from telethon.tl.types import MessageReplyHeader
+from telethon.tl.functions.messages import GetForumTopicsRequest
+from telethon.tl.types import ForumTopic
 from telethon.utils import get_display_name, get_peer_id
 
 from bot import bot, callback_query
@@ -20,7 +21,7 @@ from inoue.log import log
 from inoue.text import tilde, visible
 
 from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult
-from .mtproto import CHUNK
+from .mtproto import CHUNK, topic_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -46,6 +47,7 @@ class ReadArgs(TargetArgs):
     before_id: NotRequired[int]
     limit: NotRequired[int]
     query: NotRequired[str]
+    topics: NotRequired[bool]
 
 
 class PostArgs(TargetArgs):
@@ -155,6 +157,26 @@ class Peers:
                 return {'replies': await self._mtproto.describe(reversed(msgs))}
         return {'replies': await self._mtproto.describe(reversed(msgs)), 'timed_out': True}
 
+    async def _topics(self, peer: EntityLike, limit: int, query: str | None) -> list[Fields]:
+        '''The latest active `limit` topics of the forum `peer` whose titles match
+        `query`, each with its last message.'''
+        client = self._mtproto.client
+        input_peer = await client.get_input_entity(peer)
+        r = await client(GetForumTopicsRequest(input_peer, None, 0, 0, limit, q=query))
+        topics = [t for t in r.topics if isinstance(t, ForumTopic)]
+        last = cast(
+            'list[patched.Message | None]',
+            await client.get_messages(peer, ids=[t.top_message for t in topics]),
+        )
+        return [
+            {
+                'id': t.id,
+                'title': visible(t.title),
+                'last': None if m is None else (await self._mtproto.describe([m]))[0],
+            }
+            for t, m in zip(topics, last, strict=True)
+        ]
+
     async def _check_topic(self, peer: EntityLike, message_id: int, topic: int):
         '''Checks that a message lies in `topic`, which a reply in another topic
         would leave.'''
@@ -162,10 +184,7 @@ class Peers:
         match cast('patched.Message | None', m):
             case None:
                 raise ValueError(f'No message {message_id}.')
-            case m if m.id != topic and (
-                not isinstance(r := m.reply_to, MessageReplyHeader)
-                or (r.reply_to_top_id or r.reply_to_msg_id) != topic
-            ):
+            case m if topic_of(m) != topic:
                 raise ValueError(f'Message {message_id} lies outside topic {topic}.')
 
     def tools(self) -> list[Tool]:
@@ -176,22 +195,32 @@ class Peers:
             'Read messages of another chat as your owner, by its `chat`, a username or a '
             'Bot API id, and optionally of one forum `topic`, oldest first, ending before '
             "`before_id`. With `query`, read only the messages that Telegram's search "
-            'matches with it, outside a topic. Your owner grants each chat or topic once per '
-            'session with a button, which the call waits for.',
+            'matches with it, outside a topic. With `topics`, list the topics of the forum '
+            'instead, and with `query` only those whose titles match it. Your owner grants '
+            'each chat or topic once per session with a button, which the call waits for.',
             ReadArgs,
         )
         async def read(args: ReadArgs) -> ToolResult:
-            if 'topic' in args and 'query' in args:
-                raise ValueError('`query` works only outside a topic.')
+            if 'topic' in args and ('query' in args or args.get('topics')):
+                raise ValueError('`query` and `topics` work only outside a topic.')
+            if args.get('topics') and 'before_id' in args:
+                raise ValueError('`topics` takes no `before_id`.')
             peer = await self._target(args)
-            msgs = await client.get_messages(
-                peer,
-                limit=min(args.get('limit', 50), HISTORY_LIMIT),
-                offset_id=args.get('before_id', 0),
-                search=args.get('query'),
-                reply_to=args.get('topic'),
-            )
-            entries = await self._mtproto.describe(reversed(cast('list[patched.Message]', msgs)))
+            topics = args.get('topics', False)
+            limit = min(args.get('limit', 20 if topics else 50), HISTORY_LIMIT)
+            if topics:
+                entries = await self._topics(peer, limit, args.get('query'))
+            else:
+                msgs = await client.get_messages(
+                    peer,
+                    limit=limit,
+                    offset_id=args.get('before_id', 0),
+                    search=args.get('query'),
+                    reply_to=args.get('topic'),
+                )
+                entries = await self._mtproto.describe(
+                    reversed(cast('list[patched.Message]', msgs)), topics='topic' not in args
+                )
             return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
         @tool(
