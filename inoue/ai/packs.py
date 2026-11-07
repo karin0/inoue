@@ -17,7 +17,7 @@ from bot import StickerPayload, bot, download
 from inoue.db import db
 from inoue.text import visible
 
-from .chat_tools import ToolResult, error, image
+from .chat_tools import IMAGE_SIDE, ToolResult, error, image
 
 if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
@@ -26,7 +26,9 @@ if TYPE_CHECKING:
     from .chat_tools import Fields, History
 
 GRID_DIR = 'stickers'
-CELL = 96
+# The side of a cell, which shrinks so that the grid of a large pack fits
+# `IMAGE_SIDE`. Telegram keeps thumbnails of 320 pixels.
+CELL = 160
 # The strip above each sticker that holds its number.
 LABEL = 16
 GAP = 4
@@ -60,21 +62,25 @@ async def _thumbnail(s: Sticker) -> bytes | None:
     return await download(f.file_id)
 
 
-def _grid(thumbnails: list[bytes | None]) -> bytes:
-    width, height = CELL + GAP, LABEL + CELL + GAP
+def _cell(count: int) -> int:
+    return min(CELL, IMAGE_SIDE // -(-count // COLUMNS) - LABEL - GAP)
+
+
+def _grid(thumbnails: list[bytes | None], cell: int) -> bytes:
+    width, height = cell + GAP, LABEL + cell + GAP
     rows = -(-len(thumbnails) // COLUMNS)
     grid = Image.new('RGB', (width * min(len(thumbnails), COLUMNS), height * rows), 'lightgray')
     draw = ImageDraw.Draw(grid)
     font = ImageFont.load_default(LABEL - 2)
     for i, data in enumerate(thumbnails):
         x, y = width * (i % COLUMNS), height * (i // COLUMNS)
-        draw.rectangle((x, y, x + CELL - 1, y + LABEL + CELL - 1), 'white')
+        draw.rectangle((x, y, x + cell - 1, y + LABEL + cell - 1), 'white')
         draw.text((x + 2, y), str(i), 'black', font)
         if data is not None:
             with Image.open(io.BytesIO(data)) as im:
                 im = im.convert('RGBA')
-                im.thumbnail((CELL, CELL))
-                at = (x + (CELL - im.width) // 2, y + LABEL + (CELL - im.height) // 2)
+                im.thumbnail((cell, cell))
+                at = (x + (cell - im.width) // 2, y + LABEL + (cell - im.height) // 2)
                 grid.paste(im, at, im)
     out = io.BytesIO()
     grid.save(out, 'JPEG', quality=85)
@@ -84,12 +90,13 @@ def _grid(thumbnails: list[bytes | None]) -> bytes:
 async def _grid_of(cwd: str, s: StickerSet) -> bytes:
     # A pack's stickers can change, and the file name changes with them.
     digest = hashlib.sha256(' '.join(x.file_unique_id for x in s.stickers).encode()).hexdigest()
-    path = Path(cwd, GRID_DIR, f'{s.name}-{digest[:16]}.jpg')
+    cell = _cell(len(s.stickers))
+    path = Path(cwd, GRID_DIR, f'{s.name}-{cell}-{digest[:16]}.jpg')
     if path.exists():
         data = path.read_bytes()
     else:
         thumbnails = await asyncio.gather(*map(_thumbnail, s.stickers))
-        data = await asyncio.to_thread(_grid, thumbnails)
+        data = await asyncio.to_thread(_grid, thumbnails, cell)
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(data)
     return data

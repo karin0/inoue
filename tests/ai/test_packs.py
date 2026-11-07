@@ -12,7 +12,7 @@ from telegram import PhotoSize, Sticker, StickerSet
 from telegram.error import BadRequest
 
 from bot import MediaPayload, PhotoPayload, StickerPayload
-from inoue.ai import packs
+from inoue.ai import chat_tools, packs
 from inoue.db import db
 
 if TYPE_CHECKING:
@@ -161,6 +161,23 @@ async def test_a_pack_shows_as_a_grid_that_is_drawn_once(tmp_path: Path, telegra
     assert await run(tool, {'name': 'cats_by_bot'}) == result
     assert telegram.await_count == 2
     assert len(list((tmp_path / packs.GRID_DIR).iterdir())) == 1
+
+
+@pytest.mark.parametrize('count', [111, 120, 200])
+async def test_the_grid_of_a_large_pack_shrinks_its_cells_to_fill_the_side_that_the_api_takes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, count: int
+):
+    stickers = tuple(sticker(i, animated=True, thumbnail=False) for i in range(count))
+    monkeypatch.setitem(
+        PACKS, 'big_by_bot', StickerSet('big_by_bot', 'Big', stickers, Sticker.REGULAR)
+    )
+    result = await run(packs.stickers_tool(str(tmp_path), None), {'name': 'big_by_bot'})
+    grid = Image.open(io.BytesIO(base64.b64decode(result['content'][1]['data'])))
+    rows = -(-count // packs.COLUMNS)
+    cell = grid.width // packs.COLUMNS - packs.GAP
+    assert cell < packs.CELL
+    assert grid.height == rows * (packs.LABEL + cell + packs.GAP)
+    assert 0 <= chat_tools.IMAGE_SIDE - grid.height < rows
 
 
 class History:
