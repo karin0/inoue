@@ -62,6 +62,8 @@ class DataStore:
                     thread_id       INTEGER NOT NULL,
                     session_id      TEXT    NOT NULL,
                     last_message_id INTEGER,
+                    idle_at         INTEGER,
+                    idle_digest     TEXT,
                     PRIMARY KEY (chat_id, thread_id)
                 );
 
@@ -312,6 +314,25 @@ class DataStore:
                    WHERE chat_id = ? AND thread_id = ?;''',
                 (message_id, chat_id, thread_id),
             )
+
+    def set_ai_idle(self, chat_id: int, thread_id: int, idle: tuple[int, str] | None):
+        '''Sets the Unix time that the idle timer of the session falls due and the
+        digest of the prefix of its context, or clears both.'''
+        at, digest = (None, None) if idle is None else idle
+        with self.conn:
+            self.conn.execute(
+                '''UPDATE AiSession SET idle_at = ?, idle_digest = ?
+                   WHERE chat_id = ? AND thread_id = ?;''',
+                (at, digest, chat_id, thread_id),
+            )
+
+    def ai_idle_sessions(self) -> list[tuple[int, int, int, str]]:
+        '''The chat, the topic, the idle time and the digest of each session with
+        an idle timer.'''
+        return self.conn.execute(
+            '''SELECT chat_id, thread_id, idle_at, idle_digest FROM AiSession
+               WHERE idle_at IS NOT NULL;'''
+        ).fetchall()
 
     def delete_ai_session(self, chat_id: int, thread_id: int) -> bool:
         '''Deletes the session along with its grants.'''

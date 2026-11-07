@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
-from claude_agent_sdk import HookMatcher, create_sdk_mcp_server, tool
+from claude_agent_sdk import HookMatcher, tool
 
 from inoue.env import ME_LOWER
 from inoue.log import log
@@ -20,7 +20,6 @@ if TYPE_CHECKING:
         HookContext,
         HookInput,
         HookJSONOutput,
-        McpSdkServerConfig,
         SdkMcpTool,
     )
 
@@ -183,12 +182,6 @@ def shell_tool(
         return _result(out)
 
     return shell
-
-
-def server(
-    cwd: str, chat_id: int, session_id: str, allowed: Callable[[], bool]
-) -> McpSdkServerConfig:
-    return create_sdk_mcp_server(SERVER, tools=[shell_tool(cwd, chat_id, session_id, allowed)])
 
 
 def file_hook(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> HookMatcher:

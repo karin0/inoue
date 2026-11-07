@@ -281,6 +281,12 @@ resuming one session fork its transcript without an error. A session idle for
 most of the prompt cache's hour that does not wake compacts its messages while
 the cache still holds them and closes, so the next turn resumes from the summary, if the messages are
 large enough that reading them uncached would cost more than losing their detail.
+The `AiSession` table keeps when the idle period of each open session ends, with a
+digest of the system prompt, inoue's tools, the CLI's version and the model that
+the CLI resolves, which lead the context. A restart arms the period again while it lasts and the digest matches,
+so the cache may still hold the context, and otherwise leaves the session closed
+until its next turn. The `AiTask` table keeps only the tasks, since Claude lists
+and cancels them.
 Every compaction summarizes the chat under headings that inoue gives through a
 PreCompact hook in place of Claude Code's headings for coding, and the summary
 lists each answered message with its id, so a later turn can read the message

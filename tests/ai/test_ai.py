@@ -87,14 +87,16 @@ class FakeClient:
     or the prompt itself when it is a command. `/compact` compacts when
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
     when the context fills up. The context holds `tokens` of messages besides
-    `fixed` tokens of system prompt. Each turn reports `rate_limit` when it is
-    set. A `dead` client refuses every prompt, as the SDK does once the CLI
-    exits.'''
+    `fixed` tokens of system prompt, for a CLI of `version` that resolved
+    `model`. Each turn reports `rate_limit` when it is set. A `dead` client
+    refuses every prompt, as the SDK does once the CLI exits.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
     tokens = 0
     fixed = 0
+    version = '2.1.0'
+    model = 'claude-opus-5-5'
     compacts = True
     dead = False
     hook: ClassVar[Callable[[str], Awaitable[object]] | None] = None
@@ -169,10 +171,23 @@ class FakeClient:
             'totalTokens': total,
             'maxTokens': 1000,
             'percentage': total / 10,
+            'model': self.model,
         }
+
+    async def get_server_info(self) -> dict[str, object]:
+        return {'claude_code_version': self.version}
 
     async def disconnect(self):
         self.disconnected = True
+
+
+DIGEST = 'digest'
+
+
+def fake_options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+    '''Options whose digest tells the system prompt and whether the session
+    reacts, which differ between the session of a guest message and another.'''
+    return ClaudeAgentOptions(), f'{args[3]}, {args[8] is not None}'
 
 
 @pytest.fixture(autouse=True)
@@ -180,7 +195,7 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
     monkeypatch.setattr(ai, 'ClaudeSDKClient', FakeClient)
     monkeypatch.setattr(ai, 'CWD', str(tmp_path / 'ai'))
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
-    monkeypatch.setattr(ai, '_options', lambda *_: ClaudeAgentOptions())
+    monkeypatch.setattr(ai, '_options', fake_options)
     monkeypatch.setattr(ai, 'sessions', {})
     monkeypatch.setattr(FakeClient, 'gate', gate := asyncio.Event())
     monkeypatch.setattr(FakeClient, 'instances', instances := [])
@@ -531,10 +546,10 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
         _rich: object,
         react: object,
         *_: object,
-    ) -> ClaudeAgentOptions:
+    ) -> tuple[ClaudeAgentOptions, str]:
         prompts.append(prompt)
         reacts.append(react)
-        return ClaudeAgentOptions()
+        return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, '_options', options)
     rs, msg = guest('a')
@@ -794,7 +809,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
-        return ClaudeAgentOptions()
+        return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, '_options', options)
     return allowed
@@ -848,7 +863,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
-        return ClaudeAgentOptions()
+        return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, '_options', options)
     a = await ask_message('a')
@@ -893,7 +908,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
-        return ClaudeAgentOptions()
+        return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, '_options', options)
 
@@ -1045,7 +1060,7 @@ def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
 
 
 def test_every_turn_has_the_same_tools():
-    options = OPTIONS(
+    options, _ = OPTIONS(
         '/ai/chats/42',
         CHAT_ID,
         'sid',
@@ -1081,7 +1096,7 @@ def test_every_turn_has_the_same_tools():
 
 
 async def test_every_compaction_summarizes_the_chat():
-    options = OPTIONS(
+    options, _ = OPTIONS(
         '/ai/chats/42',
         CHAT_ID,
         'sid',
@@ -1270,7 +1285,7 @@ async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list
 async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
@@ -1283,9 +1298,9 @@ async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chat
 ):
     private: list[list[str]] = []
 
-    def options(*args: object) -> ClaudeAgentOptions:
+    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
         private.append([t.name for t in cast('list[SdkMcpTool]', args[-1])])
-        return ClaudeAgentOptions()
+        return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
     monkeypatch.setattr(ai, '_options', options)
@@ -1486,10 +1501,82 @@ async def test_a_compacted_private_session_closes_without_waking(
     (client,) = clients
     assert client.texts == ['a', '/compact']
     assert client.disconnected
+    assert not db.ai_idle_sessions()
     posts.assert_not_called()
 
     await owner('b')
     assert clients[1].options.resume == client.options.session_id
+
+
+async def restart(
+    monkeypatch: pytest.MonkeyPatch, *, ahead: int, cli: dict[str, str] | None = None
+):
+    '''Stops inoue and starts it again with the CLI that the attributes in `cli`
+    describe, after moving the stored idle timer of the only session to `ahead`
+    seconds from now.'''
+    await ai.stop()
+    [(chat_id, thread_id, at, digest)] = db.ai_idle_sessions()
+    assert at > time.time()
+    db.set_ai_idle(chat_id, thread_id, (int(time.time()) + ahead, digest))
+    monkeypatch.setattr(ai, 'sessions', {})
+    for name, value in (cli or {}).items():
+        monkeypatch.setattr(FakeClient, name, value)
+    await ai.start()
+
+
+async def test_a_restart_wakes_an_idle_private_session_at_its_time(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    await owner('a')
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    await restart(monkeypatch, ahead=1)
+    # The second client tells the CLI and resumes no session.
+    assert len(clients) == 2
+    assert clients[1].options.resume is None
+    await settle()
+    assert [c.texts for c in clients] == [['a'], [], ['wake']]
+    assert clients[2].options.resume == clients[0].options.session_id
+    assert all(c.disconnected for c in clients)
+    assert not db.ai_idle_sessions()
+
+
+async def test_a_restart_compacts_a_large_idle_session_at_its_time(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
+    await ask('a')
+    await restart(monkeypatch, ahead=1)
+    await settle()
+    assert [c.texts for c in clients] == [['a'], [], ['/compact']]
+    assert all(c.disconnected for c in clients)
+    assert not db.ai_idle_sessions()
+
+
+@pytest.mark.parametrize('guest_query', [None, 'guest'])
+@pytest.mark.parametrize(
+    ('ahead', 'cli', 'restored'),
+    [
+        (60, {}, True),
+        (60, {'version': '2.2.0'}, False),
+        (60, {'model': 'claude-sonnet-5-5'}, False),
+        (0, {}, False),
+    ],
+)
+async def test_a_restart_restores_an_idle_session_only_while_its_cache_may_hold(
+    monkeypatch: pytest.MonkeyPatch,
+    guest_query: str | None,
+    ahead: int,
+    cli: dict[str, str],
+    restored: bool,
+):
+    rs, msg = guest('a')
+    msg.guest_query_id = guest_query
+    await handle_ai(rs, msg, 'a')
+    await restart(monkeypatch, ahead=ahead, cli=cli)
+    assert ((CHAT_ID, 0) in ai.sessions) == restored
+    assert len(db.ai_idle_sessions()) == restored
+    await ai.stop()
 
 
 async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
@@ -1541,9 +1628,9 @@ def schedule(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict], Awaitable[dict
     '''Calls the schedule tool of the private chat.'''
     tools: dict[str, SdkMcpTool] = {}
 
-    def options(*args: object) -> ClaudeAgentOptions:
+    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
         tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[-1]))
-        return ClaudeAgentOptions()
+        return ClaudeAgentOptions(), DIGEST
 
     async def call(args: dict) -> dict:
         # The SDK returns an exception of a tool as an error.
