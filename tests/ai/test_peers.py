@@ -150,6 +150,22 @@ async def test_a_revoked_grant_is_asked_for_again(owner: Owner):
     call.cancel()
 
 
+async def test_the_grant_of_a_forum_without_a_topic_says_that_it_covers_every_topic(
+    owner: Owner,
+):
+    client = MagicMock(get_messages=AsyncMock(return_value=[]))
+    read = tools(client)['read']
+    client.get_entity.return_value = User(
+        9, first_name='Over', username='over_bot', bot_forum_view=True
+    )
+    call = asyncio.ensure_future(read.handler({'chat': 'over_bot'}))
+    await until(lambda: owner.requests)
+    assert owner.requests[0].text == (
+        'Inoue asks to read and post as you in Over (@over_bot), all of its topics.'
+    )
+    call.cancel()
+
+
 def in_topic(m: MagicMock, header: MessageReplyHeader) -> MagicMock:
     m.reply_to = header
     return m

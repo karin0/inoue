@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 from claude_agent_sdk import tool
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telethon.tl.functions.messages import GetForumTopicsRequest
-from telethon.tl.types import ForumTopic
+from telethon.tl.types import ForumTopic, User
 from telethon.utils import get_display_name, get_peer_id
 
 from bot import bot, callback_query
@@ -109,9 +109,13 @@ class Peers:
         name = visible(get_display_name(entity))
         if username := getattr(entity, 'username', None):
             name += f' (@{username})'
-        text = f'{bot.bot.first_name} asks to read and post as you in {name}' + (
-            f', topic {topic}.' if topic else '.'
-        )
+        if topic:
+            name += f', topic {topic}'
+        elif getattr(entity, 'forum', False) or (
+            isinstance(entity, User) and entity.bot_forum_view
+        ):
+            name += ', all of its topics'
+        text = f'{bot.bot.first_name} asks to read and post as you in {name}.'
         n = next(_numbers)
         _requests[n] = answer = asyncio.get_running_loop().create_future()
         m = await bot.send_message(
