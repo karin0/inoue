@@ -164,9 +164,12 @@ one media with an `InputMedia` type, and it shows a sticker as a photo.
 
 Each chat or topic has one session, recorded in the `AiSession` table, and the
 guest messages of a chat share one. The sessions of the private chat of
-`USER_ID` with the bot run in `AI_CWD`, and those of another chat run in
+`USER_ID` with the bot run in `AI_CWD` by default, and those of another chat run in
 `AI_CWD/chats/<chat id>`, so that a turn without the shell reaches only the
-files of its own chat. Sent in the chat, `/clear` starts a new session, `/compact` compacts
+files of its own chat. Sent in the chat, `/clear` starts a new session in the
+directory of the session it ends, or in the private chat of `USER_ID` in the
+directory that follows the command, absolute or relative to `AI_CWD`, which
+`AiSession` keeps for the topic. `/compact` compacts
 its context at once and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI. The session runs in Claude Code's restricted mode, which loads no

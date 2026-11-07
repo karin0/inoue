@@ -261,10 +261,12 @@ def test_a_grant_of_a_topic_covers_only_that_topic_and_one_of_the_chat_every_top
 
 def test_clearing_a_session_drops_its_grants():
     sid = str(uuid.uuid4())
-    db.add_ai_session(1, 2, sid)
+    db.add_ai_session(1, 2, sid, '/ai')
     db.add_ai_grant(sid, 9, 0)
-    db.delete_ai_session(1, 2)
+    assert db.clear_ai_session(1, 2, '/ai')
     assert not db.has_ai_grant(sid, 9, 0)
+    assert db.get_ai_session(1, 2) == (None, '/ai', None)
+    assert not db.clear_ai_session(1, 2, '/ai')
 
 
 async def test_post_returns_the_replies_once_the_chat_is_quiet(monkeypatch: pytest.MonkeyPatch):

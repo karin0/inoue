@@ -38,6 +38,7 @@ from telegram.error import RetryAfter, TelegramError
 from bot import (
     EditHandle,
     MediaPayload,
+    MessageArg,
     Responder,
     bot,
     command,
@@ -709,20 +710,19 @@ class Session:
         '_left',
     )
 
-    def __init__(self, cwd: str, key: Key, *, guest: bool):
+    def __init__(self, key: Key, *, guest: bool):
+        sid, cwd, _ = db.get_ai_session(*key) or (None, workdir(key[0]), None)
         os.makedirs(cwd, exist_ok=True)
         self._cwd = cwd
         self._key = key
         self._now: _Turn | None = None
         # The turns without a message of `USER_ID` that may still run.
         self._left = UNATTENDED_TURNS
-        if (row := db.get_ai_session(*key)) is None:
+        # The session that the next client resumes once it has a transcript.
+        self._resume = sid
+        if sid is None:
             sid = str(uuid.uuid4())
-            db.add_ai_session(*key, sid)
-            self._resume = False
-        else:
-            sid, _ = row
-            self._resume = True
+            db.add_ai_session(*key, sid, cwd)
         self._id = sid
         self._history = history = _history(*key)
         # Only `USER_ID` reads the answers in its private chat with the bot.
@@ -761,8 +761,8 @@ class Session:
         latest = max(shown)
 
         async def turn(client: ClaudeSDKClient):
-            # `/clear` may have deleted the row while this turn waited.
-            last = row[1] if (row := db.get_ai_session(*self._key)) is not None else None
+            # `/clear` may have cleared the row while this turn waited.
+            last = row[2] if (row := db.get_ai_session(*self._key)) is not None else None
             known = await self.known()
             fields = known.trim(prompt)
             if (r := cast('Fields | None', prompt.get('reply_to'))) is not None:
@@ -932,7 +932,7 @@ class Session:
         if at <= time.time():
             return None
         for guest in (False, True):
-            s = cls(workdir(key[0]), key, guest=guest)
+            s = cls(key, guest=guest)
             if s._idle_digest(cli) == digest:
                 s._digest = digest
                 s._arm_idle(at)
@@ -958,9 +958,11 @@ class Session:
 
     async def _connect(self) -> ClaudeSDKClient:
         if (client := self._client) is None:
-            resume, session_id = (self._id, None) if self._resume else (None, self._id)
+            resume = self._resume
             client = ClaudeSDKClient(
-                dataclasses.replace(self._options, resume=resume, session_id=session_id)
+                dataclasses.replace(
+                    self._options, resume=resume, session_id=None if resume else self._id
+                )
             )
             async with asyncio.timeout(CONNECT_SECS):
                 await client.connect()
@@ -968,7 +970,7 @@ class Session:
             self._client = client
             # The transcript exists from the first prompt on, and the CLI refuses
             # to create it again under the same id.
-            self._resume = True
+            self._resume = self._id
         return client
 
     async def _expire(self, at: float):
@@ -1091,9 +1093,14 @@ async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: b
     return prompt
 
 
+def _stored(k: Key) -> str | None:
+    '''The id of the session of `k` that inoue has started.'''
+    return None if (row := db.get_ai_session(*k)) is None else row[0]
+
+
 def _load(k: Key, *, guest: bool) -> Session:
     if (s := sessions.get(k)) is None:
-        s = sessions[k] = Session(workdir(k[0]), k, guest=guest)
+        s = sessions[k] = Session(k, guest=guest)
     return s
 
 
@@ -1101,7 +1108,7 @@ def _session(msg: Message, *, create: bool) -> Session | None:
     '''The session that answers `msg`, whose system prompt and tools the message
     that loads it decides.'''
     k = key(msg)
-    if not (k in sessions or create or db.get_ai_session(*k) is not None):
+    if not (k in sessions or create or _stored(k) is not None):
         return None
     return _load(k, guest=msg.guest_query_id is not None)
 
@@ -1203,25 +1210,45 @@ async def handle_mode(rs: Responder, msg: Message):
     await rs.reply_cached(f'AI mode is {"on" if on else "off"}.')
 
 
+def _directory(msg: Message, arg: str) -> str:
+    '''The directory of `arg`, absolute or relative to `CWD`, where a session of
+    the private chat of `USER_ID` may run. A session of another chat keeps to
+    its own directory, which bounds the files that its members can reach.'''
+    if msg.chat_id != USER_ID:
+        raise ValueError('Only the private chat moves a session to another directory.')
+    assert CWD is not None
+    if not os.path.isdir(path := os.path.abspath(os.path.join(CWD, os.path.expanduser(arg)))):
+        raise ValueError(f'No directory: {path}')
+    return path
+
+
 @command
-async def handle_clear(rs: Responder, msg: Message):
-    cleared = db.delete_ai_session(*(k := key(msg)))
+async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
+    k = key(msg)
+    if arg:
+        try:
+            cwd = _directory(msg, arg)
+        except ValueError as e:
+            return await rs.reply_cached(str(e))
+    elif (row := db.get_ai_session(*k)) is not None:
+        cwd = row[1]
+    else:
+        return await rs.reply_cached('No session to clear.')
+    cleared = db.clear_ai_session(*k, cwd)
     if (s := sessions.pop(k, None)) is not None:
         create_task(s.retire())
-    await rs.reply_cached('Cleared the session.' if cleared else 'No session to clear.')
+    text = 'Cleared the session.' if cleared else 'No session to clear.'
+    await rs.reply_cached(f'{text} The next one runs in {cwd}.' if arg else text)
 
 
 @command
 async def handle_session(rs: Responder, msg: Message):
-    if (row := db.get_ai_session(*key(msg))) is None:
+    if (row := db.get_ai_session(*key(msg))) is None or (sid := row[0]) is None:
         return await rs.reply_cached('No session in this chat.')
-    sid, _ = row
     # The CLI finds a session by the directory it ran in, and a fork leaves
     # the transcript that inoue resumes untouched.
     await rs.reply_cached(
-        *pre_block(
-            f'cd {shlex.quote(workdir(msg.chat_id))} && claude --resume {sid} --fork-session'
-        )
+        *pre_block(f'cd {shlex.quote(row[1])} && claude --resume {sid} --fork-session')
     )
 
 

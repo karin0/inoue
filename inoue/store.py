@@ -60,7 +60,8 @@ class DataStore:
                 CREATE TABLE IF NOT EXISTS AiSession (
                     chat_id         INTEGER NOT NULL,
                     thread_id       INTEGER NOT NULL,
-                    session_id      TEXT    NOT NULL,
+                    session_id      TEXT,
+                    cwd             TEXT    NOT NULL,
                     last_message_id INTEGER,
                     idle_at         INTEGER,
                     idle_digest     TEXT,
@@ -301,20 +302,25 @@ class DataStore:
                 self.conn.execute('DELETE FROM Media WHERE id = ?;', (id,))
         return row
 
-    def get_ai_session(self, chat_id: int, thread_id: int) -> tuple[str, int | None] | None:
-        '''The session id and the message its last turn answered.'''
+    def get_ai_session(
+        self, chat_id: int, thread_id: int
+    ) -> tuple[str | None, str, int | None] | None:
+        '''The session id, the directory that the session runs in and the message
+        its last turn answered, where a cleared session keeps only its directory.'''
         cursor = self.conn.execute(
-            '''SELECT session_id, last_message_id FROM AiSession
+            '''SELECT session_id, cwd, last_message_id FROM AiSession
                WHERE chat_id = ? AND thread_id = ?;''',
             (chat_id, thread_id),
         )
         return cursor.fetchone()
 
-    def add_ai_session(self, chat_id: int, thread_id: int, session_id: str):
+    def add_ai_session(self, chat_id: int, thread_id: int, session_id: str, cwd: str):
         with self.conn:
             self.conn.execute(
-                'INSERT INTO AiSession (chat_id, thread_id, session_id) VALUES (?, ?, ?);',
-                (chat_id, thread_id, session_id),
+                '''INSERT INTO AiSession (chat_id, thread_id, session_id, cwd)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT DO UPDATE SET session_id = excluded.session_id;''',
+                (chat_id, thread_id, session_id, cwd),
             )
 
     def set_ai_last_message(self, chat_id: int, thread_id: int, message_id: int):
@@ -344,8 +350,9 @@ class DataStore:
                WHERE idle_at IS NOT NULL;'''
         ).fetchall()
 
-    def delete_ai_session(self, chat_id: int, thread_id: int) -> bool:
-        '''Deletes the session along with its grants.'''
+    def clear_ai_session(self, chat_id: int, thread_id: int, cwd: str) -> bool:
+        '''Ends the session along with its grants, and leaves `cwd` for the next
+        one. Returns whether a session ended.'''
         with self.conn:
             self.conn.execute(
                 '''DELETE FROM AiGrant WHERE session_id IN (
@@ -353,10 +360,16 @@ class DataStore:
                    );''',
                 (chat_id, thread_id),
             )
-            r = self.conn.execute(
-                'DELETE FROM AiSession WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
+            ended = self.conn.execute(
+                '''SELECT 1 FROM AiSession
+                   WHERE chat_id = ? AND thread_id = ? AND session_id IS NOT NULL;''',
+                (chat_id, thread_id),
+            ).fetchone()
+            self.conn.execute(
+                'INSERT OR REPLACE INTO AiSession (chat_id, thread_id, cwd) VALUES (?, ?, ?);',
+                (chat_id, thread_id, cwd),
             )
-            return r.rowcount > 0
+            return ended is not None
 
     def has_ai_grant(self, session_id: str, chat_id: int, topic_id: int) -> bool:
         '''Whether the session may use the topic, where a grant of topic 0 covers

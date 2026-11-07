@@ -263,6 +263,10 @@ def answer(rs: FakeResponder) -> object:
     return rs.output[-1]
 
 
+def first_cwd() -> str:
+    return f'{ai.CWD}/chats/{CHAT_ID}'
+
+
 def stored_session() -> str | None:
     return None if (row := db.get_ai_session(CHAT_ID, 0)) is None else row[0]
 
@@ -347,9 +351,9 @@ async def test_clear_retires_a_session_after_its_queued_turns(clients: list[Fake
     old = stored_session()
 
     rs, msg = guest('/clear')
-    await handle_clear(rs, msg)
+    await handle_clear(rs, msg, '')
     assert rs.replies == [('Cleared the session.', None, None)]
-    assert db.get_ai_session(CHAT_ID, 0) is None
+    assert stored_session() is None
     fresh = asyncio.create_task(ask('b'))
     await asyncio.sleep(0)
     assert not clients[0].disconnected
@@ -669,7 +673,7 @@ async def test_an_album_comes_to_one_turn_about_its_first_message(
     ]
     assert answer(first) == 'answer to look'
     assert second.replies == third.replies == []
-    assert db.get_ai_session(CHAT_ID, 0) == (stored_session(), t.message_id)
+    assert db.get_ai_session(CHAT_ID, 0) == (stored_session(), first_cwd(), t.message_id)
 
 
 async def test_missed_leaves_out_the_message_that_reply_to_holds(
@@ -740,7 +744,7 @@ async def test_a_cleared_session_misses_nothing_in_its_first_turn(
     monkeypatch.setattr(ai, 'mtproto', mtproto := FakeMtproto())
     await ask_message('a')
     rs, msg = guest('/clear')
-    await handle_clear(rs, msg)
+    await handle_clear(rs, msg, '')
     await ask_message('b')
     assert 'missed' not in json.loads(clients[1].prompts[0])
     assert mtproto.calls == []
@@ -1193,7 +1197,7 @@ def test_a_shell_turn_reads_the_chat_on_request_only_outside_the_private_chat(
 
 async def test_clear_without_a_session_says_so(clients: list[FakeClient]):
     rs, msg = guest('/clear')
-    await handle_clear(rs, msg)
+    await handle_clear(rs, msg, '')
     assert rs.replies == [('No session to clear.', None, None)]
 
 
@@ -1326,7 +1330,7 @@ async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list
     rs, msg = guest('/session')
     await handle_session(rs, msg)
     sid = stored_session()
-    cwd = f'{ai.CWD}/chats/{CHAT_ID}'
+    cwd = first_cwd()
     assert rs.replies == [
         (f'```\ncd {cwd} && claude --resume {sid} --fork-session```', 'MarkdownV2', None)
     ]
@@ -1437,6 +1441,47 @@ async def test_ai_mode_stays_off_in_a_group_and_for_a_guest_message(guest_query_
     await handle_mode(rs, msg)
     assert not db.is_ai_chat(CHAT_ID, 0)
     assert rs.replies[0][0] == 'AI mode works only in a private chat or a supergroup.'
+
+
+async def test_clear_moves_the_next_session_of_a_topic_to_a_directory(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
+):
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
+    (tmp_path / 'repo').mkdir()
+    for text, thread in (('a', 3), ('b', 4)):
+        rs, msg = owner_chat(text, thread)
+        await handle_ai(rs, msg, text)
+    rs, msg = owner_chat('/clear ../repo', 3)
+    await handle_clear(rs, msg, '../repo')
+    assert rs.replies == [
+        (f'Cleared the session. The next one runs in {tmp_path}/repo.', None, None)
+    ]
+    # The directory outlives a later `/clear` without one.
+    for text in ('/clear', 'c'):
+        rs, msg = owner_chat(text, 3)
+        await (handle_clear(rs, msg, '') if text == '/clear' else handle_ai(rs, msg, text))
+    rs, msg = owner_chat('d', 4)
+    await handle_ai(rs, msg, 'd')
+    assert [(c.texts, c.options.cwd) for c in clients] == [
+        (['a'], ai.CWD),
+        (['b', 'd'], ai.CWD),
+        (['c'], f'{tmp_path}/repo'),
+    ]
+    assert clients[2].options.resume is None
+
+
+async def test_clear_takes_only_an_existing_directory_of_the_private_chat(
+    clients: list[FakeClient],
+):
+    rs, msg = owner_chat('/clear nowhere')
+    await handle_clear(rs, msg, 'nowhere')
+    rs2, msg = guest('/clear /')
+    await handle_clear(rs2, msg, '/')
+    assert rs.replies + rs2.replies == [
+        (f'No directory: {ai.CWD}/nowhere', None, None),
+        ('Only the private chat moves a session to another directory.', None, None),
+    ]
+    assert db.get_ai_session(USER_ID, 0) is db.get_ai_session(CHAT_ID, 0) is None
 
 
 async def test_each_topic_has_its_own_session(clients: list[FakeClient]):
