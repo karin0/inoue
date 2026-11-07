@@ -172,10 +172,10 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
     @tool(
         'stickers',
         'Without arguments, list the sticker packs that you saved. With the `name` of a '
-        'pack, such as the `pack` of a sticker, list its stickers, each with its number, '
-        'emoji and note, and show them as a grid of images, each with its number, or '
-        'only list them with `text_only`. With `save`, save the pack when it is true, or '
-        'remove it from the saved packs when it is false, without showing it. With a '
+        'pack, such as the `pack` of a sticker, list its stickers and show them as a grid '
+        'of images, or only list them with `text_only`. With `save`, save the pack when '
+        'it is true, or remove it from the saved packs when it is false, without showing '
+        'it. With a '
         '`note` and either a `sticker` as `<pack>/<number>` or the `message_id` of a '
         'message with a sticker, write a note that describes the sticker, in place of its '
         'earlier one, and with a `query`, find the stickers whose notes hold it.',
