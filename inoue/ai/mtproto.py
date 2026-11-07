@@ -128,6 +128,8 @@ def _describe(m: Message, pack: str | None) -> Fields:
         fields['content'] = raw(m.media.to_dict())
     if m.action is not None:
         fields['action'] = raw(m.action.to_dict())
+    if m.rich_message is not None:
+        fields['rich'] = raw(m.rich_message.to_dict())
     if m.message:
         fields['text'] = visible(m.message)
     return fields

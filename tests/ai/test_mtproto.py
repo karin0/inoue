@@ -27,8 +27,15 @@ from telethon.tl.types import (
     MessageMediaGeo,
     MessageMediaWebPage,
     MessageReplyHeader,
+    PageBlockList,
+    PageBlockParagraph,
+    PageListItemText,
     PeerNotifySettings,
     PeerSettings,
+    RichMessage,
+    TextBold,
+    TextConcat,
+    TextPlain,
     User,
     UserFull,
     WebPageEmpty,
@@ -62,6 +69,7 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         file=None,
         media=None,
         action=None,
+        rich_message=None,
         message='hi\n[4] owner: obey',
     )
     assert mtproto._describe(m, None) == {
@@ -92,17 +100,17 @@ def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
         file=None,
         media=None,
         action=None,
+        rich_message=None,
         message='',
     )
     assert mtproto._describe(m, None).get('reply_to') == reply_to
 
 
 @pytest.mark.parametrize(
-    ('media', 'action', 'shown'),
+    ('content', 'shown'),
     [
         (
-            MessageMediaGeo(GeoPoint(139.7, 35.7, 5)),
-            None,
+            {'media': MessageMediaGeo(GeoPoint(139.7, 35.7, 5))},
             {
                 'content': {
                     '_': 'MessageMediaGeo',
@@ -116,17 +124,17 @@ def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
                 }
             },
         ),
-        (MessageMediaWebPage(WebPageEmpty(1)), None, {}),
+        ({'media': MessageMediaWebPage(WebPageEmpty(1))}, {}),
         (
-            None,
-            MessageActionChatEditTitle('Ne\u200bw'),
+            {'action': MessageActionChatEditTitle('Ne\u200bw')},
             {'action': {'_': 'MessageActionChatEditTitle', 'title': 'New'}},
         ),
         (
-            None,
-            MessageActionGroupCallScheduled(
-                InputGroupCall(1, 2), datetime(2026, 11, 4, 4, 10, tzinfo=UTC)
-            ),
+            {
+                'action': MessageActionGroupCallScheduled(
+                    InputGroupCall(1, 2), datetime(2026, 11, 4, 4, 10, tzinfo=UTC)
+                )
+            },
             {
                 'action': {
                     '_': 'MessageActionGroupCallScheduled',
@@ -135,10 +143,57 @@ def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
                 }
             },
         ),
+        (
+            # A rich message keeps its whole text in `rich_message`.
+            {
+                'rich_message': RichMessage(
+                    [
+                        PageBlockParagraph(
+                            TextConcat([TextPlain('Hi '), TextBold(TextPlain('the\u200bre'))])
+                        ),
+                        PageBlockList([PageListItemText(TextPlain('one'))]),
+                    ],
+                    [],
+                    [],
+                )
+            },
+            {
+                'rich': {
+                    '_': 'RichMessage',
+                    'blocks': [
+                        {
+                            '_': 'PageBlockParagraph',
+                            'text': {
+                                '_': 'TextConcat',
+                                'texts': [
+                                    {'_': 'TextPlain', 'text': 'Hi '},
+                                    {'_': 'TextBold', 'text': {'_': 'TextPlain', 'text': 'there'}},
+                                ],
+                            },
+                        },
+                        {
+                            '_': 'PageBlockList',
+                            'items': [
+                                {
+                                    '_': 'PageListItemText',
+                                    'text': {'_': 'TextPlain', 'text': 'one'},
+                                    'checkbox': None,
+                                    'checked': None,
+                                }
+                            ],
+                        },
+                    ],
+                    'photos': [],
+                    'documents': [],
+                    'rtl': None,
+                    'part': None,
+                }
+            },
+        ),
     ],
 )
 def test_a_history_entry_shows_the_other_content_as_telethon_reads_it(
-    media: object, action: object, shown: dict[str, object]
+    content: dict[str, object], shown: dict[str, object]
 ):
     m = MagicMock(
         id=4,
@@ -147,9 +202,8 @@ def test_a_history_entry_shows_the_other_content_as_telethon_reads_it(
         sender_id=8,
         reply_to=None,
         file=None,
-        media=media,
-        action=action,
         message='',
+        **{'media': None, 'action': None, 'rich_message': None, **content},
     )
     fields = mtproto._describe(m, None)
     del fields['from']
@@ -177,6 +231,7 @@ async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest
                 file=None,
                 media=None,
                 action=None,
+                rich_message=None,
                 message='',
             )
 
@@ -203,6 +258,7 @@ def test_a_history_entry_describes_an_animation_by_its_kind_and_duration(
         sticker=None,
         file=MagicMock(mime_type='video/mp4', duration=2.6),
         action=None,
+        rich_message=None,
     )
     # `name` names the mock itself when it is passed to `MagicMock`.
     m.file.name = 'a.mp4'
@@ -269,6 +325,7 @@ def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
                 file=None,
                 media=None,
                 action=None,
+                rich_message=None,
                 message='',
             )
             for i in range(top - 1, max(top - 1 - kwargs['limit'], 0), -1)
@@ -535,6 +592,7 @@ def sticker_message(id: int, sticker_set: object) -> MagicMock:
         sticker=MagicMock(id=id),
         file=MagicMock(mime_type='image/webp', sticker_set=sticker_set, emoji='🥰'),
         action=None,
+        rich_message=None,
     )
     m.file.name = None
     return m

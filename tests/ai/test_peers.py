@@ -32,6 +32,7 @@ def message(id: int, text: str, edited: int | None = None) -> MagicMock:
         file=None,
         media=None,
         action=None,
+        rich_message=None,
         message=text,
     )
 
