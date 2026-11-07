@@ -1092,6 +1092,11 @@ def test_claude_code_gets_the_ai_env(monkeypatch: pytest.MonkeyPatch):
     assert ai._cli_options('/ai').env == {'GIT_CONFIG_GLOBAL': '/app/gitconfig'}
 
 
+def test_claude_code_gets_the_settings_of_the_deployment(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ai, 'SETTINGS', '/app/settings.json')
+    assert ai._cli_options('/ai/chats/42').settings == '/app/settings.json'
+
+
 def test_every_turn_has_the_same_tools():
     options, _ = OPTIONS(
         '/ai/chats/42',
@@ -1124,7 +1129,6 @@ def test_every_turn_has_the_same_tools():
     assert file_hook.matcher == 'Read|Write|Edit'
     assert transcript_hook.matcher == 'mcp__telegram__transcript'
     assert options.add_dirs == ['/']
-    assert options.settings == f'{ai.CWD}/.claude/settings.json'
     # A tool result appears twice in a line, with its image in base64.
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
 

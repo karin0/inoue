@@ -77,6 +77,9 @@ CLAUDE = shutil.which('claude')
 # inoue shows Claude the paths under this directory, and Claude runs in it,
 # while `/session` prints it for a shell that runs anywhere.
 CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd)
+# The CLI runs in the directory of each session, which a relative path would
+# depend on.
+SETTINGS = None if (f := os.environ.get('AI_SETTINGS')) is None else os.path.abspath(f)
 
 
 def workdir(chat_id: int) -> str:
@@ -316,14 +319,12 @@ def _options(
 def _cli_options(cwd: str) -> ClaudeAgentOptions:
     '''The options that decide the CLI that runs in `cwd` and the model that it
     resolves, which every session shares.'''
-    assert CWD is not None
     return ClaudeAgentOptions(
         cli_path=CLAUDE,
         cwd=cwd,
-        # The settings run the owner's hooks, which `--restricted` keeps along
-        # with the settings passed here while it ignores every settings and
-        # `CLAUDE.md` file that it would find by itself.
-        settings=str(Path(CWD, '.claude', 'settings.json')),
+        # `--restricted` ignores every settings and `CLAUDE.md` file that the CLI
+        # would find by itself, and keeps the settings passed here.
+        settings=SETTINGS,
         extra_args={'restricted': None},
         env=dict(AI_ENV),
     )

@@ -170,9 +170,8 @@ files of its own chat. Sent in the chat, `/clear` starts a new session, `/compac
 its context at once and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI. The session runs in Claude Code's restricted mode, which loads no
-settings or `CLAUDE.md` file by itself, and inoue passes it
-`AI_CWD/.claude/settings.json` so that the hooks there can record the session
-for `USER_ID` to audit. Its tools search and fetch the web, read and search the
+settings or `CLAUDE.md` file by itself, and inoue passes it the settings file
+of `AI_SETTINGS`, whose hooks can record the session for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read files with Claude Code's Read tool, write files with its Write and
 Edit tools, and run commands through
 `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
@@ -280,7 +279,11 @@ exits. A command finds the ID of its session, which `claude --resume` takes, in
 ran it.
 
 inoue must be the only process that resumes a session, since two processes
-resuming one session fork its transcript without an error. A session idle for
+resuming one session fork its transcript without an error. A session also
+resumes only while its transcript lasts, and every start of a CLI that shares
+the configuration directory deletes the transcripts older than
+`cleanupPeriodDays` of its settings, 30 days by default, after which each turn
+of the session fails until `/clear`. A session idle for
 most of the prompt cache's hour that does not wake compacts its messages while
 the cache still holds them and closes, so the next turn resumes from the summary, if the messages are
 large enough that reading them uncached would cost more than losing their detail.
@@ -344,7 +347,8 @@ reaches inoue some other way than its starting environment.
 | `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |
 | `DOC_OVERRIDE_DIR`, `DOC_SEARCH_PATH` | file lookup for documents, the second colon-separated |
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
-| `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude and must hold `.claude/settings.json` |
+| `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude |
+| `AI_SETTINGS` | a Claude Code settings file for every session, such as its hooks |
 | `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
 | `AI_PRE_COMPACT_PROMPT_FILE` | a text file of the instructions of each `pre-compact` turn |
 | `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID` |
