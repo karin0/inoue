@@ -344,6 +344,11 @@ LOCATION = {'latitude': 35.7, 'longitude': 139.7}
             },
         ),
         ({'new_chat_title': 'Ne\u200bw'}, {'new_chat_title': 'New'}),
+        # PTB keeps the fields that it does not know in `api_kwargs`.
+        (
+            {'rich_message': {'blocks': [{'type': 'paragraph', 'text': 'H\u200bi'}]}},
+            {'rich': {'blocks': [{'type': 'paragraph', 'text': 'Hi'}]}},
+        ),
     ],
 )
 def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
@@ -425,6 +430,12 @@ STICKER = {
     'set_name': 'cats_by_bot',
     'emoji': '🥰',
 }
+
+
+async def test_the_history_keeps_a_rich_message_that_the_bot_sent():
+    rich = {'blocks': [{'type': 'paragraph', 'text': 'Hi'}]}
+    respond(message(2, sender=BOT, rich_message=rich))
+    assert [e.get('rich') for e in await read({})] == [rich]
 
 
 async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Path):

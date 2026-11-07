@@ -89,6 +89,7 @@ def blank(msg: MagicMock):
         setattr(msg, t, None)
     msg.photo = ()
     msg.caption = msg.media_group_id = None
+    msg.api_kwargs = {}
     # A mock's class belongs to that mock alone.
     type(msg).effective_attachment = property(
         lambda m: next((v for t in MessageAttachmentType if (v := getattr(m, t))), None)

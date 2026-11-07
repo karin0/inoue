@@ -156,6 +156,9 @@ def describe(m: Message, text: str) -> Fields:
     for t in MessageType:
         if t not in _SHOWN and (v := getattr(m, t)):
             fields[t.value] = raw(_dict(v))
+    # python-telegram-bot lacks `rich_message` of Bot API 10.1.
+    if (rich := m.api_kwargs.get('rich_message')) is not None:
+        fields['rich'] = raw(rich)
     return fields
 
 
