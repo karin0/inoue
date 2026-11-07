@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from claude_agent_sdk import HookContext, HookInput
 
 SID = '00000000-0000-4000-8000-000000000000'
+FORK = '00000000-0000-4000-8000-000000000001'
 
 
 def entries() -> tuple[tuple[str, object], ...]:
@@ -41,13 +42,21 @@ def entries() -> tuple[tuple[str, object], ...]:
     )
 
 
-async def search(tmp_path: Path, args: TranscriptArgs) -> list[dict[str, Any]]:
+async def search(tmp_path: Path, args: TranscriptArgs, reported: str = SID) -> list[dict[str, Any]]:
+    '''Searches the transcript of `SID` from a session whose hook reports the
+    transcript of `reported`.'''
     write(tmp_path, str(tmp_path), SID, *entries())
     [path] = (tmp_path / 'projects').glob(f'*/{SID}.jsonl')
-    t = Transcript()
+    t = Transcript(SID)
     [hook] = t.hook().hooks
     await hook(
-        cast('HookInput', {'hook_event_name': 'PreToolUse', 'transcript_path': str(path)}),
+        cast(
+            'HookInput',
+            {
+                'hook_event_name': 'PreToolUse',
+                'transcript_path': str(path.with_name(f'{reported}.jsonl')),
+            },
+        ),
         None,
         cast('HookContext', {}),
     )
@@ -77,6 +86,11 @@ async def test_a_search_reads_the_prompts_and_the_summary(tmp_path: Path):
     assert [(e['n'], e['kind']) for e in found] == [(0, 'prompt'), (4, 'summary'), (5, 'prompt')]
 
 
+async def test_a_fork_without_a_transcript_searches_the_one_of_its_session(tmp_path: Path):
+    found = await search(tmp_path, {'pattern': 'continued', 'context': 0}, FORK)
+    assert [(e['n'], e['kind']) for e in found] == [(4, 'summary')]
+
+
 async def test_a_search_stops_at_its_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(transcript, 'MATCH_LIMIT', 2)
     found = await search(tmp_path, {'pattern': '.', 'context': 0})
@@ -89,4 +103,4 @@ async def test_a_bad_pattern_says_so(tmp_path: Path):
 
 
 def test_the_hook_runs_only_before_the_tool():
-    assert re.fullmatch(Transcript().hook().matcher or '', 'mcp__telegram__transcript')
+    assert re.fullmatch(Transcript(SID).hook().matcher or '', 'mcp__telegram__transcript')

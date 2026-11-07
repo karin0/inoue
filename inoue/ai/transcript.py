@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 
+from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import HookMatcher, tool
@@ -62,7 +63,7 @@ def _cut(text: str, at: int) -> str:
     return f'{"…" if start else ""}{text[start:end]}{"…" if end < len(text) else ""}'
 
 
-def search(path: str, pattern: re.Pattern[str], context: int) -> list[Fields]:
+def search(path: Path, pattern: re.Pattern[str], context: int) -> list[Fields]:
     '''The entries that match `pattern`, each with `context` entries on either
     side, in their order, where `n` numbers every entry of the transcript.'''
     with open(path, encoding='utf-8') as f:
@@ -84,19 +85,23 @@ def search(path: str, pattern: re.Pattern[str], context: int) -> list[Fields]:
 
 
 class Transcript:
-    '''The transcript of one session. The CLI tells a hook the path of the
-    transcript, so a hook on the tool records it before the tool runs.'''
+    '''The transcript of the session `session_id`. The CLI tells a hook the path
+    of the transcript, so a hook on the tool records it before the tool runs. A
+    fork of the session reports the path of its own transcript, which the CLI
+    keeps in the same directory, since every session of a working directory
+    shares one.'''
 
-    __slots__ = ('_path',)
+    __slots__ = ('_name', '_path')
 
-    def __init__(self):
-        self._path: str | None = None
+    def __init__(self, session_id: str):
+        self._name = f'{session_id}.jsonl'
+        self._path: Path | None = None
 
     def hook(self) -> HookMatcher:
         async def record(
             input: HookInput, _tool_use_id: str | None, _context: HookContext
         ) -> HookJSONOutput:
-            self._path = input['transcript_path']
+            self._path = Path(input['transcript_path']).with_name(self._name)
             return {}
 
         return HookMatcher(matcher=TOOL, hooks=[record])

@@ -182,7 +182,8 @@ and react to a message with an emoji.
 Through `inoue/ai/transcript.py`, they search the session's own transcript,
 which keeps the tool results that a compaction leaves out of the context. The
 CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
-records it. The `AiStickerPack` table keeps the packs that Claude saves for
+records its directory, which every session of one working directory shares, and
+a fork of the session searches the session's transcript. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat, and `AiStickerNote` keeps the note that Claude writes about a sticker
 by the sticker's unique id and pack, which the stickers tool searches or lists for a pack. A prompt or the history gives a sticker with its number in its pack and its note, and fetches the pack again for every listing, since a pack's stickers can change. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,

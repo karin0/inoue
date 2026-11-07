@@ -265,7 +265,7 @@ def _options(
     chat_tools += private
     if react is not None:
         chat_tools.append(react_tool(chat_id, react))
-    transcript = Transcript()
+    transcript = Transcript(session_id)
     hosted: dict[str, list[Tool]] = {
         shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, shell_allowed)],
         SERVER: [
