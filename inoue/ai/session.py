@@ -33,7 +33,7 @@ from claude_agent_sdk import (
     get_session_messages,
 )
 from claude_agent_sdk import Message as Event
-from telegram import Message, ReplyParameters
+from telegram import CallbackQuery, Message, ReplyParameters
 from telegram.constants import ChatAction, ChatType, MessageLimit, ReactionEmoji
 from telegram.error import RetryAfter, TelegramError
 
@@ -43,6 +43,7 @@ from bot import (
     MessageArg,
     Responder,
     bot,
+    callback_query,
     command,
     create_task,
     send_rich,
@@ -56,12 +57,22 @@ from inoue.text import pre_block, visible
 
 from . import shell
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
-from .history import Record, describe, packs_of, reply, since, text_of, thread
+from .history import (
+    AGENT_KEY,
+    Record,
+    agent_markup,
+    describe,
+    packs_of,
+    reply,
+    since,
+    text_of,
+    thread,
+)
 from .known import QUOTE, Known, head, rewind_point
 from .mtproto import mtproto
 from .packs import stickers_tool
 from .peers import Peers
-from .schedule import Task, quota, report, schedule_tool
+from .schedule import Task, quota, report, schedule_tool, tell_tool
 from .send import react_tool, send_tool
 from .transcript import Transcript
 
@@ -167,12 +178,13 @@ joins every text that you write and carries at most one media, where a sticker a
 as a photo, and with a media the message holds at most {MessageLimit.CAPTION_LENGTH} \
 characters of text.'''
 
-_UNATTENDED = f'''A turn may also come without a message, as a JSON object whose `event` \
-is `wake` when no turn has run for {IDLE_SECS // 60} minutes, `task` when a `task` that \
-you or another agent set with the schedule tool falls due, `pre-compact` right before your \
-context is compacted, or `fork` in a new agent that you were copied into, whose `agent` \
-is the id of the original. A `pre-compact` turn runs in a copy of this session \
-that is discarded after the turn, and the compaction that follows writes the summary. \
+_UNATTENDED = f'''A turn may also come without a message of your owner: with the \
+`message` of another agent, or with an `event` that is `wake` when no turn has run for \
+{IDLE_SECS // 60} minutes, `task` when a `task` that you set with the schedule tool falls \
+due, `pre-compact` right before your context is compacted, or `fork` in a new agent that \
+you were copied into, whose `agent` is the id of the original. A `pre-compact` turn runs \
+in a copy of this session that is discarded after the turn, and the compaction that \
+follows writes the summary. \
 `turns_left` counts the turns without a message that may still run before your owner \
 writes again, and each wake takes one. Such a turn also carries `quota` while the \
 subscription that runs you has little quota left.'''
@@ -391,6 +403,7 @@ class Reply:
         '_chat_id',
         '_thread_id',
         '_origin',
+        '_answers',
         '_texts',
         '_sent',
         '_sends',
@@ -404,10 +417,13 @@ class Reply:
         '_shown',
     )
 
-    def __init__(self, chat_id: int, thread_id: int, origin: Origin | None):
+    def __init__(self, chat_id: int, thread_id: int, answers: Origin | int | None):
+        '''A reply that answers the message of `answers`, or the message with
+        that id without a responder or a status message.'''
         self._chat_id = chat_id
         self._thread_id = thread_id
-        self._origin = origin
+        self._origin = answers if isinstance(answers, Origin) else None
+        self._answers = answers.message_id if isinstance(answers, Origin) else answers
         self._texts: list[str] = []
         self._sent = False
         # The arguments of each send call that `see` reached, after it sent every
@@ -478,14 +494,13 @@ class Reply:
         if (o := self._origin) is not None:
             await o.rs.reply(cut, quote=quote)
         else:
+            to = self._answers if quote is None else quote
             await bot.send_message(
                 self._chat_id,
                 cut,
                 message_thread_id=self._thread_id or None,
                 reply_parameters=(
-                    None
-                    if quote is None
-                    else ReplyParameters(quote, allow_sending_without_reply=True)
+                    None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
                 ),
             )
         self._texts.append(text)
@@ -497,7 +512,9 @@ class Reply:
         '''Sends `media` for the send call with `args`.'''
         await self._reach(args)
         if (o := self._origin) is None:
-            sent = await media.send(self._chat_id, message_thread_id=self._thread_id or None)
+            sent = await media.send(
+                self._chat_id, message_thread_id=self._thread_id or None, reply_to=self._answers
+            )
         elif not o.rs.takes_media(media):
             raise ValueError('This answer is one inline message, which carries at most one media.')
         else:
@@ -510,7 +527,10 @@ class Reply:
         await self._reach(args)
         if (o := self._origin) is None:
             sent = await send_rich(
-                self._chat_id, markdown, message_thread_id=self._thread_id or None, reply_to=None
+                self._chat_id,
+                markdown,
+                message_thread_id=self._thread_id or None,
+                reply_to=self._answers,
             )
         elif not o.rs.takes_rich():
             raise ValueError('This answer is one inline message, which cannot be rich.')
@@ -531,9 +551,9 @@ class Reply:
         '''Reacts to the message `message_id`, or to the one this reply answers,
         with `emoji`, or takes the reaction away without it.'''
         if message_id is None:
-            if self._origin is None:
+            if self._answers is None:
                 raise ValueError('This turn answers no message, so give a `message_id`.')
-            message_id = self._origin.message_id
+            message_id = self._answers
         await bot.set_message_reaction(self._chat_id, message_id, emoji)
         self._sent = True
 
@@ -753,7 +773,7 @@ class Session:
         # Only `USER_ID` reads the answers in its private chat with the bot.
         private: list[Tool] = []
         if key[0] == USER_ID:
-            private.append(schedule_tool(self))
+            private += (schedule_tool(self), tell_tool(self))
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
         prompt = system_prompt(key[0], cwd, guest=guest)
@@ -842,23 +862,34 @@ class Session:
             self._options, self._prefix = self._configure(fork.session_id)
 
     async def run(self, task: Task):
-        if task.source != task.thread_id:
-            # The turn sends no status message, so this shows the owner where
-            # it comes from.
-            await _post(task, f'From agent {task.source}')
-        await self._use(lambda client: self._unattended(client, 'task', task=task.fields()))
+        if task.source == task.thread_id:
+            return await self._use(
+                lambda client: self._unattended(client, {'event': 'task', 'task': task.fields()})
+            )
+        # The turn sends no status message, so the button shows the owner where
+        # the text comes from.
+        m = await bot.send_message(
+            USER_ID,
+            task.note,
+            message_thread_id=task.thread_id or None,
+            reply_markup=agent_markup(task.source),
+        )
+        await self._use(
+            lambda client: self._unattended(
+                client, {'message': describe(m, task.note, {})}, m.message_id
+            )
+        )
 
-    async def _unattended(self, client: ClaudeSDKClient, event: str, **fields: object):
-        log.info('ai: %s: %s, %d turns left', self._id, event, self._left)
-        prompt: Fields = {
-            'event': event,
-            'date': stamp(datetime.now()),
-            'turns_left': self._left,
-            **fields,
-        }
+    async def _unattended(
+        self, client: ClaudeSDKClient, fields: Fields, answers: int | None = None
+    ):
+        '''Runs a turn without a message of `USER_ID` about the `event` or the
+        `message` of another agent in `fields`, whose id `answers` gives.'''
+        log.info('ai: %s: %s, %d turns left', self._id, fields.get('event', 'message'), self._left)
+        prompt: Fields = {**fields, 'date': stamp(datetime.now()), 'turns_left': self._left}
         if (q := quota.fields()) is not None:
             prompt['quota'] = q
-        reply = Reply(*self._key, None)
+        reply = Reply(*self._key, answers)
         latest = db.last_message_id(*self._key) or 0
         await self._converse(
             client, prompt, _Turn(reply, latest, allows_shell=True, attended=False)
@@ -903,10 +934,12 @@ class Session:
             extra_args={**self._options.extra_args, 'no-session-persistence': None},
         )
         text = _read(self._cwd, PRE_COMPACT_FILE)
-        fields = {} if text is None else {'instructions': text}
+        fields: Fields = {'event': 'pre-compact'}
+        if text is not None:
+            fields['instructions'] = text
         try:
             async with asyncio.timeout(PRE_COMPACT_SECS), ClaudeSDKClient(options) as client:
-                await self._unattended(client, 'pre-compact', **fields)
+                await self._unattended(client, fields)
         except Exception as e:
             log.warning('ai: %s: pre-compact: %r', self._id, e)
 
@@ -927,21 +960,27 @@ class Session:
     def _answered(self) -> int:
         return self._current().latest
 
-    def add_task(self, at: int, note: str, agent: int | None) -> int:
-        source = self._key[1]
-        thread_id = source if agent is None else agent
-        if db.get_ai_session(USER_ID, thread_id) is None:
-            raise ValueError(f'No agent {thread_id}.')
+    def add_task(self, at: int, note: str) -> int:
+        return self._add(self._key[1], at, note)
+
+    def tell(self, agent: int, text: str):
+        if agent == self._key[1]:
+            raise ValueError(f'You are agent {agent}.')
+        if db.get_ai_session(USER_ID, agent) is None:
+            raise ValueError(f'No agent {agent}.')
+        self._add(agent, int(time.time()), text)
+
+    def _add(self, thread_id: int, at: int, note: str) -> int:
         if unattended := not self._current().attended:
             if not self._left:
-                raise ValueError('No turn without a message of your owner is left for a task.')
+                raise ValueError('No turn without a message of your owner is left.')
             self._left -= 1
-        id = db.add_ai_task(thread_id, at, note, unattended, source)
-        _arm(Task(id, thread_id, at, note, unattended, source), at)
+        id = db.add_ai_task(thread_id, at, note, unattended, self._key[1])
+        _arm(Task(id, thread_id, at, note, unattended, self._key[1]), at)
         return id
 
     def tasks(self) -> list[Task]:
-        return [t for t in _tasks() if t.thread_id == self._key[1]]
+        return [t for t in _tasks() if t.thread_id == t.source == self._key[1]]
 
     def cancel_task(self, id: int) -> bool:
         if not db.delete_ai_task(id, self._key[1]):
@@ -1037,7 +1076,9 @@ class Session:
             s = Session(k, guest=False)
             s._resume = self._id
             try:
-                await s._use(lambda client: s._unattended(client, 'fork', agent=self._key[1]))
+                await s._use(
+                    lambda client: s._unattended(client, {'event': 'fork', 'agent': self._key[1]})
+                )
             except Exception:
                 db.delete_ai_session(*k)
                 raise
@@ -1109,7 +1150,7 @@ class Session:
                         log.info('ai: %s: no wake: no turn left', self._id)
                     return await self._close(compact=True)
                 self._left -= 1
-                await self._run(lambda client: self._unattended(client, 'wake'))
+                await self._run(lambda client: self._unattended(client, {'event': 'wake'}))
             finally:
                 self._idle = None
             self._arm_idle(time.time() + IDLE_SECS)
@@ -1165,6 +1206,11 @@ async def _due(task: Task):
         db.delete_ai_task(task.id, task.thread_id)
         raise
     db.delete_ai_task(task.id, task.thread_id)
+
+
+@callback_query(AGENT_KEY)
+async def handle_agent(query: CallbackQuery, *_: str):
+    await query.answer()
 
 
 def _post(task: Task, head: str) -> Awaitable[Message]:

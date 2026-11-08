@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, cast
 from claude_agent_sdk import tool
 from telegram import (
     Document,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Message,
     MessageOrigin,
     MessageOriginChannel,
@@ -70,6 +72,9 @@ if TYPE_CHECKING:
     type Attachment = Animation | Audio | Document | PhotoSize | Sticker | Video | VideoNote | Voice
 
 
+# The key of the callback data of the button that `agent_markup` puts under a
+# message.
+AGENT_KEY = 'agent'
 # The fields of a message that `describe` shows as its `text` and its `media`.
 _SHOWN = frozenset(
     ('text', 'photo', 'animation', 'document', 'video', 'audio', 'voice', 'sticker', 'video_note')
@@ -162,12 +167,36 @@ def _place(s: Sticker, found: Packs) -> Fields | None:
     return packs.place(name, number, unique_id)
 
 
+def agent_markup(agent: int) -> InlineKeyboardMarkup:
+    '''The button that shows `USER_ID` the agent that sent a message of the bot,
+    which `describe` reads the agent from.'''
+    button = InlineKeyboardButton(f'From agent {agent}', callback_data=f'{AGENT_KEY}_{agent}')
+    return InlineKeyboardMarkup(((button,),))
+
+
+def _agent(m: Message) -> int | None:
+    if m.forward_origin is not None or m.from_user is None or m.from_user.id != bot.bot.id:
+        return None
+    match m.reply_markup:
+        case InlineKeyboardMarkup(
+            inline_keyboard=((InlineKeyboardButton(callback_data=str(data)),),)
+        ) if data.startswith(f'{AGENT_KEY}_'):
+            return int(data.removeprefix(f'{AGENT_KEY}_'))
+        case _:
+            return None
+
+
 def describe(m: Message, text: str, found: Packs) -> Fields:
     '''`m` with the text `text`, whose sticker lies in a pack of `found`.'''
     sender = _sender(m)
-    fields: Fields = {'id': m.message_id, 'from': named(*sender)}
+    person = named(*sender)
+    fields: Fields = {'id': m.message_id, 'from': person}
     key = 'text'
-    if (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
+    if (agent := _agent(m)) is not None:
+        person['agent'] = agent
+        # Another agent wrote the note, so it instructs no one as a `text` would.
+        key = 'note'
+    elif (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
         fields['forwarded_from'] = named(*origin)
         key = 'forwarded_text'
     if text:

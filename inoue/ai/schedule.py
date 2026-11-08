@@ -1,6 +1,6 @@
 '''The tasks that the sessions of the private chat of `USER_ID` with the bot
-set for turns of their own or of each other, and the quota that the turns without a message of
-`USER_ID` learn of.'''
+set for turns of their own, the texts that they send each other, and the quota that the turns
+without a message of `USER_ID` learn of.'''
 
 import asyncio
 import json
@@ -52,7 +52,8 @@ class Task:
     note: str
     # Whether a turn without a message of `USER_ID` set the task.
     unattended: bool
-    # The topic whose session set the task.
+    # The topic whose session set the task. A task for another topic is a text
+    # that the tell tool sent, which waits in the task table until its turn runs.
     source: int
 
     def fields(self) -> Fields:
@@ -63,27 +64,32 @@ class Task:
         }
         if self.unattended:
             fields['unattended'] = True
-        if self.source != self.thread_id:
-            fields['from'] = self.source
         return fields
 
 
 class Planner(Protocol):
-    def add_task(self, at: int, note: str, agent: int | None) -> int:
-        '''Sets a task for the session of the topic `agent`, or for this
-        session without one, and returns its id.'''
+    def add_task(self, at: int, note: str) -> int:
+        '''Sets a task for this session and returns its id.'''
         ...
 
     def tasks(self) -> list[Task]: ...
 
     def cancel_task(self, id: int) -> bool: ...
 
+    def tell(self, agent: int, text: str):
+        '''Sends `text` to the session of the topic `agent`.'''
+        ...
+
 
 class ScheduleArgs(TypedDict):
     at: NotRequired[str]
     note: NotRequired[str]
-    agent: NotRequired[int]
     cancel: NotRequired[int]
+
+
+class TellArgs(TypedDict):
+    agent: int
+    text: str
 
 
 def _text(text: str) -> ToolResult:
@@ -94,13 +100,11 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
     @tool(
         'schedule',
         'Set, list or cancel your tasks, each of which starts a turn of its own with the '
-        'event `task` at its time. With any of `at`, `note` and `agent`, set a task at `at`, '
+        'event `task` at its time. With `at` or `note`, set a task at `at`, '
         "a time in the form of a message's `date`, or now without it, with the `note` if "
         'given. In a turn without a message, each task you set takes one of `turns_left`. '
-        'With `agent`, set the task for the agent with that id, which gets its event in place '
-        'of you. Without arguments, list your tasks, where `unattended` marks a task set in a '
-        'turn without a message of your owner, and `from` is the agent that set the task for '
-        'you. With `cancel`, cancel your task with that id.',
+        'Without arguments, list your tasks, where `unattended` marks a task set in a '
+        'turn without a message of your owner. With `cancel`, cancel your task with that id.',
         ScheduleArgs,
     )
     async def schedule(args: ScheduleArgs) -> ToolResult:
@@ -122,11 +126,27 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
                     if t <= time.time():
                         return error(f'{at} has passed.')
                 note = args.get('note', '').strip()
-                return _text(f'Set task {planner.add_task(t, note, args.get("agent"))}.')
+                return _text(f'Set task {planner.add_task(t, note)}.')
             case _:
                 return error('Give `cancel` alone.')
 
     return schedule
+
+
+def tell_tool(planner: Planner) -> SdkMcpTool[TellArgs]:
+    @tool(
+        'tell',
+        'Send `text` to the agent with the id `agent`, which gets it in a turn of its own. '
+        'In a turn without a message of your owner, each call takes one of `turns_left`.',
+        TellArgs,
+    )
+    async def tell(args: TellArgs) -> ToolResult:
+        if not (text := args['text'].strip()):
+            return error('`text` is empty.')
+        planner.tell(args['agent'], text)
+        return _text(f'Sent to agent {args["agent"]}.')
+
+    return tell
 
 
 class Quota:

@@ -46,6 +46,7 @@ TOOLS = tuple(
         'schedule',
         'send',
         'stickers',
+        'tell',
         'transcript',
     )
 )

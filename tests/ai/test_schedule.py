@@ -10,7 +10,7 @@ from claude_agent_sdk import RateLimitInfo, RateLimitStatus
 
 from inoue.ai import schedule
 from inoue.ai.chat_tools import stamp
-from inoue.ai.schedule import Quota, ScheduleArgs, Task, report, schedule_tool
+from inoue.ai.schedule import Quota, ScheduleArgs, Task, TellArgs, report, schedule_tool, tell_tool
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -18,20 +18,24 @@ if TYPE_CHECKING:
 
 class FakePlanner:
     def __init__(self):
-        self.added: list[tuple[int, str, int | None]] = []
+        self.added: list[tuple[int, str]] = []
+        self.told: list[tuple[int, str]] = []
 
-    def add_task(self, at: int, note: str, agent: int | None) -> int:
-        self.added.append((at, note, agent))
+    def add_task(self, at: int, note: str) -> int:
+        self.added.append((at, note))
         return len(self.added)
 
     def tasks(self) -> list[Task]:
         return [
-            Task(id, 0 if agent is None else agent, at, note, unattended=False, source=0)
-            for id, (at, note, agent) in enumerate(self.added, 1)
+            Task(id, 0, at, note, unattended=False, source=0)
+            for id, (at, note) in enumerate(self.added, 1)
         ]
 
     def cancel_task(self, id: int) -> bool:
         return id <= len(self.added)
+
+    def tell(self, agent: int, text: str):
+        self.told.append((agent, text))
 
 
 async def call(planner: FakePlanner, args: dict) -> tuple[bool, str]:
@@ -46,7 +50,7 @@ async def test_a_task_falls_due_at_the_instant_that_at_gives_in_any_zone():
         False,
         'Set task 1.',
     )
-    assert planner.added == [(int(t.timestamp()), 'x', None)]
+    assert planner.added == [(int(t.timestamp()), 'x')]
     [listed] = json.loads((await call(planner, {}))[1])
     assert listed == {'id': 1, 'at': stamp(t), 'note': 'x'}
 
@@ -66,30 +70,33 @@ async def test_a_task_needs_a_time_with_its_offset_and_no_cancel(args: dict):
     assert planner.added == []
 
 
-async def test_a_task_without_a_time_falls_due_now_for_the_agent_it_names():
+async def test_a_task_without_a_time_falls_due_now():
     planner = FakePlanner()
     before = int(time.time())
-    assert await call(planner, {'note': 'x', 'agent': 3}) == (False, 'Set task 1.')
-    [(at, note, agent)] = planner.added
+    assert await call(planner, {'note': 'x'}) == (False, 'Set task 1.')
+    [(at, note)] = planner.added
     assert before <= at <= time.time()
-    assert (note, agent) == ('x', 3)
+    assert note == 'x'
 
 
-@pytest.mark.parametrize(
-    ('args', 'agent'), [({'at': '2099-01-02 12:04 +0900'}, None), ({'agent': 3, 'note': ' '}, 3)]
-)
-async def test_a_task_may_have_no_note(args: dict, agent: int | None):
+@pytest.mark.parametrize('args', [{'at': '2099-01-02 12:04 +0900'}, {'note': ' '}])
+async def test_a_task_may_have_no_note(args: dict):
     planner = FakePlanner()
     assert await call(planner, args) == (False, 'Set task 1.')
-    [(_, note, added_agent)] = planner.added
-    assert (note, added_agent) == ('', agent)
+    [(_, note)] = planner.added
+    assert note == ''
 
 
-def test_only_a_task_that_another_agent_set_tells_its_agent():
-    mine = Task(1, 3, 0, 'x', unattended=True, source=3)
-    theirs = Task(2, 3, 0, 'x', unattended=True, source=0)
-    assert 'from' not in mine.fields()
-    assert theirs.fields()['from'] == 0
+async def tell(planner: FakePlanner, args: dict) -> tuple[bool, str]:
+    r = await tell_tool(planner).handler(cast('TellArgs', args))
+    return r.get('is_error', False), r['content'][0]['text']
+
+
+async def test_tell_sends_a_stripped_text_and_refuses_an_empty_one():
+    planner = FakePlanner()
+    assert await tell(planner, {'agent': 3, 'text': ' hi\n'}) == (False, 'Sent to agent 3.')
+    assert await tell(planner, {'agent': 3, 'text': ' '}) == (True, '`text` is empty.')
+    assert planner.told == [(3, 'hi')]
 
 
 def test_only_a_task_set_in_a_turn_without_a_message_of_the_owner_is_unattended():

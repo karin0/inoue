@@ -60,3 +60,14 @@ async def test_media_with_input_media_is_itself_and_a_voice_message_has_none():
     photo = PhotoPayload(Path('a.png'))
     assert await photo.with_input() is photo
     assert await VoicePayload('v').with_input() is None
+
+
+@pytest.mark.parametrize('reply_to', [None, 9])
+async def test_sent_media_replies_to_the_message_it_names(
+    monkeypatch: pytest.MonkeyPatch, reply_to: int | None
+):
+    monkeypatch.setattr(payload.bot, 'send_photo', send := AsyncMock())
+    await PhotoPayload(b'x').send(1, message_thread_id=3, reply_to=reply_to)
+    quote = send.call_args.kwargs['reply_parameters']
+    assert (None if quote is None else quote.message_id) == reply_to
+    assert send.call_args.kwargs['message_thread_id'] == 3

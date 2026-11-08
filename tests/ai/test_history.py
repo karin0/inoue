@@ -230,6 +230,37 @@ async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
     assert (await read({}, known=Known({}, {1: ('a', None)}, {}, None)))[0] == {'id': 1}
 
 
+async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn_held_it():
+    receive(message(1, 'hi', sender=BOT, reply_markup=history.agent_markup(3).to_dict()))
+    [entry] = await read({})
+    assert entry['from'] == {'name': 'Bot', 'username': 'the_bot', 'role': 'bot', 'agent': 3}
+    assert entry['note'] == 'hi'
+    assert 'text' not in entry
+
+    def holding(m: dict[str, object]) -> Known:
+        return Known({}, {id: (text, media) for id, text, media in _messages(m)}, {}, None)
+
+    assert await read({}, known=holding(entry)) == [{'id': 1}]
+    assert await read({}, known=holding({**entry, 'note': 'edited'})) == [entry]
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {'from': OWNER},
+        {
+            'from': BOT,
+            'forward_origin': {'type': 'user', 'date': 1, 'sender_user': OWNER},
+        },
+    ],
+)
+async def test_only_a_message_that_the_bot_sent_names_an_agent(extra: dict[str, object]):
+    receive(message(1, 'hi', reply_markup=history.agent_markup(3).to_dict()) | extra)
+    [entry] = await read({})
+    assert 'agent' not in cast('dict', entry['from'])
+    assert 'note' not in entry
+
+
 async def test_the_chat_tool_fails_on_a_missing_message():
     with pytest.raises(ValueError, match='No message 5'):
         await read({'from_message_id': 5})

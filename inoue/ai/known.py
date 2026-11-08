@@ -131,8 +131,9 @@ def _objects(content: str | list[dict]) -> Iterator[object]:
 
 def _content(m: Mapping[str, object]) -> tuple[object, object]:
     '''The text and the media of the message `m`, whose text a forwarded message
-    gives as `forwarded_text`.'''
-    return m.get('text', m.get('forwarded_text')), m.get('media')
+    gives as `forwarded_text`, and a message of another agent as `note`.'''
+    text = next((m[k] for k in ('text', 'forwarded_text', 'note') if k in m), None)
+    return text, m.get('media')
 
 
 def _messages(o: object) -> Iterator[tuple[int, object, object]]:

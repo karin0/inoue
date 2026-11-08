@@ -272,20 +272,25 @@ what the session reads.
 These sessions also run turns without a message, whose prompt gives their cause
 and the time. Through `inoue/ai/schedule.py`, Claude sets, lists and cancels
 tasks of its topic, each of which starts a turn of its own at its time. Claude
-calls the session of each topic an agent, whose id is the topic's, and it may
-set a task for any agent whose id `USER_ID` tells it, since the task carries only
-its optional note. Such a task runs in that agent's topic, where the bot first
-posts its sender and note, so that `USER_ID` sees where the turn comes from. The
+calls the session of each topic an agent, whose id is the topic's, and through
+the tell tool it may send a text to any agent whose id `USER_ID` tells it. The
+bot posts the text in that agent's topic under a button that names the sender,
+so that `USER_ID` sees where the turn comes from, and the turn carries the post
+as the message of another agent. `describe` reads the sender from the button, so
+the post keeps its sender wherever the chat tools show it, and shows its text as
+`note`, which the prompt leaves out of what instructs Claude. The text waits for
+its turn in the `AiTask` table like a task due at once. The
 `AiTask` table keeps a task by the Unix time it falls due, so a change of the
 host's time zone moves no task, and a task that fell due while inoue was stopped
 runs once inoue starts. A session idle for most of the prompt cache's hour wakes
 for a turn while the cache still holds its context. Such a turn sends no status
-message, so the chat sees only what Claude writes and sends, and its texts reply
-to no message unless they start with `[[reply_to:<id>]]`. Claude Code asks a turn
+message, so the chat sees only what Claude writes and sends, and what it writes
+and sends replies to the post of another agent's text, or to no message, unless a
+text starts with `[[reply_to:<id>]]`. Claude Code asks a turn
 that ends without a text for one, so a text of only `[[silent]]` stays out of the
 chat. After each message of
-`USER_ID`, only a fixed number of wakes, and of tasks that a turn without a
-message sets, may run, where such a task counts once it is set, so a loop of
+`USER_ID`, only a fixed number of wakes, and of tasks and texts that a turn
+without a message sets or sends, may run, where each counts once it is set, so a loop of
 turns that Claude keeps alive ends. The count and the wakes live in memory, and
 inoue restarts the count when it starts. A task that a turn about a message of
 `USER_ID` sets carries the intent of `USER_ID`, so it counts against no limit,
@@ -312,7 +317,7 @@ inoue has crashed, and inoue stops the scope as soon as the command's shell
 exits. A command finds the ID of its session, which `claude --resume` takes, in
 `INOUE_AI_SESSION_ID`, and in the private chat of `USER_ID` the id of its agent in
 `INOUE_AI_AGENT_ID`, so a tool such as a GitHub client can record which session
-ran it and which agent a task can reach.
+ran it and which agent the tell tool can reach.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session also
