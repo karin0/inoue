@@ -1472,7 +1472,7 @@ async def test_sessions_lists_each_loaded_session_and_each_task(
         Task(db.add_ai_task(5, due, 'run', False, 5), 5, due, 'run', False, 5),
     ]
     ai._arm(tasks[0], due)
-    ai._arm(tasks[1], due + 7200)
+    ai._arm(tasks[1], due)
     text = await sessions_text()
     FakeClient.gate.set()
     await running
@@ -1490,7 +1490,7 @@ async def test_sessions_lists_each_loaded_session_and_each_task(
         '',
         'Tasks',
         f'#{tasks[0].id} agent 3 at {clock(due)} by owner from 5: {"stretch " * 5}...',
-        f'#{tasks[1].id} agent 3 at {clock(due)}, delayed to {clock(due + 7200)} by bot: rest',
+        f'#{tasks[1].id} agent 3 at {clock(due)} by bot: rest',
         f'#{tasks[2].id} agent 5 at {clock(due)}, running by owner: run',
     ]
 
@@ -2066,22 +2066,21 @@ async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
 
 
 @pytest.mark.parametrize(
-    ('status', 'utilization', 'wakes'),
+    ('status', 'utilization', 'low'),
     [
-        ('allowed', 0.79, True),
-        ('allowed', 0.81, False),
-        ('allowed_warning', 0.5, True),
-        ('rejected', 0.5, False),
+        ('allowed', 0.79, False),
+        ('allowed', 0.81, True),
+        ('allowed_warning', 0.5, False),
+        ('rejected', 0.5, True),
     ],
 )
-async def test_a_quota_near_its_limit_stops_the_wakes(
+async def test_a_wake_carries_the_quota_while_it_is_low(
     monkeypatch: pytest.MonkeyPatch,
     clients: list[FakeClient],
     posts: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
     status: str,
     utilization: float,
-    wakes: bool,
+    low: bool,
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
@@ -2098,12 +2097,13 @@ async def test_a_quota_near_its_limit_stops_the_wakes(
     monkeypatch.setattr(FakeClient, 'rate_limit', info)
     await owner('a')
     await settle()
-    assert clients[0].texts == (['a', 'wake'] if wakes else ['a'])
-    assert clients[0].disconnected
-    why = 'no turn left' if wakes else 'quota'
-    assert [r.getMessage() for r in caplog.records if 'no wake' in r.getMessage()] == [
-        f'ai: {clients[0].options.session_id}: no wake: {why}'
-    ]
+    assert clients[0].texts == ['a', 'wake']
+    [wake] = unattended(clients[0])
+    if low:
+        quota = cast('dict', wake['quota'])
+        assert (quota['status'], quota['five_hour']['used']) == (status, f'{utilization:.0%}')
+    else:
+        assert 'quota' not in wake
 
 
 async def test_a_turn_reports_the_quota_to_the_status_command(
@@ -2339,27 +2339,26 @@ async def test_a_task_of_the_owner_stays_when_its_note_fails_to_reach_the_chat(
     assert len(db.ai_tasks()) == 1
 
 
-async def test_a_task_set_without_a_message_waits_while_the_quota_is_near_its_limit(
-    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+async def test_a_task_runs_with_the_quota_while_the_quota_is_low(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
 ):
+    monkeypatch.setattr(ai.quota, '_fields', low := {'status': 'allowed_warning'})
     ai.quota.until = time.time() + 100
     due = int(time.time()) - 60
-    held = db.add_ai_task(0, due, 'held', True, 0)
+    db.add_ai_task(0, due, 'unattended', True, 0)
     db.add_ai_task(0, due, 'owned', False, 0)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
-    assert [c.texts for c in clients] == [['owned']]
-    assert list(ai._timers) == [held]
-    assert 99 < ai._timers[held].when() - asyncio.get_running_loop().time() <= 100
-
-    ai.quota.until = 0
-    ai._timers[held]._run()
-    await spin()
-    await asyncio.gather(*fired)
-    owned, held_turn = (json.loads(p) for p in clients[0].prompts)
-    assert 'delayed_by' not in owned
-    assert (held_turn['task']['note'], held_turn['delayed_by']) == ('held', 'quota')
+    assert ai._timers == {}
+    turns = sorted((json.loads(p) for p in clients[0].prompts), key=lambda p: p['task']['note'])
+    assert [(p['task']['note'], p['quota']) for p in turns] == [
+        ('owned', low),
+        ('unattended', low),
+    ]
 
 
 async def test_stop_cancels_the_timers_of_the_tasks():

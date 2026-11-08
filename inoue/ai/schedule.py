@@ -1,6 +1,6 @@
 '''The tasks that the sessions of the private chat of `USER_ID` with the bot
-set for turns of their own or of each other, and the quota that holds back the turns without a
-message of `USER_ID`.'''
+set for turns of their own or of each other, and the quota that the turns without a message of
+`USER_ID` learn of.'''
 
 import asyncio
 import json
@@ -130,13 +130,14 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
 
 
 class Quota:
-    '''The latest quota that the CLI reported, as the time until which no turn
-    without a message of `USER_ID` starts.'''
+    '''The latest quota that the CLI reported, and the time until which it is
+    low for the turns without a message of `USER_ID`.'''
 
-    __slots__ = ('until',)
+    __slots__ = ('until', '_fields')
 
     def __init__(self):
         self.until: float = 0
+        self._fields: Fields = {}
 
     def see(self, info: RateLimitInfo):
         # `unifiedWindows` is an internal field of the CLI, which gives the
@@ -148,19 +149,34 @@ class Quota:
         holds = [_held(name, w['utilization'], w['resetsAt']) for name, w in windows.items()]
         if info.status == 'rejected' or not windows and info.status != 'allowed':
             holds.append(info.resets_at or math.inf)
-        was = self.blocked()
+        was = self.low()
         self.until = max(holds, default=0)
-        if self.blocked() != was:
+        fields: Fields = {'status': info.status}
+        for name, w in windows.items():
+            fields[name] = {'used': f'{w["utilization"]:.0%}', 'resets': _stamp(w['resetsAt'])}
+        if not windows and info.resets_at is not None:
+            fields['resets'] = _stamp(info.resets_at)
+        self._fields = fields
+        if self.low() != was:
             used = ', '.join(f'{name} {w["utilization"]:.0%}' for name, w in windows.items())
-            hold = f'no unattended turn until {self.until:.0f}' if self.blocked() else 'resumed'
-            log.info('ai: quota: %s: %s; %s', hold, info.status, used)
+            state = f'low until {self.until:.0f}' if self.low() else 'enough'
+            log.info('ai: quota: %s: %s; %s', state, info.status, used)
 
-    def blocked(self) -> bool:
+    def low(self) -> bool:
         return time.time() < self.until
+
+    def fields(self) -> Fields | None:
+        '''The `quota` of a turn without a message of `USER_ID`, which only a
+        low quota gives.'''
+        return self._fields if self.low() else None
+
+
+def _stamp(t: float) -> str:
+    return stamp(datetime.fromtimestamp(t))
 
 
 def _held(window: str, used: float, reset: float) -> float:
-    '''The time until which `window` holds back the turns, when the time left
+    '''The time until which the quota of `window` is low, when the time left
     shrinks to what its quota left can cover. A window of unknown length is
     taken to have just begun.'''
     if (secs := WINDOW_SECS.get(window)) is None:

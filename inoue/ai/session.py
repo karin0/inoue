@@ -174,7 +174,8 @@ context is compacted, or `fork` in a new agent that you were copied into, whose 
 is the id of the original. A `pre-compact` turn runs in a copy of this session \
 that is discarded after the turn, and the compaction that follows writes the summary. \
 `turns_left` counts the turns without a message that may still run before your owner \
-writes again, and each wake takes one.'''
+writes again, and each wake takes one. Such a turn also carries `quota` while the \
+subscription that runs you has little quota left.'''
 
 _PRIVATE = f'''You are a Telegram bot that answers your owner in your private chat.
 
@@ -711,8 +712,8 @@ class Session:
     resuming one session fork its transcript silently.
 
     The session of the private chat of `USER_ID` with the bot also runs turns
-    without a message: a wake when it idles, while `UNATTENDED_TURNS` and the
-    quota allow, each task that the schedule tool set, and a turn in a copy of
+    without a message: a wake when it idles, while `UNATTENDED_TURNS` allows,
+    each task that the schedule tool set, and a turn in a copy of
     the session before each compaction, which writes what the context should
     keep.'''
 
@@ -840,16 +841,12 @@ class Session:
             self._id = self._resume = fork.session_id
             self._options, self._prefix = self._configure(fork.session_id)
 
-    async def run(self, task: Task, *, delayed: bool):
-        '''Runs the turn of `task`, which the quota has `delayed` past its time.'''
+    async def run(self, task: Task):
         if task.source != task.thread_id:
             # The turn sends no status message, so this shows the owner where
             # it comes from.
             await _post(task, f'From agent {task.source}')
-        fields: Fields = {'task': task.fields()}
-        if delayed:
-            fields['delayed_by'] = 'quota'
-        await self._use(lambda client: self._unattended(client, 'task', **fields))
+        await self._use(lambda client: self._unattended(client, 'task', task=task.fields()))
 
     async def _unattended(self, client: ClaudeSDKClient, event: str, **fields: object):
         log.info('ai: %s: %s, %d turns left', self._id, event, self._left)
@@ -859,6 +856,8 @@ class Session:
             'turns_left': self._left,
             **fields,
         }
+        if (q := quota.fields()) is not None:
+            prompt['quota'] = q
         reply = Reply(*self._key, None)
         latest = db.last_message_id(*self._key) or 0
         await self._converse(
@@ -1105,10 +1104,9 @@ class Session:
         await asyncio.sleep(at - time.time())
         async with self._lock:
             try:
-                if self._key[0] != USER_ID or not self._left or quota.blocked():
+                if self._key[0] != USER_ID or not self._left:
                     if self._key[0] == USER_ID:
-                        why = 'quota' if self._left else 'no turn left'
-                        log.info('ai: %s: no wake: %s', self._id, why)
+                        log.info('ai: %s: no wake: no turn left', self._id)
                     return await self._close(compact=True)
                 self._left -= 1
                 await self._run(lambda client: self._unattended(client, 'wake'))
@@ -1147,23 +1145,18 @@ def _tasks() -> list[Task]:
     return [Task(*row) for row in db.ai_tasks()]
 
 
-def _arm(task: Task, at: float, *, delayed: bool = False):
-    _timers[task.id] = asyncio.get_running_loop().call_later(
-        max(0, at - time.time()), _fire, task, delayed
-    )
+def _arm(task: Task, at: float):
+    _timers[task.id] = asyncio.get_running_loop().call_later(max(0, at - time.time()), _fire, task)
 
 
-def _fire(task: Task, delayed: bool):
+def _fire(task: Task):
     del _timers[task.id]
-    if task.unattended and quota.blocked():
-        # The quota may hold no time of its reset, which an idle period bounds.
-        return _arm(task, min(quota.until, time.time() + IDLE_SECS), delayed=True)
-    create_task(_due(task, delayed))
+    create_task(_due(task))
 
 
-async def _due(task: Task, delayed: bool):
+async def _due(task: Task):
     try:
-        await _load((USER_ID, task.thread_id), guest=False).run(task, delayed=delayed)
+        await _load((USER_ID, task.thread_id), guest=False).run(task)
     except Exception as e:
         # `USER_ID` set the task, which reaches the chat even without a turn.
         if not task.unattended:
@@ -1432,14 +1425,9 @@ def _clock(t: float) -> str:
 
 def _task_line(task: Task) -> str:
     line = f'#{task.id} agent {task.thread_id} at {_clock(task.at)}'
-    # A task whose turn runs has no timer, and one that the quota delays fires
-    # later than its time.
-    if (timer := _timers.get(task.id)) is None:
+    # A task whose turn runs has no timer.
+    if task.id not in _timers:
         line += ', running'
-    elif (fires := _clock(time.time() + timer.when() - asyncio.get_running_loop().time())) != (
-        _clock(task.at)
-    ):
-        line += f', delayed to {fires}'
     line += f' by {"bot" if task.unattended else "owner"}'
     if task.source != task.thread_id:
         line += f' from {task.source}'

@@ -129,41 +129,41 @@ def info(status: str, **windows: tuple[float, float]) -> RateLimitInfo:
     )
 
 
-def test_a_window_just_begun_holds_back_past_80_percent():
+def test_a_window_just_begun_is_low_past_80_percent():
     quota = Quota()
     quota.see(info('allowed', five_hour=(0.79, 5 * HOUR), seven_day=(0.2, 7 * DAY)))
-    assert not quota.blocked()
+    assert not quota.low()
     quota.see(info('allowed', five_hour=(0.81, 5 * HOUR), seven_day=(0.2, 7 * DAY)))
-    assert quota.blocked()
+    assert quota.low()
 
 
-def test_a_window_holds_back_until_its_quota_left_covers_the_time_left():
+def test_a_window_is_low_until_its_quota_left_covers_the_time_left():
     quota = Quota()
     # 15% left covers 0.15 / 0.2 of a week before the reset.
     quota.see(info('allowed', seven_day=(0.85, 6 * DAY)))
     assert 0.75 * DAY - 1 < quota.until - time.time() <= 0.75 * DAY
     quota.see(info('allowed', five_hour=(0.1, HOUR)))
-    assert not quota.blocked()
+    assert not quota.low()
 
 
 def test_a_window_about_to_reset_can_be_used_up():
     quota = Quota()
     quota.see(info('allowed', seven_day=(0.95, DAY)))
-    assert not quota.blocked()
+    assert not quota.low()
 
 
-def test_a_window_of_unknown_length_holds_back_from_80_percent_until_it_resets():
+def test_a_window_of_unknown_length_is_low_from_80_percent_until_it_resets():
     quota = Quota()
     quota.see(info('allowed', seven_day_opus=(0.79, HOUR)))
-    assert not quota.blocked()
+    assert not quota.low()
     quota.see(info('allowed', seven_day_opus=(0.8, HOUR)))
     assert HOUR - 1 < quota.until - time.time() <= HOUR
 
 
-def test_a_warning_leaves_the_hold_to_the_windows_and_a_rejection_holds_back_until_its_reset():
+def test_a_warning_leaves_the_quota_to_the_windows_and_a_rejection_is_low_until_its_reset():
     quota = Quota()
     quota.see(info('allowed_warning', seven_day=(0.92, 1.5 * DAY)))
-    assert not quota.blocked()
+    assert not quota.low()
     quota.see(info('rejected', five_hour=(0.5, 5 * HOUR)))
     assert 49 < quota.until - time.time() <= 50
 
@@ -171,12 +171,12 @@ def test_a_warning_leaves_the_hold_to_the_windows_and_a_rejection_holds_back_unt
 def test_the_quota_falls_back_to_the_status_without_windows():
     quota = Quota()
     quota.see(RateLimitInfo('allowed', raw={}))
-    assert not quota.blocked()
+    assert not quota.low()
     quota.see(RateLimitInfo('allowed_warning', raw={}))
-    assert quota.blocked()
+    assert quota.low()
 
 
-def test_the_log_shows_the_status_and_the_windows_when_the_hold_changes(
+def test_the_log_shows_the_status_and_the_windows_when_the_quota_turns_low_or_enough(
     caplog: pytest.LogCaptureFixture,
 ):
     quota = Quota()
@@ -186,11 +186,8 @@ def test_the_log_shows_the_status_and_the_windows_when_the_hold_changes(
     quota.see(info('rejected', five_hour=(0.16, HOUR), seven_day=(0.92, DAY)))
     quota.see(info('allowed', five_hour=(0.16, HOUR), seven_day=(0.92, DAY)))
     assert [r.getMessage() for r in caplog.records] == [
-        (
-            f'ai: quota: no unattended turn until {rejection.resets_at}: '
-            'rejected; five_hour 15%, seven_day 92%'
-        ),
-        'ai: quota: resumed: allowed; five_hour 16%, seven_day 92%',
+        (f'ai: quota: low until {rejection.resets_at}: rejected; five_hour 15%, seven_day 92%'),
+        'ai: quota: enough: allowed; five_hour 16%, seven_day 92%',
     ]
 
 
@@ -235,3 +232,29 @@ async def test_a_failed_status_command_warns(
     windows = {'five_hour': {'utilization': 0.1, 'resetsAt': 1789071000}}
     await report('sid', RateLimitInfo('allowed', raw={'unifiedWindows': windows}))
     assert [(r.levelname, r.getMessage()) for r in caplog.records] == [('WARNING', warning)]
+
+
+def test_only_a_low_quota_gives_its_status_and_windows_to_a_turn():
+    quota = Quota()
+    assert quota.fields() is None
+    reset = time.time() + DAY
+    windows = {
+        'five_hour': {'utilization': 0.1, 'resetsAt': reset},
+        'seven_day': {'utilization': 0.97, 'resetsAt': reset},
+    }
+    quota.see(RateLimitInfo('allowed_warning', raw={'unifiedWindows': windows}))
+    at = stamp(datetime.fromtimestamp(reset))
+    assert quota.fields() == {
+        'status': 'allowed_warning',
+        'five_hour': {'used': '10%', 'resets': at},
+        'seven_day': {'used': '97%', 'resets': at},
+    }
+    quota.see(info('allowed', seven_day=(0.5, DAY)))
+    assert quota.fields() is None
+
+
+def test_a_low_quota_without_windows_gives_the_reset_of_its_status():
+    quota = Quota()
+    reset = int(time.time()) + DAY
+    quota.see(RateLimitInfo('rejected', resets_at=reset, raw={}))
+    assert quota.fields() == {'status': 'rejected', 'resets': stamp(datetime.fromtimestamp(reset))}
