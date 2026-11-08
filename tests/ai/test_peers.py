@@ -70,17 +70,17 @@ class Owner:
         monkeypatch.setattr(peers.bot, 'send_message', self._send)
 
     async def _send(self, _chat_id: int, text: str, **kwargs: Any) -> MagicMock:
-        m = MagicMock(spec=Message, text=text, edit_text=AsyncMock(), **kwargs)
+        m = MagicMock(spec=Message, text=text, edit_reply_markup=AsyncMock(), **kwargs)
         self.requests.append(m)
         return m
 
     async def press(self, request: MagicMock, label: str) -> MagicMock:
         '''Presses the button `label` of `request`, and returns the query.'''
-        markup = request.edit_text.call_args.kwargs['reply_markup'] if label == 'Revoke' else None
+        markup = request.edit_reply_markup.call_args.args[0] if label == 'Revoke' else None
         markup = markup or request.reply_markup
         [button] = [b for b in markup.inline_keyboard[0] if b.text == label]
         _, action, n = button.callback_data.split('_')
-        query = MagicMock(answer=AsyncMock(), message=request)
+        query = MagicMock(answer=AsyncMock(), edit_message_reply_markup=AsyncMock())
         await peers.handle_grant(query, action, int(n))
         return query
 
@@ -125,7 +125,8 @@ async def test_a_chat_is_read_only_once_the_owner_allows_it(owner: Owner):
     await owner.press(request, 'Allow')
     assert texts(await call) == ['a', 'b']
     assert client.get_messages.call_args.kwargs['reply_to'] == 5
-    assert request.edit_text.call_args.args == (f'{request.text}\n\nAllowed.',)
+    # The buttons show the answer, and the text that the session reads stays the request.
+    request.edit_text.assert_not_called()
     # The grant lasts for the session.
     await read.handler({'chat': 'over_bot', 'topic': 5})
     assert len(owner.requests) == 1
@@ -138,6 +139,7 @@ async def test_a_denied_request_reads_nothing(owner: Owner):
     await owner.press(owner.requests[0], 'Deny')
     with pytest.raises(ValueError, match='denied'):
         await call
+    owner.requests[0].edit_reply_markup.assert_awaited_once_with()
     client.get_messages.assert_not_called()
 
 
@@ -145,6 +147,7 @@ async def test_a_request_expires_unanswered(owner: Owner, monkeypatch: pytest.Mo
     monkeypatch.setattr(peers, 'GRANT_SECS', 0)
     with pytest.raises(ValueError, match='in time'):
         await tools(MagicMock())['read'].handler({'chat': 'over_bot'})
+    owner.requests[0].edit_reply_markup.assert_awaited_once_with()
     query = await owner.press(owner.requests[0], 'Allow')
     query.answer.assert_awaited_once_with('The request has expired.')
 
@@ -156,8 +159,8 @@ async def test_a_revoked_grant_is_asked_for_again(owner: Owner):
     await until(lambda: owner.requests)
     await owner.press(owner.requests[0], 'Allow')
     await call
-    await owner.press(owner.requests[0], 'Revoke')
-    assert owner.requests[0].edit_text.call_args.args[0].endswith('\n\nRevoked.')
+    query = await owner.press(owner.requests[0], 'Revoke')
+    query.edit_message_reply_markup.assert_awaited_once_with()
     call = asyncio.ensure_future(read.handler({'chat': 'over_bot'}))
     await until(lambda: len(owner.requests) == 2)
     call.cancel()

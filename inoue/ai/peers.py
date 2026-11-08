@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import tool
-from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.tl.functions.messages import GetForumTopicsRequest
 from telethon.tl.types import ForumTopic, User
 from telethon.utils import get_display_name, get_peer_id
@@ -80,8 +80,7 @@ async def handle_grant(query: CallbackQuery, action: str, n: int):
             answer.set_result(action == 'allow')
         case 'revoke':
             db.delete_ai_grant(n)
-            if isinstance(m := query.message, Message) and m.text is not None:
-                await m.edit_text(f'{m.text.rpartition("\n\n")[0]}\n\nRevoked.')
+            await query.edit_message_reply_markup()
         case _:
             raise ValueError(f'bad grant callback: {action}')
     await query.answer()
@@ -128,16 +127,16 @@ class Peers:
             async with asyncio.timeout(GRANT_SECS):
                 allowed = await answer
         except TimeoutError:
-            await m.edit_text(f'{text}\n\nExpired.')
+            await m.edit_reply_markup()
             raise ValueError('Your owner did not answer the request in time.') from None
         finally:
             _requests.pop(n, None)
         if not allowed:
-            await m.edit_text(f'{text}\n\nDenied.')
+            await m.edit_reply_markup()
             raise ValueError('Your owner denied the request.')
         id = db.add_ai_grant(self._thread_id, chat_id, topic)
         log.info('ai: agent %d: granted %d/%d', self._thread_id, chat_id, topic)
-        await m.edit_text(f'{text}\n\nAllowed.', reply_markup=_markup(('Revoke', f'revoke_{id}')))
+        await m.edit_reply_markup(_markup(('Revoke', f'revoke_{id}')))
         return peer
 
     async def _replies(self, peer: EntityLike, topic: int, after: int, quiet: float) -> Fields:
