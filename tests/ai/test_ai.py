@@ -963,6 +963,13 @@ async def test_a_turn_without_a_reply_says_so(monkeypatch: pytest.MonkeyPatch):
     assert rs.handle.edits[-1][0] == '(empty answer)'
 
 
+async def test_a_silent_answer_takes_the_status_away(monkeypatch: pytest.MonkeyPatch):
+    answering(monkeypatch, '[[silent]]')
+    rs = await ask('a')
+    assert rs.output == ['…']
+    assert rs.handle.deleted
+
+
 async def test_a_text_that_starts_with_reply_to_replies_to_that_message(
     monkeypatch: pytest.MonkeyPatch,
 ):

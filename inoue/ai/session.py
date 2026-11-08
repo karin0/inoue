@@ -456,6 +456,7 @@ class Reply:
 
     async def _say(self, text: str):
         if text.strip() == SILENT:
+            self._sent = True
             return
         quote = None
         if m := QUOTE.match(text):
