@@ -163,3 +163,21 @@ def test_the_quota_falls_back_to_the_status_without_windows():
     assert not quota.blocked()
     quota.see(RateLimitInfo('rejected', raw={}))
     assert quota.blocked()
+
+
+def test_the_log_shows_the_status_and_the_windows_when_the_hold_changes(
+    caplog: pytest.LogCaptureFixture,
+):
+    quota = Quota()
+    quota.see(info('allowed', five_hour=(0.1, HOUR), seven_day=(0.5, DAY)))
+    warning = info('allowed_warning', five_hour=(0.15, HOUR), seven_day=(0.92, DAY))
+    quota.see(warning)
+    quota.see(info('allowed_warning', five_hour=(0.16, HOUR), seven_day=(0.92, DAY)))
+    quota.see(info('allowed', five_hour=(0.16, HOUR), seven_day=(0.92, DAY)))
+    assert [r.getMessage() for r in caplog.records] == [
+        (
+            f'ai: quota: no unattended turn until {warning.resets_at}: '
+            'allowed_warning; five_hour 15%, seven_day 92%'
+        ),
+        'ai: quota: resumed: allowed; five_hour 16%, seven_day 92%',
+    ]

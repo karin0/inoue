@@ -137,8 +137,10 @@ class Quota:
             holds.append(info.resets_at or math.inf)
         was = self.blocked()
         self.until = max(holds, default=0)
-        if self.blocked() and not was:
-            log.info('ai: quota: no unattended turn until %s', self.until)
+        if self.blocked() != was:
+            used = ', '.join(f'{name} {w["utilization"]:.0%}' for name, w in windows.items())
+            hold = f'no unattended turn until {self.until:.0f}' if self.blocked() else 'resumed'
+            log.info('ai: quota: %s: %s; %s', hold, info.status, used)
 
     def blocked(self) -> bool:
         return time.time() < self.until
