@@ -170,7 +170,7 @@ files of its own chat. A session appends the `AGENTS.md` of its directory, when
 the file exists, to its system prompt. Sent in the chat, `/clear` starts a new session in the
 directory of the session it ends, or in the private chat of `USER_ID` in the
 directory that follows the command, absolute or relative to `AI_CWD`, which
-`AiSession` keeps for the topic. In that chat, `/fork` copies the session into a
+`AiSession` keeps for the topic, while the tasks of the topic stay. In that chat, `/fork` copies the session into a
 new topic, in the directory that follows the command or in the session's own,
 along with the chats that `USER_ID` allowed the session to reach. The first turn of the copy runs at once as the
 event `fork`, since the CLI writes the copy only in a turn, and the session's
@@ -179,8 +179,9 @@ its context at once, with a status message that names each step and ends with
 the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI, and in the private chat of `USER_ID` the id of its agent. In that
-chat, `/sessions` lists each session that inoue holds in memory, and each
-agent that has a task, with its directory, whether a turn runs or when it wakes
+chat, `/sessions` lists each session that inoue holds in memory, each
+agent whose session has started since its last `/clear`, and each agent that
+has a task, with its directory, whether a turn runs or when it wakes
 or closes, and its tasks and the texts that wait for it. Its buttons stop an
 open session, interrupting its turn and closing it until its next turn, and
 wake an agent at once, which shows what it does while `USER_ID` is away without

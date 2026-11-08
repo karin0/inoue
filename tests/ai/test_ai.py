@@ -1466,7 +1466,7 @@ async def test_sessions_lists_only_in_the_private_chat():
     assert await sessions_text() == 'No session.'
 
 
-async def test_sessions_lists_each_session_with_its_state_and_tasks_and_a_button_to_stop_it(
+async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_tasks(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
@@ -1479,6 +1479,8 @@ async def test_sessions_lists_each_session_with_its_state_and_tasks_and_a_button
     await spin()
     idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
     db.add_ai_session(USER_ID, 9, 'closed', '/ai/closed')
+    db.add_ai_session(USER_ID, 11, 'started', '/ai/started')
+    db.clear_ai_session(USER_ID, 13, '/ai/cleared')
 
     due = int(time.time()) + 3600
     tasks = [
@@ -1516,12 +1518,14 @@ async def test_sessions_lists_each_session_with_its_state_and_tasks_and_a_button
             f'Agent <code>9</code>: closed\n/ai/closed\n'
             f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;'
         ),
+        'Agent <code>11</code>: closed\n/ai/started',
     ]
     assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
         [(f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0')],
         [('Stop agent 3', f'stop_{USER_ID}_3'), ('Wake agent 3', 'wake_3')],
         [('Stop agent 5', f'stop_{USER_ID}_5')],
         [('Wake agent 9', 'wake_9')],
+        [('Wake agent 11', 'wake_11')],
     ]
 
 

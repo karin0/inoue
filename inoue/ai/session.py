@@ -1543,8 +1543,8 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
     tasks: dict[int, list[Task]] = {}
     for t in _tasks():
         tasks.setdefault(t.thread_id, []).append(t)
-    # An agent that has a task but no loaded session is closed.
-    keys = [*sessions, *((USER_ID, t) for t in tasks if (USER_ID, t) not in sessions)]
+    closed = {(USER_ID, t): cwd for t, cwd in db.ai_agents(USER_ID) if (USER_ID, t) not in sessions}
+    keys = [*sessions, *closed]
     blocks: list[str] = []
     rows: list[list[InlineKeyboardButton]] = []
     for k in keys:
@@ -1557,9 +1557,7 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
         row: list[InlineKeyboardButton] = []
         if (s := sessions.get(k)) is None:
-            state = None
-            # The task table keeps a task only for a topic that has a session.
-            _, cwd, _ = cast('tuple[str | None, str, int | None]', db.get_ai_session(*k))
+            state, cwd = None, closed[k]
         else:
             state, cwd = s.state(idle.get(k)), s.cwd
             if state is not None:
