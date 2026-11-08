@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import tool
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from telethon.events import MessageEdited, NewMessage, UserUpdate
 from telethon.tl.functions.messages import GetForumTopicsRequest
-from telethon.tl.types import ForumTopic, User
+from telethon.tl.types import ForumTopic, SendMessageCancelAction, User
 from telethon.utils import get_display_name, get_peer_id
 
 from bot import bot, callback_query
@@ -24,19 +25,24 @@ from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult, stamp
 from .mtproto import CHUNK, topic_of
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from datetime import datetime
 
     from telethon.hints import EntityLike
     from telethon.tl import patched
     from telethon.tl.types import Document
+    from telethon.tl.types.messages import ForumTopics
 
     from .mtproto import Mtproto
 
 # How long a tool call waits for `USER_ID` to press a button.
 GRANT_SECS = 10 * 60
-POLL_SECS = 2
 WAIT_LIMIT = 5 * 60
+# How long a chat stays quiet after the replies to a post before `post` returns
+# them, and how long an action such as typing lasts unless its sender renews it.
+QUIET_SECS = 3
+ACTION_SECS = 6
+# The topic of the messages of a forum that belong to no other topic.
+GENERAL = 1
 
 
 class TargetArgs(TypedDict):
@@ -139,33 +145,81 @@ class Peers:
         await m.edit_reply_markup(_markup(('Revoke', f'revoke_{id}')))
         return peer
 
-    async def _replies(self, peer: EntityLike, topic: int, after: int, quiet: float) -> Fields:
-        '''The messages after `after`, once one has arrived and none has arrived,
-        changed or gone for `quiet` seconds, or after `WAIT_LIMIT` seconds.'''
+    async def _replies(self, peer: EntityLike, topic: int, after: int, limit: float) -> Fields:
+        '''The messages after `after`, once one has arrived and for `QUIET_SECS`
+        none has arrived or changed and nobody has shown an action such as
+        typing, or after `limit` seconds.'''
         client = self._mtproto.client
         loop = asyncio.get_running_loop()
-        msgs: list[patched.Message] = []
-        state: Sequence[tuple[object, ...]] = ()
-        changed = start = loop.time()
-        while loop.time() - start < WAIT_LIMIT:
-            await asyncio.sleep(POLL_SECS)
-            msgs = cast(
-                'list[patched.Message]',
-                await client.get_messages(peer, limit=CHUNK, min_id=after, reply_to=topic or None),
+        changed = asyncio.Event()
+        # When the action that each sender shows ends, unless it cancels it or
+        # sends a message first.
+        acting: dict[int | None, float] = {}
+        arrived = False
+
+        async def fetch() -> list[patched.Message]:
+            msgs = await client.get_messages(
+                peer, limit=CHUNK, min_id=after, reply_to=topic or None
             )
-            if (new := [(m.id, m.edit_date, m.message) for m in msgs]) != state:
-                state = new
-                changed = loop.time()
-            elif state and loop.time() - changed >= quiet:
-                return {'replies': await self._mtproto.describe(reversed(msgs))}
-        return {'replies': await self._mtproto.describe(reversed(msgs)), 'timed_out': True}
+            return cast('list[patched.Message]', msgs)
+
+        async def on_message(event: NewMessage.Event | MessageEdited.Event):
+            m = event.message
+            if m.id > after and (not topic or (topic_of(m) or GENERAL) == topic):
+                nonlocal arrived
+                acting.pop(m.sender_id, None)
+                arrived = True
+                changed.set()
+
+        async def on_action(event: UserUpdate.Event):
+            u = event.original_update
+            if (
+                event.action is None
+                or topic
+                and (getattr(u, 'top_msg_id', None) or GENERAL) != topic
+            ):
+                return
+            if isinstance(event.action, SendMessageCancelAction):
+                acting.pop(event.sender_id, None)
+            else:
+                acting[event.sender_id] = loop.time() + ACTION_SECS
+            changed.set()
+
+        handlers = [
+            (on_message, NewMessage(chats=peer)),
+            (on_message, MessageEdited(chats=peer)),
+            (on_action, UserUpdate(chats=peer)),
+        ]
+        for handler in handlers:
+            client.add_event_handler(*handler)
+        try:
+            deadline = loop.time() + limit
+            # A reply may have arrived before the handlers.
+            arrived = arrived or bool(await fetch())
+            while (left := deadline - loop.time()) > 0:
+                changed.clear()
+                if arrived:
+                    left = min(left, max(QUIET_SECS, max(acting.values(), default=0) - loop.time()))
+                try:
+                    async with asyncio.timeout(left):
+                        await changed.wait()
+                except TimeoutError:
+                    if arrived and loop.time() < deadline:
+                        return {'replies': await self._mtproto.describe(reversed(await fetch()))}
+        finally:
+            for handler in handlers:
+                client.remove_event_handler(*handler)
+        return {'replies': await self._mtproto.describe(reversed(await fetch())), 'timed_out': True}
 
     async def _topics(self, peer: EntityLike, limit: int, query: str | None) -> list[Fields]:
         '''The latest active `limit` topics of the forum `peer` whose titles match
         `query`, each with its last message.'''
         client = self._mtproto.client
         input_peer = await client.get_input_entity(peer)
-        r = await client(GetForumTopicsRequest(input_peer, None, 0, 0, limit, q=query))
+        r = cast(
+            'ForumTopics',
+            await client(GetForumTopicsRequest(input_peer, None, 0, 0, limit, q=query)),
+        )
         topics = [t for t in r.topics if isinstance(t, ForumTopic)]
         last = cast(
             'list[patched.Message | None]',
@@ -233,8 +287,9 @@ class Peers:
             'the host by its `path`, absolute or relative to your working directory, with '
             'the `text` as its caption, or a sticker that the stickers tool shows, as '
             '`<pack>/<number>`. With `wait`, also return the messages that arrive after it, '
-            'once one has arrived and the chat or the topic has been quiet for `wait` seconds, '
-            f'or after {WAIT_LIMIT} seconds. Your owner grants each chat or topic once per '
+            'once one has arrived and the chat or the topic has been quiet for '
+            f'{QUIET_SECS} seconds with nobody typing, or after `wait` seconds, at most '
+            f'{WAIT_LIMIT}. Your owner grants each chat or topic once per '
             'session with a button, which the call waits for.',
             PostArgs,
         )
@@ -271,8 +326,8 @@ class Peers:
             log.info('ai: agent %d: posted %d in %s', self._thread_id, sent.id, args['chat'])
             # The call holds the content of the message.
             fields: Fields = {'sent': {'id': sent.id, 'date': stamp(cast('datetime', sent.date))}}
-            if (quiet := args.get('wait')) is not None:
-                fields |= await self._replies(peer, topic, sent.id, quiet)
+            if (wait := args.get('wait')) is not None:
+                fields |= await self._replies(peer, topic, sent.id, min(wait, WAIT_LIMIT))
             return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 
         return [read, post]

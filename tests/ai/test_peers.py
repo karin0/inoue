@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from telegram import Message
+from telethon import events
 from telethon.tl.functions.messages import GetForumTopicsRequest
 from telethon.tl.types import (
     ForumTopic,
@@ -18,6 +19,9 @@ from telethon.tl.types import (
     MessageReplyHeader,
     PeerNotifySettings,
     PeerUser,
+    SendMessageCancelAction,
+    SendMessageTypingAction,
+    UpdateChannelUserTyping,
     User,
 )
 from telethon.tl.types.messages import ForumTopics
@@ -29,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from claude_agent_sdk import SdkMcpTool
+    from telethon.tl.types import TypeSendMessageAction
 
 PEER = InputPeerUser(9, 0)
 # The topics of the agents, unique to each test since the tests share the database.
@@ -264,28 +269,67 @@ def test_a_grant_of_a_topic_covers_only_that_topic_and_one_of_the_chat_every_top
     assert [db.has_ai_grant(agent, 9, t) for t in (5, 6, 0)] == [True, True, True]
 
 
+class Chat:
+    '''A client that posts in topic 5 of a chat as message 10, and delivers
+    the events of the chat to the handlers of a wait.'''
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, before: list[MagicMock] | None = None):
+        monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+        monkeypatch.setattr(peers, 'QUIET_SECS', QUIET)
+        monkeypatch.setattr(peers, 'ACTION_SECS', 10 * QUIET)
+        self.handlers: list[tuple[Any, Any]] = []
+        # The messages after the post, newest first.
+        self.msgs = before or []
+        self.client = MagicMock(
+            send_message=AsyncMock(return_value=posted()),
+            get_messages=AsyncMock(side_effect=lambda *_, **__: list(self.msgs)),
+            add_event_handler=lambda *h: self.handlers.append(h),
+            remove_event_handler=lambda *h: self.handlers.remove(h),
+        )
+        self.agent = next(AGENTS)
+        db.add_ai_grant(self.agent, 9, 5)
+
+    def post(self, wait: float) -> asyncio.Future[dict[str, Any]]:
+        args = {'chat': 'over_bot', 'topic': 5, 'text': 'hi', 'wait': wait}
+        return asyncio.ensure_future(tools(self.client, self.agent)['post'].handler(args))
+
+    async def emit(self, kind: type, event: object):
+        for callback, builder in list(self.handlers):
+            if isinstance(builder, kind):
+                await callback(event)
+
+    async def reply(self, id: int, text: str, topic: int = 5):
+        m = message(id, text)
+        m.reply_to = MessageReplyHeader(reply_to_msg_id=topic, forum_topic=True)
+        if topic == 5:
+            self.msgs.insert(0, m)
+        await self.emit(events.NewMessage, MagicMock(message=m))
+
+    async def act(self, action: TypeSendMessageAction, topic: int = 5):
+        update = UpdateChannelUserTyping(1, PeerUser(9), action, top_msg_id=topic)
+        await self.emit(
+            events.UserUpdate, MagicMock(action=action, sender_id=9, original_update=update)
+        )
+
+
+QUIET = 0.05
+
+
 async def test_post_returns_the_replies_once_the_chat_is_quiet(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
-    monkeypatch.setattr(peers, 'POLL_SECS', 0)
-    agent = next(AGENTS)
-    db.add_ai_grant(agent, 9, 5)
-    polls = [
-        [],
-        [message(11, '…')],
-        [message(11, 'answer', edited=1)],
-        [message(12, 'more'), message(11, 'answer', edited=1)],
-    ]
-    client = MagicMock(
-        send_message=AsyncMock(return_value=posted()),
-        get_messages=AsyncMock(side_effect=lambda *_, **__: polls.pop(0) if polls else last),
-    )
-    last = [message(12, 'more'), message(11, 'answer', edited=1)]
-    result = await tools(client, agent)['post'].handler(
-        {'chat': 'over_bot', 'topic': 5, 'text': 'hi', 'wait': 0}
-    )
+    chat = Chat(monkeypatch)
+    call = chat.post(60)
+    await until(lambda: chat.handlers)
+    # A message in another topic is no reply.
+    await chat.reply(11, 'elsewhere', topic=6)
+    await asyncio.sleep(2 * QUIET)
+    assert not call.done()
+    await chat.reply(12, 'answer')
+    await asyncio.sleep(QUIET / 2)
+    await chat.reply(13, 'more')
+    result = await asyncio.wait_for(call, 20 * QUIET)
     # Telethon would parse the text as Markdown.
-    assert client.send_message.call_args.kwargs == {'reply_to': 5, 'parse_mode': None}
-    assert client.get_messages.call_args.kwargs | {'limit': 0} == {
+    assert chat.client.send_message.call_args.kwargs == {'reply_to': 5, 'parse_mode': None}
+    assert chat.client.get_messages.call_args.kwargs | {'limit': 0} == {
         'limit': 0,
         'min_id': 10,
         'reply_to': 5,
@@ -295,20 +339,55 @@ async def test_post_returns_the_replies_once_the_chat_is_quiet(monkeypatch: pyte
         'id': 10,
         'date': chat_tools.stamp(POSTED),
     }
+    assert chat.handlers == []
 
 
-async def test_post_stops_waiting_at_its_limit(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
-    monkeypatch.setattr(peers, 'POLL_SECS', 0)
-    monkeypatch.setattr(peers, 'WAIT_LIMIT', 0)
-    agent = next(AGENTS)
-    db.add_ai_grant(agent, 9, 0)
-    client = MagicMock(send_message=AsyncMock(return_value=posted()))
-    result = await tools(client, agent)['post'].handler(
-        {'chat': 'over_bot', 'text': 'hi', 'wait': 5}
-    )
+async def test_post_waits_while_someone_types(monkeypatch: pytest.MonkeyPatch):
+    chat = Chat(monkeypatch)
+    call = chat.post(60)
+    await until(lambda: chat.handlers)
+    await chat.reply(11, 'answer')
+    await chat.act(SendMessageTypingAction())
+    # Typing in another topic leaves the wait as it is.
+    await chat.act(SendMessageCancelAction(), topic=6)
+    await asyncio.sleep(2 * QUIET)
+    assert not call.done()
+    # The message ends the typing of its sender.
+    await chat.reply(12, 'more')
+    assert texts(await asyncio.wait_for(call, 3 * QUIET), 'replies') == ['answer', 'more']
+
+
+async def test_post_stops_waiting_once_the_typing_is_cancelled(monkeypatch: pytest.MonkeyPatch):
+    chat = Chat(monkeypatch)
+    call = chat.post(60)
+    await until(lambda: chat.handlers)
+    await chat.reply(11, 'answer')
+    await chat.act(SendMessageTypingAction())
+    await chat.act(SendMessageCancelAction())
+    assert texts(await asyncio.wait_for(call, 3 * QUIET), 'replies') == ['answer']
+
+
+async def test_post_returns_a_reply_that_arrived_before_it_listened(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    chat = Chat(monkeypatch, before=[message(11, 'answer')])
+    result = await asyncio.wait_for(chat.post(60), 20 * QUIET)
+    assert texts(result, 'replies') == ['answer']
+    assert 'timed_out' not in json.loads(result['content'][0]['text'])
+
+
+@pytest.mark.parametrize(('wait', 'limit'), [(QUIET, 60), (60, QUIET)])
+async def test_post_stops_waiting_after_its_wait_or_the_limit(
+    monkeypatch: pytest.MonkeyPatch, wait: float, limit: float
+):
+    chat = Chat(monkeypatch)
+    monkeypatch.setattr(peers, 'WAIT_LIMIT', limit)
+    call = chat.post(wait)
+    await until(lambda: chat.handlers)
+    await chat.act(SendMessageTypingAction())
+    result = await asyncio.wait_for(call, 20 * QUIET)
     assert json.loads(result['content'][0]['text'])['timed_out']
-    assert client.send_message.call_args.kwargs['reply_to'] is None
+    assert chat.handlers == []
 
 
 @pytest.mark.parametrize(
