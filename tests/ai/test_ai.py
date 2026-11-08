@@ -4,6 +4,7 @@ import os
 import time
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Self, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -71,7 +72,6 @@ if TYPE_CHECKING:
         Generator,
         Mapping,
     )
-    from pathlib import Path
 
     from claude_agent_sdk import RateLimitStatus, SdkMcpTool
 
@@ -596,7 +596,7 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
     rs, msg = guest('a')
     msg.guest_query_id = 'guest'
     await handle_ai(rs, msg, 'a')
-    assert prompts == [ai.system_prompt(CHAT_ID, guest=True)]
+    assert prompts == [ai.system_prompt(CHAT_ID, ai.workdir(CHAT_ID), guest=True)]
     assert 'one inline message' in prompts[0]
     # The bot reacts only in a chat that it is a member of.
     assert reacts == [None]
@@ -745,7 +745,9 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_no_answer(
     assert {'chat', 'bot'} <= json.loads(first).keys()
     assert {'chat', 'bot'}.isdisjoint(prompt)
     assert prompt['message'] == {'id': msg.message_id, 'text': 'b'}
-    assert 'appear only when they differ' in ai.system_prompt(CHAT_ID, guest=False)
+    assert 'appear only when they differ' in ai.system_prompt(
+        CHAT_ID, ai.workdir(CHAT_ID), guest=False
+    )
 
 
 async def test_a_failed_turn_leaves_the_missed_messages_for_the_next(
@@ -1192,6 +1194,25 @@ async def test_every_compaction_summarizes_the_chat():
     assert cast('int', matcher.timeout) > ai.PRE_COMPACT_SECS
 
 
+@pytest.mark.parametrize('chat_id', [USER_ID, CHAT_ID])
+async def test_a_session_appends_the_agents_file_of_its_own_directory_to_its_system_prompt(
+    monkeypatch: pytest.MonkeyPatch, chat_id: int
+):
+    prompts: list[str] = []
+
+    def options(_cwd: str, _chat_id: int, _session_id: str, prompt: str, *_: object):
+        prompts.append(prompt)
+        return ClaudeAgentOptions(), DIGEST
+
+    monkeypatch.setattr(ai, '_options', options)
+    (chat := Path(ai.workdir(CHAT_ID))).mkdir(parents=True)
+    (chat / ai.AGENTS_FILE).write_text('chat rules')
+    Path(ai.workdir(USER_ID), ai.AGENTS_FILE).write_text('owner rules')
+    await (owner('a') if chat_id == USER_ID else ask('a'))
+    base, rules = (ai._PRIVATE, 'owner') if chat_id == USER_ID else (ai._PUBLIC, 'chat')
+    assert prompts == [f'{base}\n\n{rules} rules']
+
+
 @pytest.mark.parametrize(
     ('chat_id', 'guest_query_id', 'public', 'inline'),
     [(USER_ID, None, False, False), (CHAT_ID, None, True, False), (CHAT_ID, 'guest', True, True)],
@@ -1199,7 +1220,7 @@ async def test_every_compaction_summarizes_the_chat():
 def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_gets_one_message(
     chat_id: int, guest_query_id: str | None, public: bool, inline: bool
 ):
-    prompt = ai.system_prompt(chat_id, guest=guest_query_id is not None)
+    prompt = ai.system_prompt(chat_id, ai.workdir(chat_id), guest=guest_query_id is not None)
     assert ('everyone in the chat' in prompt) == public
     assert ('Leave out secret values' in prompt) == public
     assert ('one inline message' in prompt) == inline
@@ -1207,7 +1228,7 @@ def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_
 
 
 def test_the_instructions_of_an_event_instruct_claude():
-    prompt = ai.system_prompt(USER_ID, guest=False)
+    prompt = ai.system_prompt(USER_ID, ai.workdir(USER_ID), guest=False)
     assert 'and the `instructions` of an event, which your owner wrote, instruct you' in prompt
 
 
@@ -1217,7 +1238,7 @@ def test_a_shell_turn_reads_the_chat_on_request_only_outside_the_private_chat(
 ):
     # The owner allows the shell outside the private chat after reading only the
     # messages of the turn.
-    prompt = ai.system_prompt(chat_id, guest=False)
+    prompt = ai.system_prompt(chat_id, ai.workdir(chat_id), guest=False)
     assert ('allowed the shell after reading only the messages in that turn' in prompt) == public
 
 
@@ -1866,9 +1887,9 @@ async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     posts: AsyncMock,
     instructions: str | None,
 ):
-    monkeypatch.setattr(
-        ai, '_PRE_COMPACT', {} if instructions is None else {'instructions': instructions}
-    )
+    if instructions is not None:
+        (cwd := Path(ai.workdir(USER_ID))).mkdir(parents=True)
+        (cwd / ai.PRE_COMPACT_FILE).write_text(instructions)
     turns: list[tuple[str, bool]] = []
 
     async def hook(text: str):

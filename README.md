@@ -166,7 +166,8 @@ Each chat or topic has one session, recorded in the `AiSession` table, and the
 guest messages of a chat share one. The sessions of the private chat of
 `USER_ID` with the bot run in `AI_CWD` by default, and those of another chat run in
 `AI_CWD/chats/<chat id>`, so that a turn without the shell reaches only the
-files of its own chat. Sent in the chat, `/clear` starts a new session in the
+files of its own chat. A session appends the `AGENTS.md` of its directory, when
+the file exists, to its system prompt. Sent in the chat, `/clear` starts a new session in the
 directory of the session it ends, or in the private chat of `USER_ID` in the
 directory that follows the command, absolute or relative to `AI_CWD`, which
 `AiSession` keeps for the topic. In that chat, `/fork` copies the session into a
@@ -337,10 +338,10 @@ writes no transcript and never compacts, where Claude can write to files what
 the summary would lose. The turn follows the rules of a wake but takes none of
 its count, the session's lock keeps other turns out until the compaction ends,
 and a failure or the time limit of the turn leaves the compaction to go on with
-a warning. The turn carries the text of `AI_PRE_COMPACT_PROMPT_FILE` as
-instructions of the owner, which can say what to write and where, close to the
-end of the context and outside the system prompt, whose change would leave the
-prompt cache of every session invalid.
+a warning. The turn carries the text of `PRE-COMPACT.md` in the session's
+directory, when the file exists, as instructions of the owner, which can say what
+to write and where, close to the end of the context and outside the system
+prompt, whose change would leave the prompt cache of the session invalid.
 
 Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:
@@ -382,8 +383,6 @@ reaches inoue some other way than its starting environment.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude |
 | `AI_SETTINGS` | a Claude Code settings file for every session, such as its hooks |
-| `AI_PROMPT_FILE` | a text file appended to Claude's system prompt |
-| `AI_PRE_COMPACT_PROMPT_FILE` | a text file of the instructions of each `pre-compact` turn |
 | `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |

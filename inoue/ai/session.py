@@ -92,6 +92,8 @@ CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd
 # The CLI runs in the directory of each session, which a relative path would
 # depend on.
 SETTINGS = None if (f := os.environ.get('AI_SETTINGS')) is None else os.path.abspath(f)
+AGENTS_FILE = 'AGENTS.md'
+PRE_COMPACT_FILE = 'PRE-COMPACT.md'
 
 
 def workdir(chat_id: int) -> str:
@@ -165,17 +167,6 @@ joins every text that you write and carries at most one media, where a sticker a
 as a photo, and with a media the message holds at most {MessageLimit.CAPTION_LENGTH} \
 characters of text.'''
 
-_EXTRA = (
-    ''
-    if (prompt_file := os.environ.get('AI_PROMPT_FILE')) is None
-    else f'\n\n{Path(prompt_file).read_text()}'
-)
-# The fields that each `pre-compact` turn adds to its event.
-_PRE_COMPACT: Fields = (
-    {}
-    if (f := os.environ.get('AI_PRE_COMPACT_PROMPT_FILE')) is None
-    else {'instructions': Path(f).read_text()}
-)
 _UNATTENDED = f'''A turn may also come without a message, as a JSON object whose `event` \
 is `wake` when no turn has run for {IDLE_SECS // 60} minutes, `task` when a `task` that \
 you or another agent set with the schedule tool falls due, `pre-compact` right before your \
@@ -189,7 +180,7 @@ _PRIVATE = f'''You are a Telegram bot that answers your owner in your private ch
 
 {_GUIDE} {_REPLIES}
 
-{_UNATTENDED}{_EXTRA}'''
+{_UNATTENDED}'''
 
 
 def _public(replies: str) -> str:
@@ -204,7 +195,7 @@ whose `shell` is true, read the history of the chat only when your owner asks fo
 since your owner allowed the shell after reading only the messages in that turn.
 
 Leave out secret values, credentials, email addresses, private host names, addresses, \
-file paths and file contents that your owner did not ask to show.{_EXTRA}'''
+file paths and file contents that your owner did not ask to show.'''
 
 
 _PUBLIC = _public(_REPLIES)
@@ -258,14 +249,21 @@ def _compaction_hook(before: Callable[[], Awaitable[None]]) -> HookMatcher:
     return HookMatcher(hooks=[instruct], timeout=PRE_COMPACT_SECS + CONNECT_SECS)
 
 
-def system_prompt(chat_id: int, *, guest: bool) -> str:
-    '''The system prompt of the session of a chat, which answers guest messages
-    when `guest` holds. Only the private chat of `USER_ID` with the bot keeps the
-    answers between the two, and only the bot that is no member of a chat answers
-    a guest message there, as one inline message.'''
-    if chat_id == USER_ID:
-        return _PRIVATE
-    return _INLINE if guest else _PUBLIC
+def _read(cwd: str, name: str) -> str | None:
+    try:
+        return Path(cwd, name).read_text()
+    except FileNotFoundError:
+        return None
+
+
+def system_prompt(chat_id: int, cwd: str, *, guest: bool) -> str:
+    '''The system prompt of the session of a chat that runs in `cwd`, which
+    answers guest messages when `guest` holds. Only the private chat of `USER_ID`
+    with the bot keeps the answers between the two, and only the bot that is no
+    member of a chat answers a guest message there, as one inline message.'''
+    prompt = _PRIVATE if chat_id == USER_ID else _INLINE if guest else _PUBLIC
+    extra = _read(cwd, AGENTS_FILE)
+    return prompt if extra is None else f'{prompt}\n\n{extra}'
 
 
 def _options(
@@ -755,7 +753,7 @@ class Session:
             private.append(schedule_tool(self))
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
-        prompt = system_prompt(key[0], guest=guest)
+        prompt = system_prompt(key[0], cwd, guest=guest)
 
         def options(sid: str) -> tuple[ClaudeAgentOptions, str]:
             return _options(
@@ -902,9 +900,11 @@ class Session:
             env={**self._options.env, 'DISABLE_AUTO_COMPACT': '1'},
             extra_args={**self._options.extra_args, 'no-session-persistence': None},
         )
+        text = _read(self._cwd, PRE_COMPACT_FILE)
+        fields = {} if text is None else {'instructions': text}
         try:
             async with asyncio.timeout(PRE_COMPACT_SECS), ClaudeSDKClient(options) as client:
-                await self._unattended(client, 'pre-compact', **_PRE_COMPACT)
+                await self._unattended(client, 'pre-compact', **fields)
         except Exception as e:
             log.warning('ai: %s: pre-compact: %r', self._id, e)
 
