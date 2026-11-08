@@ -113,7 +113,7 @@ NOTE_CHARS = 40
 COMPACT_TOKENS = 150_000
 # The turns without a message of `USER_ID` that may run after each of its
 # messages in its private chat with the bot.
-UNATTENDED_TURNS = 10
+UNATTENDED_TURNS = 25
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 PRE_COMPACT_SECS = 10 * 60

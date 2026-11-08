@@ -1705,7 +1705,12 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     assert (copy.options.resume, copy.options.fork_session) == (sid, True)
     assert (copy.options.session_id, copy.options.cwd) == (fork[0], ai.CWD)
     assert unattended(copy) == [
-        {'event': 'fork', 'date': unattended(copy)[0]['date'], 'turns_left': 10, 'agent': 3}
+        {
+            'event': 'fork',
+            'date': unattended(copy)[0]['date'],
+            'turns_left': ai.UNATTENDED_TURNS,
+            'agent': 3,
+        }
     ]
     assert copy.texts == ['fork', 'b']
     assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
