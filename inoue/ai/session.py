@@ -2,6 +2,7 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -537,7 +538,7 @@ class Reply:
         now = time.monotonic()
         text = f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s'
         if (c := self._context) is not None:
-            text += f' · {c[0] / 1000:.0f}k · {c[1]:.0%} cached'
+            text += f' · {c[0] / 1000:.0f}k · {math.floor(c[1] * 100)}%'
         if self._chat_id == USER_ID:
             text += '\n' + truncate_text(json.dumps(args, ensure_ascii=False), STATUS_ARGS)
         self._line = text
