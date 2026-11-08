@@ -83,18 +83,24 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
     @tool(
         'schedule',
         'Set, list or cancel your tasks, each of which starts a turn of its own with the '
-        "event `task` at its time. With `note`, set a task with that note, at `at`, a time in "
-        "the form of a message's `date`, or now without `at`, which takes one of `turns_left` "
-        'in a turn without a message. With `agent` as well, set the task for the agent with '
-        'that id, which gets its event in place of you. Without arguments, list your tasks, '
-        'where `by` is `owner` for a task set in a turn about a message of your owner, and '
-        '`from` is the agent that set the task for you. With `cancel`, cancel your task with '
-        'that id.',
+        'event `task` at its time. With any of `at`, `note` and `agent`, set a task at `at`, '
+        "a time in the form of a message's `date`, or now without it, with the `note` if "
+        'given. In a turn without a message, each task you set takes one of `turns_left`. '
+        'With `agent`, set the task for the agent with that id, which gets its event in place '
+        'of you. Without arguments, list your tasks, where `by` is `owner` for a task set in a '
+        'turn about a message of your owner, and `from` is the agent that set the task for '
+        'you. With `cancel`, cancel your task with that id.',
         ScheduleArgs,
     )
     async def schedule(args: ScheduleArgs) -> ToolResult:
         match args:
-            case {'note': str(note), **rest} if note.strip() and rest.keys() <= {'at', 'agent'}:
+            case {'cancel': int(id)} if len(args) == 1:
+                if not planner.cancel_task(id):
+                    return error(f'No task {id}.')
+                return _text(f'Cancelled task {id}.')
+            case _ if not args:
+                return _text(json.dumps([t.fields() for t in planner.tasks()], ensure_ascii=False))
+            case _ if 'cancel' not in args:
                 if (at := args.get('at')) is None:
                     t = int(time.time())
                 else:
@@ -104,15 +110,10 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
                         return error(f'`at` takes a time like {stamp(datetime.now())}.')
                     if t <= time.time():
                         return error(f'{at} has passed.')
+                note = args.get('note', '').strip()
                 return _text(f'Set task {planner.add_task(t, note, args.get("agent"))}.')
-            case {'cancel': int(id)} if len(args) == 1:
-                if not planner.cancel_task(id):
-                    return error(f'No task {id}.')
-                return _text(f'Cancelled task {id}.')
-            case _ if not args:
-                return _text(json.dumps([t.fields() for t in planner.tasks()], ensure_ascii=False))
             case _:
-                return error('Give `note` with optional `at` and `agent`, `cancel`, or nothing.')
+                return error('Give `cancel` alone.')
 
     return schedule
 

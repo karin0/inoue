@@ -52,13 +52,10 @@ async def test_a_task_falls_due_at_the_instant_that_at_gives_in_any_zone():
     [
         {'at': '2099-01-02 12:04', 'note': 'x'},
         {'at': 'tomorrow', 'note': 'x'},
-        {'at': '2099-01-02 12:04 +0900', 'note': ' '},
-        {'at': '2099-01-02 12:04 +0900'},
         {'at': '2099-01-02 12:04 +0900', 'note': 'x', 'cancel': 1},
-        {'agent': 3},
     ],
 )
-async def test_a_task_needs_a_time_with_its_offset_and_a_note(args: dict):
+async def test_a_task_needs_a_time_with_its_offset_and_no_cancel(args: dict):
     planner = FakePlanner()
     is_error, _ = await call(planner, args)
     assert is_error
@@ -72,6 +69,16 @@ async def test_a_task_without_a_time_falls_due_now_for_the_agent_it_names():
     [(at, note, agent)] = planner.added
     assert before <= at <= time.time()
     assert (note, agent) == ('x', 3)
+
+
+@pytest.mark.parametrize(
+    ('args', 'agent'), [({'at': '2099-01-02 12:04 +0900'}, None), ({'agent': 3, 'note': ' '}, 3)]
+)
+async def test_a_task_may_have_no_note(args: dict, agent: int | None):
+    planner = FakePlanner()
+    assert await call(planner, args) == (False, 'Set task 1.')
+    [(_, note, added_agent)] = planner.added
+    assert (note, added_agent) == ('', agent)
 
 
 def test_only_a_task_that_another_agent_set_tells_its_agent():

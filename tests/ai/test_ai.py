@@ -2079,7 +2079,7 @@ async def test_a_task_for_another_agent_shows_in_its_topic_once_it_runs_there(
     assert prompt['event'] == 'task'
     assert cast('dict', prompt['task'])['from'] == 0
     assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
-        ('From agent 0: hi', 3),
+        ('From agent 0\n\nhi', 3),
         ('answer to hi', 3),
     ]
     assert db.ai_tasks() == []
@@ -2133,17 +2133,33 @@ async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
     assert db.get_ai_session(USER_ID, 3) is not None
 
 
-async def test_only_the_note_of_a_failed_task_of_the_owner_reaches_the_chat(
-    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+async def test_only_a_failed_task_of_the_owner_reaches_the_chat_with_or_without_its_note(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
 ):
+    async def hook(text: str):
+        if not text:
+            raise RuntimeError('boom')
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
     due = int(time.time()) - 60
-    db.add_ai_task(0, due, 'fail', False, 0)
+    noted = db.add_ai_task(0, due, 'fail', False, 0)
     db.add_ai_task(0, due + 1, 'fail', True, 0)
+    blank = db.add_ai_task(0, due + 2, '', False, 0)
     await ai.start()
     await spin()
     results = await asyncio.gather(*fired, return_exceptions=True)
-    assert [type(r) for r in results] == [RuntimeError, RuntimeError]
-    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'fail')]
+    assert [type(r) for r in results] == [RuntimeError] * 3
+
+    def head(id: int, at: int) -> str:
+        return f'Task {id}, due {ai.stamp(datetime.fromtimestamp(at))}, failed: RuntimeError'
+
+    assert [c.args for c in posts.call_args_list] == [
+        (USER_ID, f'{head(noted, due)}\n\nfail'),
+        (USER_ID, head(blank, due + 2)),
+    ]
     assert db.ai_tasks() == []
 
 

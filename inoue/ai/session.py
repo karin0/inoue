@@ -812,11 +812,7 @@ class Session:
         if task.source != task.thread_id:
             # The turn sends no status message, so this shows the owner where
             # it comes from.
-            await bot.send_message(
-                USER_ID,
-                f'From agent {task.source}: {task.note}',
-                message_thread_id=task.thread_id or None,
-            )
+            await _post(task, f'From agent {task.source}')
         fields: Fields = {'task': task.fields()}
         if delayed:
             fields['delayed_by'] = 'quota'
@@ -1112,13 +1108,20 @@ def _fire(task: Task, delayed: bool):
 async def _due(task: Task, delayed: bool):
     try:
         await _load((USER_ID, task.thread_id), guest=False).run(task, delayed=delayed)
-    except Exception:
-        # `USER_ID` set the task, whose note reaches the chat even without a turn.
+    except Exception as e:
+        # `USER_ID` set the task, which reaches the chat even without a turn.
         if not task.unattended:
-            await bot.send_message(USER_ID, task.note, message_thread_id=task.thread_id or None)
+            due = stamp(datetime.fromtimestamp(task.at))
+            await _post(task, f'Task {task.id}, due {due}, failed: {type(e).__name__}')
         db.delete_ai_task(task.id, task.thread_id)
         raise
     db.delete_ai_task(task.id, task.thread_id)
+
+
+def _post(task: Task, head: str) -> Awaitable[Message]:
+    '''Posts `head` and the note of `task` in its topic.'''
+    text = f'{head}\n\n{task.note}' if task.note else head
+    return bot.send_message(USER_ID, text, message_thread_id=task.thread_id or None)
 
 
 def _answer_key(chat_id: int, text: str) -> str:

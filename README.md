@@ -256,8 +256,8 @@ and the time. Through `inoue/ai/schedule.py`, Claude sets, lists and cancels
 tasks of its topic, each of which starts a turn of its own at its time. Claude
 calls the session of each topic an agent, whose id is the topic's, and it may
 set a task for any agent whose id `USER_ID` tells it, since the task carries only
-its note. Such a task runs in that agent's topic, where the bot first posts its
-note and its sender, so that `USER_ID` sees where the turn comes from. The
+its optional note. Such a task runs in that agent's topic, where the bot first
+posts its sender and note, so that `USER_ID` sees where the turn comes from. The
 `AiTask` table keeps a task by the Unix time it falls due, so a change of the
 host's time zone moves no task, and a task that fell due while inoue was stopped
 runs once inoue starts. A session idle for most of the prompt cache's hour wakes
@@ -271,7 +271,8 @@ message sets, may run, where such a task counts once it is set, so a loop of
 turns that Claude keeps alive ends. The count and the wakes live in memory, and
 inoue restarts the count when it starts. A task that a turn about a message of
 `USER_ID` sets carries the intent of `USER_ID`, so it counts against no limit,
-and when its turn fails, the bot sends its note to the chat instead. The wakes
+and when its turn fails, the bot reports the failure to the chat with its note
+instead. The wakes
 and the tasks that count also wait until a quota window resets while the CLI
 reports a status other than `allowed` for it, since the status turns into a
 warning at a point that is not published. They wait as well while a window has
