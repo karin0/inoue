@@ -181,8 +181,10 @@ does not wake, `/usage` shows the size of its context and the subscription's quo
 in the CLI, and in the private chat of `USER_ID` the id of its agent. In that
 chat, `/sessions` lists each session that inoue holds in memory, and each
 agent that has a task, with its directory, whether a turn runs or when it wakes
-or closes, and its tasks and the texts that wait for it, under a button for
-each open session that interrupts its turn and closes it until its next turn.
+or closes, and its tasks and the texts that wait for it. Its buttons stop an
+open session, interrupting its turn and closing it until its next turn, and
+wake an agent at once, which shows what it does while `USER_ID` is away without
+a message of `USER_ID` in its topic.
 The session runs in Claude Code's restricted mode, which loads no
 settings or `CLAUDE.md` file by itself, and inoue passes it the settings file
 of `AI_SETTINGS`, whose hooks can record the session for `USER_ID` to audit. Its tools search and fetch the web, read and search the

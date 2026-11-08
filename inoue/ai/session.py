@@ -1112,6 +1112,15 @@ class Session:
     def left(self) -> int:
         return self._left
 
+    async def wake(self):
+        '''Runs a wake at once, as the idle timer would, unless no turn without a
+        message of `USER_ID` is left.'''
+        async with self._lock:
+            if not self._left:
+                return
+            self._left -= 1
+        await self._use(lambda client: self._unattended(client, {'event': 'wake'}))
+
     async def stop(self):
         '''Interrupts the turn that runs and closes the session, which wakes
         no more until its next turn.'''
@@ -1510,8 +1519,8 @@ def _task_line(task: Task) -> str:
 
 
 def _sessions() -> tuple[str, InlineKeyboardMarkup]:
-    '''The text of `/sessions` in HTML, with a button that stops each open
-    session.'''
+    '''The text of `/sessions` in HTML, with buttons that stop each open
+    session and wake each agent that has a turn left and runs none.'''
     idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
     tasks: dict[int, list[Task]] = {}
     for t in _tasks():
@@ -1519,7 +1528,7 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
     # An agent that has a task but no loaded session is closed.
     keys = [*sessions, *((USER_ID, t) for t in tasks if (USER_ID, t) not in sessions)]
     blocks: list[str] = []
-    buttons: list[InlineKeyboardButton] = []
+    rows: list[list[InlineKeyboardButton]] = []
     for k in keys:
         chat_id, thread_id = k
         if chat_id == USER_ID:
@@ -1528,6 +1537,7 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
         else:
             name = f'chat {chat_id}' + (f' topic {thread_id}' if thread_id else '')
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
+        row: list[InlineKeyboardButton] = []
         if (s := sessions.get(k)) is None:
             state = None
             # The task table keeps a task only for a topic that has a session.
@@ -1536,7 +1546,12 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
             state, cwd = s.state(idle.get(k)), s.cwd
             if state is not None:
                 data = f'stop_{chat_id}_{thread_id}'
-                buttons.append(InlineKeyboardButton(f'Stop {name}', callback_data=data))
+                row.append(InlineKeyboardButton(f'Stop {name}', callback_data=data))
+        # A session that is not loaded has every turn left.
+        if chat_id == USER_ID and state != 'running' and (s is None or s.left):
+            row.append(InlineKeyboardButton(f'Wake {name}', callback_data=f'wake_{thread_id}'))
+        if row:
+            rows.append(row)
         head += f': {state or "closed"}'
         if s is not None and chat_id == USER_ID:
             head += f', {s.left} turns left'
@@ -1545,7 +1560,7 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
             lines += map(_task_line, tasks.get(thread_id, ()))
         blocks.append('\n'.join(lines))
     text = '\n\n'.join(blocks) or 'No session.'
-    return text, InlineKeyboardMarkup.from_column(buttons)
+    return text, InlineKeyboardMarkup(rows)
 
 
 @command
@@ -1556,14 +1571,31 @@ async def handle_sessions(rs: Responder, msg: Message):
     await rs.reply_cached(text, ParseMode.HTML, markup)
 
 
+async def _refresh(rs: Responder):
+    '''Shows the current `/sessions` in the message whose button `rs` answers.'''
+    text, markup = _sessions()
+    if (handle := rs.as_edit_handle()) is not None:
+        await handle.edit(text, ParseMode.HTML, markup, allow_not_modified=True)
+
+
 @callback_query('stop')
 async def handle_stop(rs: Responder, query: CallbackQuery, chat_id: int, thread_id: int):
     if (s := sessions.get((chat_id, thread_id))) is not None:
         await s.stop()
-    text, markup = _sessions()
-    if (handle := rs.as_edit_handle()) is not None:
-        await handle.edit(text, ParseMode.HTML, markup, allow_not_modified=True)
+    await _refresh(rs)
     await query.answer()
+
+
+@callback_query('wake')
+async def handle_wake(rs: Responder, query: CallbackQuery, thread_id: int):
+    s = _load((USER_ID, thread_id), guest=False)
+    if not s.left:
+        return await query.answer('No turn without a message of yours is left.')
+    # Telegram takes the answer only within seconds, and the turn may take
+    # minutes, after which the list shows its outcome.
+    await query.answer()
+    await s.wake()
+    await _refresh(rs)
 
 
 @command

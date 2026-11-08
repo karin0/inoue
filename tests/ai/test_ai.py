@@ -3,6 +3,7 @@ import itertools
 import json
 import os
 import time
+import uuid
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1516,10 +1517,11 @@ async def test_sessions_lists_each_session_with_its_state_and_tasks_and_a_button
             f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;'
         ),
     ]
-    assert [(b.text, b.callback_data) for [b] in markup.inline_keyboard] == [
-        (f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0'),
-        ('Stop agent 3', f'stop_{USER_ID}_3'),
-        ('Stop agent 5', f'stop_{USER_ID}_5'),
+    assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
+        [(f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0')],
+        [('Stop agent 3', f'stop_{USER_ID}_3'), ('Wake agent 3', 'wake_3')],
+        [('Stop agent 5', f'stop_{USER_ID}_5')],
+        [('Wake agent 9', 'wake_9')],
     ]
 
 
@@ -1530,8 +1532,58 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
     rs, msg = owner_chat('a', 3)
     await handle_ai(rs, msg, 'a')
     [(_, _, at, _)] = db.ai_idle_sessions()
-    head = (await sessions_text()).split('\n', 1)[0]
-    assert head == f'Agent <code>3</code>: closes at {clock(at)}, 0 turns left'
+    rs, msg = owner_chat('/sessions')
+    await handle_sessions(rs, msg)
+    [(text, _, markup)] = rs.replies
+    assert (
+        str(text).split('\n', 1)[0] == f'Agent <code>3</code>: closes at {clock(at)}, 0 turns left'
+    )
+    assert [[b.text for b in row] for row in markup.inline_keyboard] == [['Stop agent 3']]
+    # A wake of the idle timer may have taken the last turn after the list.
+    await ai.sessions[USER_ID, 3].wake()
+    assert clients[0].texts == ['a']
+
+
+async def wake(thread_id: int) -> tuple[MagicMock, MagicMock]:
+    '''Presses the wake button of an agent under the message of `/sessions`,
+    and returns the query and the handle of that message.'''
+    rs = MagicMock()
+    rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())
+    query = MagicMock(answer=AsyncMock())
+    await ai.handle_wake(rs, query, thread_id)
+    return query, handle
+
+
+async def test_the_wake_button_runs_a_wake_of_its_agent_at_once(
+    clients: list[FakeClient], posts: AsyncMock
+):
+    await handle_ai(*owner_chat('a', 3), 'a')
+    query, handle = await wake(3)
+    [client] = clients
+    assert client.texts == ['a', 'wake']
+    assert [o['turns_left'] for o in unattended(client)] == [ai.UNATTENDED_TURNS - 1]
+    assert posts.call_args.args == (USER_ID, 'answer to wake')
+    query.answer.assert_awaited_once_with()
+    [call] = handle.edit.await_args_list
+    assert f'{ai.UNATTENDED_TURNS - 1} turns left' in call.args[0]
+
+
+async def test_the_wake_button_loads_a_closed_agent(clients: list[FakeClient], posts: AsyncMock):
+    db.add_ai_session(USER_ID, 9, str(uuid.uuid4()), cast('str', ai.CWD))
+    await wake(9)
+    [client] = clients
+    assert client.texts == ['wake']
+
+
+async def test_the_wake_button_takes_a_turn_that_is_left(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
+    await handle_ai(*owner_chat('a', 3), 'a')
+    query, handle = await wake(3)
+    assert clients[0].texts == ['a']
+    query.answer.assert_awaited_once_with('No turn without a message of yours is left.')
+    handle.edit.assert_not_awaited()
 
 
 async def stop(chat_id: int, thread_id: int) -> tuple[MagicMock, MagicMock]:
@@ -1559,7 +1611,7 @@ async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[Fak
         f'Agent <code>3</code>: closed, {left} turns left\n{tilde(session._cwd)}',
         'HTML',
     )
-    assert call.args[2].inline_keyboard == ()
+    assert [[b.text for b in row] for row in call.args[2].inline_keyboard] == [['Wake agent 3']]
     query.answer.assert_awaited_once()
 
 
