@@ -1443,14 +1443,18 @@ async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chat
         (MessageOriginUser(DATE_OF_ORIGIN, User(USER_ID, 'Host', False, username='host')), None),
     ],
 )
-async def test_a_forwarded_reply_names_its_origin_when_another_person_wrote_it(
+async def test_a_forwarded_message_names_its_origin_when_another_person_wrote_it(
     clients: list[FakeClient], origin: MessageOrigin, forwarded_from: dict[str, str] | None
 ):
     rs, msg = guest('who wrote this')
     _, msg.reply_to_message = guest('news')
     msg.reply_to_message.forward_origin = origin
     await handle_ai(rs, msg, 'who wrote this')
-    assert json.loads(clients[0].prompts[0])['reply_to'].get('forwarded_from') == forwarded_from
+    reply_to = json.loads(clients[0].prompts[0])['reply_to']
+    assert reply_to.get('forwarded_from') == forwarded_from
+    # The system prompt takes only a `text` as an instruction of the owner.
+    text = 'text' if forwarded_from is None else 'forwarded_text'
+    assert {k: v for k, v in reply_to.items() if 'text' in k} == {text: 'news'}
 
 
 async def test_the_application_waits_for_no_task_of_an_idle_session(

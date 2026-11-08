@@ -221,7 +221,10 @@ lists the messages that arrived meanwhile. The chat tool returns JSON as well, a
 such as a location, a poll or a service message, as the JSON that the Bot API
 or Telethon gives for it. Every name and text that people wrote stays
 inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
-sender ids, so no text or display name can forge a message or a role.
+sender ids, so no text or display name can forge a message or a role. A
+forwarded message gives the text of its original author as `forwarded_text`,
+since the system prompt takes only the `text` of the turn's message as an
+instruction of `USER_ID`.
 
 The chat tools read a chat over MTProto as `USER_ID` through `inoue/ai/mtproto.py`,
 and also show the profile of the sender of a message, or of the original author

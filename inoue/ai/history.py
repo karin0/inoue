@@ -166,10 +166,12 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     '''`m` with the text `text`, whose sticker lies in a pack of `found`.'''
     sender = _sender(m)
     fields: Fields = {'id': m.message_id, 'from': named(*sender)}
-    if text:
-        fields['text'] = visible(text)
+    key = 'text'
     if (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
         fields['forwarded_from'] = named(*origin)
+        key = 'forwarded_text'
+    if text:
+        fields[key] = visible(text)
     if (a := attachment(m)) is not None:
         kind, f = a
         emoji, place = (f.emoji, _place(f, found)) if isinstance(f, Sticker) else (None, None)

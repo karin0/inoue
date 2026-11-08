@@ -77,7 +77,7 @@ class Known:
                         sender = prompt['from']
                     # A message without its sender is still in full.
                     if answered is not None:
-                        messages[answered] = (prompt.get('text'), prompt.get('media'))
+                        messages[answered] = _content(prompt)
                 elif 'event' in o:
                     answering, answered = True, None
                 for id, text, media in _messages(o):
@@ -94,12 +94,11 @@ class Known:
 
     def fold(self, m: Fields) -> Fields:
         '''`m` by reference when the context holds it, or else `m` itself.'''
-        text = m.get('text')
         if self.is_answer(m):
-            if (answered := self.answers[cast('str', text)]) is None:
+            if (answered := self.answers[cast('str', m['text'])]) is None:
                 return {'id': m['id']}
             return {'id': m['id'], 'answer_to': answered}
-        if self.messages.get(cast('int', m['id'])) == (text, m.get('media')):
+        if self.messages.get(cast('int', m['id'])) == _content(m):
             return {'id': m['id']}
         return m
 
@@ -130,12 +129,18 @@ def _objects(content: str | list[dict]) -> Iterator[object]:
         yield o
 
 
+def _content(m: Mapping[str, object]) -> tuple[object, object]:
+    '''The text and the media of the message `m`, whose text a forwarded message
+    gives as `forwarded_text`.'''
+    return m.get('text', m.get('forwarded_text')), m.get('media')
+
+
 def _messages(o: object) -> Iterator[tuple[int, object, object]]:
     '''The id, the text and the media of each message that `o` describes in
     full, which names its sender.'''
     if isinstance(o, dict):
         if isinstance(id := o.get('id'), int) and 'from' in o:
-            yield id, o.get('text'), o.get('media')
+            yield id, *_content(o)
         for v in o.values():
             yield from _messages(v)
     elif isinstance(o, list):

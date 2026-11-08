@@ -51,7 +51,15 @@ def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
                 reply_to={'id': 9, 'from': ALICE, 'text': 'hi'},
             ),
         ),
-        ('user', tool_result([{'id': 8, 'from': ALICE, 'date': 'd', 'media': PHOTO}])),
+        (
+            'user',
+            tool_result(
+                [
+                    {'id': 7, 'from': OWNER, 'forwarded_from': ALICE, 'forwarded_text': 'news'},
+                    {'id': 8, 'from': ALICE, 'date': 'd', 'media': PHOTO},
+                ]
+            ),
+        ),
         ('assistant', answer('A')),
     )
     return Known.read(SESSION, str(tmp_path))
@@ -64,6 +72,8 @@ def test_an_answer_of_the_bot_refers_to_the_message_it_answered(known: Known):
 def test_a_message_that_a_prompt_or_a_tool_result_held_appears_as_its_id(known: Known):
     assert known.fold({'id': 9, 'from': ALICE, 'date': 'd', 'text': 'hi'}) == {'id': 9}
     assert known.fold({'id': 8, 'from': ALICE, 'media': PHOTO}) == {'id': 8}
+    forwarded = {'id': 7, 'from': OWNER, 'forwarded_from': ALICE, 'forwarded_text': 'news'}
+    assert known.fold(forwarded) == {'id': 7}
 
 
 @pytest.mark.parametrize(
@@ -72,6 +82,7 @@ def test_a_message_that_a_prompt_or_a_tool_result_held_appears_as_its_id(known: 
         # Someone other than the bot wrote the text of an answer.
         {'id': 12, 'from': OWNER, 'text': 'A'},
         {'id': 9, 'from': ALICE, 'text': 'edited'},
+        {'id': 7, 'from': OWNER, 'forwarded_from': ALICE, 'forwarded_text': 'edited'},
         # A turn with the shell gives the path of the file.
         {'id': 8, 'from': ALICE, 'media': {**PHOTO, 'path': 'attachments/a.jpg'}},
         # The compaction left these out of the context.
