@@ -177,12 +177,12 @@ _PRE_COMPACT: Fields = (
 )
 _UNATTENDED = f'''A turn may also come without a message, as a JSON object whose `event` \
 is `wake` when no turn has run for {IDLE_SECS // 60} minutes, `task` when a `task` that \
-the schedule tool set falls due, `pre-compact` right before your context is compacted, or \
-`fork` in a new topic that your owner copied this session into, whose `topic` is the topic \
-of the original, 0 for the chat outside every topic. A `pre-compact` turn runs in a copy of \
-this session that is discarded after the turn, and the compaction that follows writes the \
-summary. `turns_left` counts the turns without a message that may still run before your \
-owner writes again, and each wake takes one.'''
+you or another agent set with the schedule tool falls due, `pre-compact` right before your \
+context is compacted, or `fork` in a new agent that you were copied into, whose `agent` \
+is the id of the original. A `pre-compact` turn runs in a copy of this session \
+that is discarded after the turn, and the compaction that follows writes the summary. \
+`turns_left` counts the turns without a message that may still run before your owner \
+writes again, and each wake takes one.'''
 
 _PRIVATE = f'''You are a Telegram bot that answers your owner in your private chat.
 
@@ -807,12 +807,20 @@ class Session:
 
         await self._use(turn)
 
-    def run(self, task: Task, *, delayed: bool) -> Awaitable[None]:
+    async def run(self, task: Task, *, delayed: bool):
         '''Runs the turn of `task`, which the quota has `delayed` past its time.'''
+        if task.source != task.thread_id:
+            # The turn sends no status message, so this shows the owner where
+            # it comes from.
+            await bot.send_message(
+                USER_ID,
+                f'From agent {task.source}: {task.note}',
+                message_thread_id=task.thread_id or None,
+            )
         fields: Fields = {'task': task.fields()}
         if delayed:
             fields['delayed_by'] = 'quota'
-        return self._use(lambda client: self._unattended(client, 'task', **fields))
+        await self._use(lambda client: self._unattended(client, 'task', **fields))
 
     async def _unattended(self, client: ClaudeSDKClient, event: str, **fields: object):
         log.info('ai: %s: %s, %d turns left', self._id, event, self._left)
@@ -889,14 +897,17 @@ class Session:
     def _answered(self) -> int:
         return self._current().latest
 
-    def add_task(self, at: int, note: str) -> int:
+    def add_task(self, at: int, note: str, agent: int | None) -> int:
+        source = self._key[1]
+        thread_id = source if agent is None else agent
+        if db.get_ai_session(USER_ID, thread_id) is None:
+            raise ValueError(f'No agent {thread_id}.')
         if unattended := not self._current().attended:
             if not self._left:
                 raise ValueError('No turn without a message of your owner is left for a task.')
             self._left -= 1
-        thread_id = self._key[1]
-        id = db.add_ai_task(thread_id, at, note, unattended)
-        _arm(Task(id, thread_id, at, note, unattended), at)
+        id = db.add_ai_task(thread_id, at, note, unattended, source)
+        _arm(Task(id, thread_id, at, note, unattended, source), at)
         return id
 
     def tasks(self) -> list[Task]:
@@ -996,7 +1007,7 @@ class Session:
             s = Session(k, guest=False)
             s._resume = self._id
             try:
-                await s._use(lambda client: s._unattended(client, 'fork', topic=self._key[1]))
+                await s._use(lambda client: s._unattended(client, 'fork', agent=self._key[1]))
             except Exception:
                 db.delete_ai_session(*k)
                 raise
@@ -1345,13 +1356,16 @@ async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
 
 @command
 async def handle_session(rs: Responder, msg: Message):
-    if (row := db.get_ai_session(*key(msg))) is None or (sid := row[0]) is None:
+    if (row := db.get_ai_session(*(k := key(msg)))) is None or (sid := row[0]) is None:
         return await rs.reply_cached('No session in this chat.')
     # The CLI finds a session by the directory it ran in, and a fork leaves
     # the transcript that inoue resumes untouched.
-    await rs.reply_cached(
-        *pre_block(f'cd {shlex.quote(row[1])} && claude --resume {sid} --fork-session')
-    )
+    text, mode = pre_block(f'cd {shlex.quote(row[1])} && claude --resume {sid} --fork-session')
+    # The schedule tool takes the topic of a session of the private chat as the
+    # id of its agent.
+    if k[0] == USER_ID:
+        text = f'Agent {k[1]}\n{text}'
+    await rs.reply_cached(text, mode)
 
 
 @command

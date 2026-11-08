@@ -14,15 +14,16 @@ from inoue.ai.schedule import Quota, ScheduleArgs, Task, schedule_tool
 
 class FakePlanner:
     def __init__(self):
-        self.added: list[tuple[int, str]] = []
+        self.added: list[tuple[int, str, int | None]] = []
 
-    def add_task(self, at: int, note: str) -> int:
-        self.added.append((at, note))
+    def add_task(self, at: int, note: str, agent: int | None) -> int:
+        self.added.append((at, note, agent))
         return len(self.added)
 
     def tasks(self) -> list[Task]:
         return [
-            Task(id, 0, at, note, unattended=False) for id, (at, note) in enumerate(self.added, 1)
+            Task(id, 0 if agent is None else agent, at, note, unattended=False, source=0)
+            for id, (at, note, agent) in enumerate(self.added, 1)
         ]
 
     def cancel_task(self, id: int) -> bool:
@@ -41,7 +42,7 @@ async def test_a_task_falls_due_at_the_instant_that_at_gives_in_any_zone():
         False,
         'Set task 1.',
     )
-    assert planner.added == [(int(t.timestamp()), 'x')]
+    assert planner.added == [(int(t.timestamp()), 'x', None)]
     [listed] = json.loads((await call(planner, {}))[1])
     assert listed == {'id': 1, 'at': stamp(t), 'note': 'x', 'by': 'owner'}
 
@@ -54,7 +55,7 @@ async def test_a_task_falls_due_at_the_instant_that_at_gives_in_any_zone():
         {'at': '2099-01-02 12:04 +0900', 'note': ' '},
         {'at': '2099-01-02 12:04 +0900'},
         {'at': '2099-01-02 12:04 +0900', 'note': 'x', 'cancel': 1},
-        {'note': 'x'},
+        {'agent': 3},
     ],
 )
 async def test_a_task_needs_a_time_with_its_offset_and_a_note(args: dict):
@@ -62,6 +63,22 @@ async def test_a_task_needs_a_time_with_its_offset_and_a_note(args: dict):
     is_error, _ = await call(planner, args)
     assert is_error
     assert planner.added == []
+
+
+async def test_a_task_without_a_time_falls_due_now_for_the_agent_it_names():
+    planner = FakePlanner()
+    before = int(time.time())
+    assert await call(planner, {'note': 'x', 'agent': 3}) == (False, 'Set task 1.')
+    [(at, note, agent)] = planner.added
+    assert before <= at <= time.time()
+    assert (note, agent) == ('x', 3)
+
+
+def test_only_a_task_that_another_agent_set_tells_its_agent():
+    mine = Task(1, 3, 0, 'x', unattended=True, source=3)
+    theirs = Task(2, 3, 0, 'x', unattended=True, source=0)
+    assert 'from' not in mine.fields()
+    assert theirs.fields()['from'] == 0
 
 
 async def test_a_time_that_has_passed_sets_no_task():

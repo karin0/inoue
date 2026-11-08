@@ -177,7 +177,7 @@ lock keeps its own turns out until then. `/compact` compacts
 its context at once, with a status message that names each step and ends with
 the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
-in the CLI. The session runs in Claude Code's restricted mode, which loads no
+in the CLI, and in the private chat of `USER_ID` the id of its agent. The session runs in Claude Code's restricted mode, which loads no
 settings or `CLAUDE.md` file by itself, and inoue passes it the settings file
 of `AI_SETTINGS`, whose hooks can record the session for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read files with Claude Code's Read tool, write files with its Write and
@@ -253,7 +253,11 @@ lack these tools, since their members could read what the session reads.
 
 These sessions also run turns without a message, whose prompt gives their cause
 and the time. Through `inoue/ai/schedule.py`, Claude sets, lists and cancels
-tasks of its topic, each of which starts a turn of its own at its time. The
+tasks of its topic, each of which starts a turn of its own at its time. Claude
+calls the session of each topic an agent, whose id is the topic's, and it may
+set a task for any agent whose id `USER_ID` tells it, since the task carries only
+its note. Such a task runs in that agent's topic, where the bot first posts its
+note and its sender, so that `USER_ID` sees where the turn comes from. The
 `AiTask` table keeps a task by the Unix time it falls due, so a change of the
 host's time zone moves no task, and a task that fell due while inoue was stopped
 runs once inoue starts. A session idle for most of the prompt cache's hour wakes

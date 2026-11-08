@@ -97,7 +97,8 @@ class DataStore:
                     thread_id  INTEGER NOT NULL,
                     at         INTEGER NOT NULL,
                     note       TEXT    NOT NULL,
-                    unattended INTEGER NOT NULL
+                    unattended INTEGER NOT NULL,
+                    source     INTEGER NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS Message (
@@ -476,22 +477,22 @@ class DataStore:
             ).fetchall()
         )
 
-    def add_ai_task(self, thread_id: int, at: int, note: str, unattended: bool) -> int:
+    def add_ai_task(self, thread_id: int, at: int, note: str, unattended: bool, source: int) -> int:
         with self.conn:
             r = self.conn.execute(
-                'INSERT INTO AiTask (thread_id, at, note, unattended) VALUES (?, ?, ?, ?) '
-                'RETURNING id;',
-                (thread_id, at, note, unattended),
+                'INSERT INTO AiTask (thread_id, at, note, unattended, source) '
+                'VALUES (?, ?, ?, ?, ?) RETURNING id;',
+                (thread_id, at, note, unattended, source),
             )
             return r.fetchone()[0]
 
-    def ai_tasks(self) -> list[tuple[int, int, int, str, bool]]:
-        '''The id, topic, time, note and whether an unattended turn set it, of
-        each task, earliest first.'''
+    def ai_tasks(self) -> list[tuple[int, int, int, str, bool, int]]:
+        '''The id, topic, time, note, whether an unattended turn set it, and
+        the topic that set it, of each task, earliest first.'''
         return [
-            (id, thread_id, at, note, bool(unattended))
-            for id, thread_id, at, note, unattended in self.conn.execute(
-                'SELECT id, thread_id, at, note, unattended FROM AiTask ORDER BY at, id;'
+            (id, thread_id, at, note, bool(unattended), source)
+            for id, thread_id, at, note, unattended, source in self.conn.execute(
+                'SELECT id, thread_id, at, note, unattended, source FROM AiTask ORDER BY at, id;'
             )
         ]
 

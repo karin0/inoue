@@ -1388,6 +1388,17 @@ async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list
     ]
 
 
+async def test_session_in_the_private_chat_also_prints_the_id_of_its_agent(
+    clients: list[FakeClient],
+):
+    rs, msg = owner_chat('a', 3)
+    await handle_ai(rs, msg, 'a')
+    rs, msg = owner_chat('/session', 3)
+    await handle_session(rs, msg)
+    [(text, mode, _)] = rs.replies
+    assert (str(text).split('\n', 1)[0], mode) == ('Agent 3', 'MarkdownV2')
+
+
 async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
@@ -1566,7 +1577,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     assert (copy.options.resume, copy.options.fork_session) == (sid, True)
     assert (copy.options.session_id, copy.options.cwd) == (fork[0], ai.CWD)
     assert unattended(copy) == [
-        {'event': 'fork', 'date': unattended(copy)[0]['date'], 'turns_left': 10, 'topic': 3}
+        {'event': 'fork', 'date': unattended(copy)[0]['date'], 'turns_left': 10, 'agent': 3}
     ]
     assert copy.texts == ['fork', 'b']
     assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
@@ -1997,7 +2008,7 @@ async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
-    [(id, thread_id, due, note, by_bot)] = db.ai_tasks()
+    [(id, thread_id, due, note, by_bot, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot) == (0, 'stretch', False)
     assert ai.stamp(datetime.fromtimestamp(due, UTC)) == when
     timer = ai._timers[id]
@@ -2031,7 +2042,7 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     await owner('a')
     await settle()
     assert clients[0].texts == ['a', 'wake']
-    [(id, _, _, note, by_bot)] = db.ai_tasks()
+    [(id, _, _, note, by_bot, _)] = db.ai_tasks()
     assert (note, by_bot) == ('first', True)
     assert answers(results) == [
         (False, f'Set task {id}.'),
@@ -2039,11 +2050,69 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     ]
 
 
+async def test_a_task_for_another_agent_shows_in_its_topic_once_it_runs_there(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+    schedule: Callable[[dict], Awaitable[dict]],
+):
+    db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
+    results: list[dict] = []
+
+    async def hook(text: str):
+        if text == 'a':
+            results.append(await schedule({'note': 'hi', 'agent': 3}))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    before = int(time.time())
+    await owner('a')
+    [(id, thread_id, due, note, by_bot, source)] = db.ai_tasks()
+    assert (thread_id, note, by_bot, source) == (3, 'hi', False, 0)
+    assert before <= due <= time.time()
+    assert answers(results) == [(False, f'Set task {id}.')]
+    posts.assert_not_awaited()
+
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[1])
+    assert prompt['event'] == 'task'
+    assert cast('dict', prompt['task'])['from'] == 0
+    assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
+        ('From agent 0: hi', 3),
+        ('answer to hi', 3),
+    ]
+    assert db.ai_tasks() == []
+
+
+async def test_a_task_for_an_unknown_agent_sets_nothing_and_takes_no_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    schedule: Callable[[dict], Awaitable[dict]],
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    results: list[dict] = []
+
+    async def hook(text: str):
+        if text == 'wake':
+            results.append(await schedule({'note': 'hi', 'agent': 4}))
+            results.append(await schedule({'at': at(1), 'note': 'mine'}))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await owner('a')
+    await settle()
+    [(id, thread_id, _, note, by_bot, source)] = db.ai_tasks()
+    assert (thread_id, note, by_bot, source) == (0, 'mine', True, 0)
+    assert answers(results) == [(True, 'No agent 4.'), (False, f'Set task {id}.')]
+
+
 async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
     clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
 ):
     due = int(time.time()) - 60
-    id = db.add_ai_task(3, due, 'stretch', False)
+    id = db.add_ai_task(3, due, 'stretch', False, 3)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -2068,8 +2137,8 @@ async def test_only_the_note_of_a_failed_task_of_the_owner_reaches_the_chat(
     clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
 ):
     due = int(time.time()) - 60
-    db.add_ai_task(0, due, 'fail', False)
-    db.add_ai_task(0, due + 1, 'fail', True)
+    db.add_ai_task(0, due, 'fail', False, 0)
+    db.add_ai_task(0, due + 1, 'fail', True, 0)
     await ai.start()
     await spin()
     results = await asyncio.gather(*fired, return_exceptions=True)
@@ -2082,7 +2151,7 @@ async def test_a_task_of_the_owner_stays_when_its_note_fails_to_reach_the_chat(
     posts: AsyncMock, fired: list[asyncio.Task]
 ):
     posts.side_effect = TimeoutError
-    db.add_ai_task(0, int(time.time()) - 60, 'fail', False)
+    db.add_ai_task(0, int(time.time()) - 60, 'fail', False, 0)
     await ai.start()
     await spin()
     with pytest.raises(TimeoutError):
@@ -2095,8 +2164,8 @@ async def test_a_task_set_without_a_message_waits_while_the_quota_is_near_its_li
 ):
     ai.quota.until = time.time() + 100
     due = int(time.time()) - 60
-    held = db.add_ai_task(0, due, 'held', True)
-    db.add_ai_task(0, due, 'owned', False)
+    held = db.add_ai_task(0, due, 'held', True, 0)
+    db.add_ai_task(0, due, 'owned', False, 0)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -2114,7 +2183,7 @@ async def test_a_task_set_without_a_message_waits_while_the_quota_is_near_its_li
 
 
 async def test_stop_cancels_the_timers_of_the_tasks():
-    db.add_ai_task(0, int(time.time()) + 3600, 'later', False)
+    db.add_ai_task(0, int(time.time()) + 3600, 'later', False, 0)
     await ai.start()
     [timer] = ai._timers.values()
     await ai.stop()
