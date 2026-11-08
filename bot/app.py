@@ -1,4 +1,3 @@
-import asyncio
 import os
 
 from typing import TYPE_CHECKING
@@ -15,14 +14,12 @@ if TYPE_CHECKING:
     from telegram import Bot
 
 
-async def _post_init(app: Application):
-    if asyncio.iscoroutine(r := env.driver.post_init()):
-        await r
+async def _post_init(_: Application):
+    await env.driver.post_init()
 
 
 async def _post_stop(_: Application):
-    if asyncio.iscoroutine(r := env.driver.post_stop()):
-        await r
+    await env.driver.post_stop()
 
 
 async def handle_error(update, context: ContextTypes.DEFAULT_TYPE):
