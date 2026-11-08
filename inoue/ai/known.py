@@ -1,4 +1,5 @@
 import json
+import re
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
@@ -6,11 +7,24 @@ from typing import TYPE_CHECKING, cast
 from claude_agent_sdk import get_session_messages
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Collection, Iterator, Mapping, Sequence
+
+    from claude_agent_sdk import SessionMessage
 
     from .mtproto import Fields
 
 _CONTEXT = ('chat', 'bot')
+QUOTE = re.compile(r'\s*\[\[reply_to:(\d+)\]\]\s*')
+_ABSENT = object()
+
+
+def head(text: str) -> str:
+    '''The start of the message that the answer `text` goes out as. Telegram
+    strips the text of a message, and the handle cuts a long answer to the limit
+    of its message, which keeps the start of the answer.'''
+    if m := QUOTE.match(text):
+        text = text[m.end() :]
+    return text.strip()[:256]
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,3 +141,71 @@ def _messages(o: object) -> Iterator[tuple[int, object, object]]:
     elif isinstance(o, list):
         for v in o:
             yield from _messages(v)
+
+
+@dataclass(frozen=True, slots=True)
+class Rewind:
+    '''The point of a transcript that a session rewinds to.'''
+
+    # The last entry that the context keeps.
+    entry: str
+    # The latest message that the turns before `entry` answered.
+    answered: int | None
+
+
+def rewind_point(
+    entries: Sequence[SessionMessage],
+    first: int,
+    gone: Mapping[int, object],
+    answers: Collection[str],
+    answered: int | None,
+) -> Rewind | None:
+    '''The point right before the earliest turn of `entries` that holds one of
+    the messages from `first` on, or None when no turn holds one. A turn holds a
+    message as its prompt, as one of `gone` that it gives in full with the text
+    there, or as an answer whose `head` is in `answers`. `answered` is the latest
+    message that the session answered.
+
+    The transcript keeps no turn from before the last compaction, whose summary
+    may hold a message from before the first turn after it.'''
+    compacted = bool(entries) and next(_objects(entries[0].message['content']), None) is None
+    turns: list[tuple[int, int | None]] = []
+    hit: int | None = None
+    for i, m in enumerate(entries):
+        content = m.message['content']
+        if m.type == 'assistant':
+            if any(b['type'] == 'text' and head(b['text']) in answers for b in content):
+                hit = i
+        else:
+            for o in _objects(content):
+                match o:
+                    case {'message': {'id': int() as id}}:
+                        turns.append((i, id))
+                        if id >= first:
+                            hit = i
+                    case {'message': dict()} | {'event': _}:
+                        turns.append((i, None))
+                if any(gone.get(id, _ABSENT) == text for id, text, _ in _messages(o)):
+                    hit = i
+        if hit is not None:
+            break
+    prompts = [id for _, id in turns if id is not None]
+    if compacted and first < (prompts[0] if prompts else _after(answered)):
+        raise ValueError(f'Message {first} may lie in the context before its last compaction.')
+    if hit is None:
+        return None
+    start = next((i for i, _ in reversed(turns) if i <= hit), 0)
+    if start == 0:
+        raise ValueError(f'The context holds nothing before message {first}.')
+    if kept := [id for i, id in turns if i < start and id is not None]:
+        latest = max(kept)
+    elif not compacted:
+        latest = None
+    else:
+        # The summary holds the messages before the first turn after it.
+        latest = prompts[0] - 1 if prompts else answered
+    return Rewind(entries[start - 1].uuid, latest)
+
+
+def _after(answered: int | None) -> float:
+    return float('inf') if answered is None else answered + 1

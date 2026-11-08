@@ -231,6 +231,16 @@ def _entry(m: Message, found: Packs) -> Fields:
     return fields
 
 
+def since(chat_id: int, thread_id: int, first: int) -> list[Message]:
+    '''The recorded messages of the topic from the message `first` on.'''
+    return [_load(data) for data in db.messages_from(chat_id, thread_id, first)]
+
+
+def text_of(m: Message) -> str | None:
+    '''The `text` that `describe` gives for `m`.'''
+    return visible(t) if (t := m.text or m.caption) else None
+
+
 def _load(data: str) -> Message:
     return Message.de_json(json.loads(data), None)
 

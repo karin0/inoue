@@ -4,7 +4,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import shlex
 import shutil
 import time
@@ -30,11 +29,12 @@ from claude_agent_sdk import (
     TextBlock,
     ToolUseBlock,
     create_sdk_mcp_server,
+    fork_session,
     get_session_messages,
 )
 from claude_agent_sdk import Message as Event
 from telegram import Message, ReplyParameters
-from telegram.constants import ChatAction, ChatType, MessageLimit
+from telegram.constants import ChatAction, ChatType, MessageLimit, ReactionEmoji
 from telegram.error import RetryAfter, TelegramError
 
 from bot import (
@@ -55,8 +55,8 @@ from inoue.text import pre_block, visible
 
 from . import shell
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
-from .history import Record, describe, packs_of, reply, thread
-from .known import Known
+from .history import Record, describe, packs_of, reply, since, text_of, thread
+from .known import QUOTE, Known, head, rewind_point
 from .mtproto import mtproto
 from .packs import stickers_tool
 from .peers import Peers
@@ -117,7 +117,6 @@ STATUS_SECS = 3
 STATUS_ARGS = 200
 SEND_TOOL = f'mcp__{SERVER}__send'
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
-QUOTE = re.compile(r'\s*\[\[reply_to:(\d+)\]\]\s*')
 _QUOTE_HEAD = '[[reply_to:'
 # A text that stays out of the chat, since Claude Code asks a turn that ends
 # without a text for one.
@@ -729,6 +728,7 @@ class Session:
         '_prefix',
         '_now',
         '_left',
+        '_configure',
     )
 
     def __init__(self, key: Key, *, guest: bool):
@@ -753,22 +753,29 @@ class Session:
             private.append(schedule_tool(self))
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
-        self._options, self._prefix = _options(
-            cwd,
-            key[0],
-            sid,
-            system_prompt(key[0], guest=guest),
-            history,
-            lambda: self._now is not None and self._now.allows_shell,
-            self._send,
-            self._send_rich,
-            # The bot is no member of the chat of a guest message.
-            None if guest else self._react,
-            self.known,
-            self._answered,
-            private,
-            self._before_compaction,
-        )
+        prompt = system_prompt(key[0], guest=guest)
+
+        def options(sid: str) -> tuple[ClaudeAgentOptions, str]:
+            return _options(
+                cwd,
+                key[0],
+                sid,
+                prompt,
+                history,
+                lambda: self._now is not None and self._now.allows_shell,
+                self._send,
+                self._send_rich,
+                # The bot is no member of the chat of a guest message.
+                None if guest else self._react,
+                self.known,
+                self._answered,
+                private,
+                self._before_compaction,
+            )
+
+        # The options of the session `sid`, which `rewind` moves to.
+        self._configure = options
+        self._options, self._prefix = options(sid)
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
         self._idle: asyncio.Task | None = None
@@ -806,6 +813,29 @@ class Session:
             db.set_ai_last_message(*self._key, latest)
 
         await self._use(turn)
+
+    async def rewind(self, first: int, gone: Sequence[Message]):
+        '''Removes from the context the turns from the earliest one that holds one
+        of `gone`, the messages from `first` on, by moving the session to a copy of
+        its transcript that ends before that turn. The transcript stays.'''
+        texts = {m.message_id: text_of(m) for m in gone}
+        answers = {
+            head(t)
+            for m in gone
+            if (u := m.from_user) is not None and u.id == bot.bot.id and (t := m.text or m.caption)
+        }
+        async with self._lock:
+            last = row[2] if (row := db.get_ai_session(*self._key)) is not None else None
+            entries = await asyncio.to_thread(get_session_messages, self._id, self._cwd)
+            if (point := rewind_point(entries, first, texts, answers, last)) is None:
+                return
+            await self._disconnect()
+            fork = await asyncio.to_thread(fork_session, self._id, self._cwd, point.entry)
+            log.info('ai: %s: rewound to %s in %s', self._id, point.entry, fork.session_id)
+            # `/clear` may have cleared the row meanwhile.
+            db.rewind_ai_session(*self._key, self._id, fork.session_id, point.answered)
+            self._id = self._resume = fork.session_id
+            self._options, self._prefix = self._configure(fork.session_id)
 
     async def run(self, task: Task, *, delayed: bool):
         '''Runs the turn of `task`, which the quota has `delayed` past its time.'''
@@ -1125,10 +1155,7 @@ def _post(task: Task, head: str) -> Awaitable[Message]:
 
 
 def _answer_key(chat_id: int, text: str) -> str:
-    # Telegram strips the text of a message, and the handle cuts a long answer to
-    # the limit of its message, which keeps the start of the answer.
-    head = text.strip()[:256]
-    return f'ai-{chat_id}-{hashlib.sha256(head.encode()).hexdigest()}'
+    return f'ai-{chat_id}-{hashlib.sha256(head(text).encode()).hexdigest()}'
 
 
 def remember_answer(chat_id: int, text: str):
@@ -1371,6 +1398,22 @@ async def handle_session(rs: Responder, msg: Message):
     if k[0] == USER_ID:
         text = f'Agent {k[1]}\n{text}'
     await rs.reply_cached(text, mode)
+
+
+@command
+async def handle_rewind(rs: Responder, msg: Message):
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat rewinds a session.')
+    if (target := reply(msg)) is None:
+        return await rs.reply_cached('Reply to the earliest message to remove.')
+    gone = since(*key(msg), target.message_id)
+    if (s := _session(msg, create=False)) is not None:
+        try:
+            await s.rewind(target.message_id, gone)
+        except ValueError as e:
+            return await rs.reply_cached(str(e))
+    db.delete_messages(USER_ID, {m.message_id for m in gone} | {msg.message_id})
+    await msg.set_reaction(ReactionEmoji.RED_HEART)
 
 
 @command

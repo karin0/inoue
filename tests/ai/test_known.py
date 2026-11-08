@@ -4,7 +4,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from inoue.ai.known import Known
+from claude_agent_sdk import get_session_messages
+
+from inoue.ai.known import Known, Rewind, rewind_point
 from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
@@ -168,3 +170,79 @@ def test_an_answer_of_a_turn_without_a_message_refers_to_no_message(
     assert known.fold({'id': 3, 'from': BOT, 'text': 'W'}) == {'id': 3}
     assert known.is_answer({'id': 3, 'from': BOT, 'text': 'W'})
     assert not known.is_answer({'id': 4, 'from': OWNER, 'text': 'W'})
+
+
+def entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *items: tuple[str, object]):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(tmp_path, str(tmp_path), SESSION, *items)
+    return get_session_messages(SESSION, str(tmp_path))
+
+
+@pytest.fixture
+def turns(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    return entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        ('assistant', answer('A')),
+        ('user', prompt(event='wake', date='d', turns_left=9)),
+        ('user', tool_result([{'id': 5, 'from': ALICE, 'text': 'hi'}])),
+        ('assistant', answer('[[reply_to:5]] W')),
+        ('user', prompt(message={'id': 7, 'text': 'b'})),
+        ('assistant', answer('B')),
+    )
+
+
+def test_a_rewind_drops_the_turn_of_a_prompt_from_the_first_message_on(turns: list):
+    assert rewind_point(turns, 7, {7: 'b'}, (), 7) == Rewind(turns[4].uuid, 1)
+
+
+def test_a_rewind_drops_the_turn_that_wrote_an_answer_it_removes(turns: list):
+    assert rewind_point(turns, 6, {6: 'W'}, {'W'}, 7) == Rewind(turns[1].uuid, 1)
+
+
+def test_a_rewind_drops_the_turn_whose_tool_result_held_a_message_it_removes(turns: list):
+    assert rewind_point(turns, 5, {5: 'hi'}, (), 7) == Rewind(turns[1].uuid, 1)
+    # The message of another chat with the same id has another text.
+    assert rewind_point(turns, 5, {5: 'other'}, (), 7) == Rewind(turns[4].uuid, 1)
+
+
+def test_a_rewind_of_messages_that_no_turn_holds_keeps_the_context(turns: list):
+    assert rewind_point(turns, 8, {8: 'c'}, (), 7) is None
+
+
+def test_a_rewind_keeps_at_least_one_entry(turns: list):
+    with pytest.raises(ValueError, match='nothing before message 1'):
+        rewind_point(turns, 1, {1: 'a'}, (), 7)
+
+
+def test_a_rewind_after_a_compaction_may_keep_only_its_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    ms = entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        COMPACT,
+        ('user', prompt(message={'id': 10, 'from': OWNER, 'text': 'x'})),
+        ('assistant', answer('X')),
+    )
+    assert rewind_point(ms, 10, {10: 'x'}, (), 10) == Rewind(ms[0].uuid, 9)
+    with pytest.raises(ValueError, match='before its last compaction'):
+        rewind_point(ms, 5, {}, (), 10)
+
+
+def test_a_rewind_past_the_messages_that_a_summary_may_hold_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    ms = entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        COMPACT,
+        ('user', prompt(event='wake', date='d', turns_left=9)),
+        ('assistant', answer('W')),
+    )
+    with pytest.raises(ValueError, match='before its last compaction'):
+        rewind_point(ms, 3, {}, (), 3)
+    assert rewind_point(ms, 4, {4: 'W'}, {'W'}, 3) == Rewind(ms[0].uuid, 3)

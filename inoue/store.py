@@ -332,6 +332,17 @@ class DataStore:
                 (message_id, chat_id, thread_id),
             )
 
+    def rewind_ai_session(
+        self, chat_id: int, thread_id: int, old: str, new: str, last_message_id: int | None
+    ):
+        '''Moves the topic from the session `old` to `new`, unless it left `old`.'''
+        with self.conn:
+            self.conn.execute(
+                '''UPDATE AiSession SET session_id = ?, last_message_id = ?
+                   WHERE chat_id = ? AND thread_id = ? AND session_id = ?;''',
+                (new, last_message_id, chat_id, thread_id, old),
+            )
+
     def set_ai_idle(self, chat_id: int, thread_id: int, idle: tuple[int, str] | None):
         '''Sets the Unix time that the idle timer of the session falls due and the
         digest of the prefix of its context, or clears both.'''
@@ -515,6 +526,22 @@ class DataStore:
             self.conn.execute(
                 'DELETE FROM Message WHERE chat_id = ? AND message_id = ?;', (chat_id, message_id)
             )
+
+    def delete_messages(self, chat_id: int, message_ids: Iterable[int]):
+        with self.conn:
+            self.conn.executemany(
+                'DELETE FROM Message WHERE chat_id = ? AND message_id = ?;',
+                ((chat_id, id) for id in message_ids),
+            )
+
+    def messages_from(self, chat_id: int, thread_id: int, first: int) -> list[str]:
+        '''The messages of the topic from the message `first` on.'''
+        cursor = self.conn.execute(
+            '''SELECT data FROM Message
+               WHERE chat_id = ? AND thread_id = ? AND message_id >= ?;''',
+            (chat_id, thread_id, first),
+        )
+        return [data for (data,) in cursor]
 
     def get_message(self, chat_id: int, message_id: int) -> str | None:
         cursor = self.conn.execute(

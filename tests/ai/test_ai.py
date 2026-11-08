@@ -36,7 +36,7 @@ from telegram import (
     User,
 )
 from telegram import Message as TgMessage
-from telegram.constants import ChatType
+from telegram.constants import ChatType, ReactionEmoji
 from telegram.error import RetryAfter
 
 from bot import MediaPayload, StickerPayload
@@ -50,6 +50,7 @@ from inoue.ai.session import (
     handle_compact,
     handle_fork,
     handle_mode,
+    handle_rewind,
     handle_session,
     handle_usage,
     is_answer,
@@ -2243,3 +2244,201 @@ async def test_a_turn_without_a_message_replies_to_no_message(posts: AsyncMock):
     with pytest.raises(ValueError, match='message_id'):
         await reply.react(None, '👍')
     await reply.finish()
+
+
+SENDER: dict[str, object] = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
+BOT_SENDER: dict[str, object] = {'id': 7, 'is_bot': True, 'first_name': 'Bot'}
+
+
+def topic_message(id: int, text: str, sender: dict[str, object], thread: int) -> TgMessage:
+    return TgMessage.de_json(
+        {
+            'message_id': id,
+            'date': 1_762_229_400 + id,
+            'chat': {'id': USER_ID, 'type': 'private'},
+            'from': sender,
+            'text': text,
+            'message_thread_id': thread,
+            'is_topic_message': True,
+        },
+        None,
+    )
+
+
+def rewind_to(target: TgMessage, id: int) -> tuple[FakeResponder, MagicMock]:
+    '''A `/rewind` with the id `id` that replies to `target` in its topic.'''
+    rs, msg = owner_chat('/rewind', target.message_thread_id)
+    msg.message_id = id
+    msg.reply_to_message = target
+    msg.set_reaction = AsyncMock()
+    record(topic_message(id, '/rewind', SENDER, cast('int', target.message_thread_id)))
+    return rs, msg
+
+
+def recorded(thread: int) -> list[int]:
+    return sorted(json.loads(d)['message_id'] for d in db.messages_from(USER_ID, thread, 0))
+
+
+@pytest.fixture
+def topic(monkeypatch: pytest.MonkeyPatch) -> list[TgMessage]:
+    '''Two turns in topic 3 of the private chat, which the record holds with
+    their answers.'''
+    monkeypatch.setattr(ai, 'mtproto', None)
+    monkeypatch.setattr(ai.bot.bot, 'id', 7)
+    msgs = [
+        topic_message(1, 'a', SENDER, 3),
+        topic_message(2, 'A', BOT_SENDER, 3),
+        topic_message(3, 'b', SENDER, 3),
+        topic_message(4, 'B', BOT_SENDER, 3),
+    ]
+    for m in msgs:
+        record(m)
+    return msgs
+
+
+def write_turns(tmp_path: Path, *entries: tuple[str, object]) -> str:
+    row = db.get_ai_session(USER_ID, 3)
+    assert row is not None
+    assert row[0] is not None
+    transcript(tmp_path, row[1], row[0], *entries)
+    return row[0]
+
+
+def prompt_of(id: int, text: str) -> str:
+    return json.dumps({'message': {'id': id, 'text': text}})
+
+
+def entry_texts(sid: str) -> list[object]:
+    return [m.message['content'] for m in ai.get_session_messages(sid, cast('str', ai.CWD))]
+
+
+TURNS = (
+    ('user', prompt_of(1, 'a')),
+    ('assistant', [{'type': 'text', 'text': 'A'}]),
+    ('user', prompt_of(3, 'b')),
+    ('assistant', [{'type': 'text', 'text': 'B'}]),
+)
+
+
+async def test_rewind_moves_the_session_and_the_record_to_before_a_message(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    topic: list[TgMessage],
+    tmp_path: Path,
+):
+    sids: list[object] = []
+
+    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+        sids.append(args[2])
+        return fake_options(*args)
+
+    monkeypatch.setattr(ai, '_options', options)
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    old = write_turns(tmp_path, *TURNS)
+    rs, msg = rewind_to(topic[3], 5)
+    await handle_rewind(rs, msg)
+
+    assert rs.replies == []
+    msg.set_reaction.assert_awaited_once_with(ReactionEmoji.RED_HEART)
+    assert clients[0].disconnected
+    row = db.get_ai_session(USER_ID, 3)
+    assert row is not None
+    assert row[0] not in (None, old)
+    assert entry_texts(cast('str', row[0])) == [prompt_of(1, 'a'), [{'type': 'text', 'text': 'A'}]]
+    assert len(entry_texts(old)) == 4
+    assert row[2] == 1
+    assert recorded(3) == [1, 2, 3]
+    rs, msg = owner_chat('c', 3)
+    await handle_ai(rs, msg, 'c')
+    assert (clients[1].options.resume, clients[1].options.session_id) == (row[0], None)
+    # The tools of the session, such as the shell, take its id.
+    assert sids == [old, row[0]]
+
+
+async def test_rewind_of_messages_that_the_context_lacks_changes_only_the_record(
+    clients: list[FakeClient], topic: list[TgMessage], tmp_path: Path
+):
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    old = write_turns(tmp_path, *TURNS[:2])
+    rs, msg = rewind_to(topic[2], 5)
+    await handle_rewind(rs, msg)
+    assert rs.replies == []
+    msg.set_reaction.assert_awaited_once_with(ReactionEmoji.RED_HEART)
+    assert db.get_ai_session(USER_ID, 3) == (old, ai.CWD, 1)
+    assert recorded(3) == [1, 2]
+
+
+async def test_a_failed_rewind_changes_nothing(
+    clients: list[FakeClient], topic: list[TgMessage], tmp_path: Path
+):
+    rs, msg = owner_chat('b', 3)
+    msg.message_id = 3
+    await handle_ai(rs, msg, 'b')
+    old = write_turns(tmp_path, ('user', prompt_of(1, 'a')), COMPACT, *TURNS[2:])
+    rs, msg = rewind_to(topic[1], 5)
+    await handle_rewind(rs, msg)
+    assert rs.replies == [
+        ('Message 2 may lie in the context before its last compaction.', None, None)
+    ]
+    msg.set_reaction.assert_not_awaited()
+    assert db.get_ai_session(USER_ID, 3) == (old, ai.CWD, 3)
+    assert recorded(3) == [1, 2, 3, 4, 5]
+
+
+async def test_rewind_in_a_topic_without_a_session_changes_only_the_record(
+    topic: list[TgMessage],
+):
+    rs, msg = rewind_to(topic[2], 5)
+    await handle_rewind(rs, msg)
+    msg.set_reaction.assert_awaited_once_with(ReactionEmoji.RED_HEART)
+    assert db.get_ai_session(USER_ID, 3) is None
+    assert recorded(3) == [1, 2]
+
+
+async def test_rewind_takes_a_reply_in_the_private_chat():
+    rs, msg = owner_chat('/rewind', 3)
+    await handle_rewind(rs, msg)
+    rs2, msg = guest('/rewind')
+    await handle_rewind(rs2, msg)
+    assert rs.replies + rs2.replies == [
+        ('Reply to the earliest message to remove.', None, None),
+        ('Only the private chat rewinds a session.', None, None),
+    ]
+
+
+async def test_rewind_waits_for_the_running_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    topic: list[TgMessage],
+    tmp_path: Path,
+):
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    old = write_turns(tmp_path, *TURNS)
+    FakeClient.gate.clear()
+    rs, msg = owner_chat('b', 3)
+    turn = asyncio.create_task(handle_ai(rs, msg, 'b'))
+    await spin()
+    rs, msg = rewind_to(topic[3], 5)
+    rewind = asyncio.ensure_future(handle_rewind(rs, msg))
+    await spin()
+    assert not rewind.done()
+    FakeClient.gate.set()
+    await asyncio.gather(turn, rewind)
+    assert clients[0].texts == ['a', 'b']
+    assert (row := db.get_ai_session(USER_ID, 3)) is not None
+    assert row[0] != old
+
+
+def test_a_rewind_leaves_a_topic_that_left_its_session():
+    db.add_ai_session(USER_ID, 3, 'new', '/ai')
+    db.rewind_ai_session(USER_ID, 3, 'old', 'fork', 1)
+    assert db.get_ai_session(USER_ID, 3) == ('new', '/ai', None)
+    db.rewind_ai_session(USER_ID, 3, 'new', 'fork', 1)
+    assert db.get_ai_session(USER_ID, 3) == ('fork', '/ai', 1)
