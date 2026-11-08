@@ -44,6 +44,7 @@ from inoue.ai import packs
 from inoue.ai import session as ai
 from inoue.ai.history import record
 from inoue.ai.known import Known
+from inoue.ai.schedule import Task
 from inoue.ai.session import (
     handle_ai,
     handle_clear,
@@ -52,6 +53,7 @@ from inoue.ai.session import (
     handle_mode,
     handle_rewind,
     handle_session,
+    handle_sessions,
     handle_usage,
     is_answer,
     remember_answer,
@@ -1386,6 +1388,67 @@ async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list
     cwd = first_cwd()
     assert rs.replies == [
         (f'```\ncd {cwd} && claude --resume {sid} --fork-session```', 'MarkdownV2', None)
+    ]
+
+
+def clock(t: float) -> str:
+    return f'{datetime.fromtimestamp(t):%m-%d %H:%M}'
+
+
+async def sessions_text() -> str:
+    rs, msg = owner_chat('/sessions')
+    await handle_sessions(rs, msg)
+    [(text, _, _)] = rs.replies
+    return str(text)
+
+
+async def test_sessions_lists_only_in_the_private_chat():
+    rs, msg = guest('/sessions')
+    await handle_sessions(rs, msg)
+    assert rs.replies == [('Only the private chat lists the sessions.', None, None)]
+    assert await sessions_text() == 'Sessions\nnone\n\nTasks\nnone'
+
+
+async def test_sessions_lists_each_loaded_session_and_each_task(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    await ask('a')
+    ai.sessions[(CHAT_ID, 0)]._client = None
+    rs, msg = owner_chat('b', 3)
+    await handle_ai(rs, msg, 'b')
+    FakeClient.gate.clear()
+    running = asyncio.create_task(handle_ai(*owner_chat('c', 5), 'c'))
+    await spin()
+    idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
+
+    due = int(time.time()) + 3600
+    tasks = [
+        Task(db.add_ai_task(3, due, 'stretch ' * 10, False, 5), 3, due, 'stretch ' * 10, False, 5),
+        Task(db.add_ai_task(3, due, 'rest', True, 3), 3, due, 'rest', True, 3),
+        Task(db.add_ai_task(5, due, 'run', False, 5), 5, due, 'run', False, 5),
+    ]
+    ai._arm(tasks[0], due)
+    ai._arm(tasks[1], due + 7200)
+    text = await sessions_text()
+    FakeClient.gate.set()
+    await running
+
+    left = ai.UNATTENDED_TURNS
+    group, agent, busy = (ai.sessions[k]._cwd for k in ((CHAT_ID, 0), (USER_ID, 3), (USER_ID, 5)))
+    assert text.split('\n') == [
+        'Sessions',
+        f'chat {CHAT_ID} topic 0: idle at {clock(idle[CHAT_ID, 0])}, in {group}',
+        (
+            f'agent 3: connected, idle at {clock(idle[USER_ID, 3])}, '
+            f'{left} unattended turns left, in {agent}'
+        ),
+        f'agent 5: turn running, connected, {left} unattended turns left, in {busy}',
+        '',
+        'Tasks',
+        f'#{tasks[0].id} agent 3 at {clock(due)} by owner from 5: {"stretch " * 5}...',
+        f'#{tasks[1].id} agent 3 at {clock(due)}, delayed to {clock(due + 7200)} by bot: rest',
+        f'#{tasks[2].id} agent 5 at {clock(due)}, running by owner: run',
     ]
 
 

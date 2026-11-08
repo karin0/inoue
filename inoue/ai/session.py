@@ -46,6 +46,7 @@ from bot import (
     command,
     create_task,
     send_rich,
+    shorten,
     truncate_text,
 )
 from inoue.db import db
@@ -105,6 +106,8 @@ def workdir(chat_id: int) -> str:
 # closes. Only the messages count, since compacting leaves the system prompt
 # and the tools as they are.
 IDLE_SECS = 57 * 60
+# How much of the note of a task `/sessions` shows.
+NOTE_CHARS = 40
 COMPACT_TOKENS = 150_000
 # The turns without a message of `USER_ID` that may run after each of its
 # messages in its private chat with the bot.
@@ -1041,6 +1044,24 @@ class Session:
         db.add_ai_chat(*k)
         sessions[k] = s
 
+    def summary(self, idle: int | None) -> str:
+        '''The line of `/sessions` for the session, whose idle timer falls due
+        at `idle`.'''
+        chat_id, thread_id = self._key
+        states: list[str] = []
+        if self._now is not None:
+            states.append('turn running')
+        if self._client is not None:
+            states.append('connected')
+        if idle is not None:
+            states.append(f'idle at {_clock(idle)}')
+        if chat_id == USER_ID:
+            where = f'agent {thread_id}'
+            states.append(f'{self._left} unattended turns left')
+        else:
+            where = f'chat {chat_id} topic {thread_id}'
+        return f'{where}: {", ".join(states) or "closed"}, in {self._cwd}'
+
     def _idle_digest(self, cli: str) -> str:
         return hashlib.sha256(f'{self._prefix}\0{cli}'.encode()).hexdigest()
 
@@ -1398,6 +1419,37 @@ async def handle_session(rs: Responder, msg: Message):
     if k[0] == USER_ID:
         text = f'Agent {k[1]}\n{text}'
     await rs.reply_cached(text, mode)
+
+
+def _clock(t: float) -> str:
+    return f'{datetime.fromtimestamp(t):%m-%d %H:%M}'
+
+
+def _task_line(task: Task) -> str:
+    line = f'#{task.id} agent {task.thread_id} at {_clock(task.at)}'
+    # A task whose turn runs has no timer, and one that the quota delays fires
+    # later than its time.
+    if (timer := _timers.get(task.id)) is None:
+        line += ', running'
+    elif (fires := _clock(time.time() + timer.when() - asyncio.get_running_loop().time())) != (
+        _clock(task.at)
+    ):
+        line += f', delayed to {fires}'
+    line += f' by {"bot" if task.unattended else "owner"}'
+    if task.source != task.thread_id:
+        line += f' from {task.source}'
+    return f'{line}: {shorten(task.note, NOTE_CHARS)}'
+
+
+@command
+async def handle_sessions(rs: Responder, msg: Message):
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat lists the sessions.')
+    idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
+    lines = [s.summary(idle.get(k)) for k, s in sessions.items()] or ['none']
+    tasks = [_task_line(t) for t in _tasks()] or ['none']
+    text = '\n'.join(['Sessions', *lines, '', 'Tasks', *tasks])
+    await rs.reply_cached(truncate_text(text, MAX_TEXT_LENGTH))
 
 
 @command
