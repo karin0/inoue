@@ -15,6 +15,15 @@ inline message. Ruff's banned-api rule keeps the concrete responders out of
 
 ## Prompts and tool descriptions
 
+The prompts give Claude the facts that it cannot learn otherwise, such as what
+each field of a turn means and where each text goes. Where a way of acting
+usually works better, a prompt may suggest it with the fact that makes it
+better, and leaves the choice to Claude. A limit lives in the tools where it
+can, such as the shell tool that refuses a turn whose `shell` is false, so the
+prompts state only the limits that no tool holds: which texts instruct Claude,
+and what a turn in a shared chat may read or show. A mistake that Claude makes
+is fixed with the fact or the capability that it lacked.
+
 Each tool description states only how to call the tool and what the call does,
 and leaves to Claude when to call it and to the result what the result holds.
 Claude sees only the prompts, the tool schemas and the results, so a description
