@@ -76,33 +76,60 @@ async def test_cancel_reports_a_missing_task():
     assert await call(planner, {'cancel': 1}) == (True, 'No task 1.')
 
 
-def info(status: str, **windows: float) -> RateLimitInfo:
+HOUR = 3600
+DAY = 24 * HOUR
+
+
+def info(status: str, **windows: tuple[float, float]) -> RateLimitInfo:
+    '''A report whose `windows` give each window's used share and the seconds
+    until it resets.'''
+    now = time.time()
     return RateLimitInfo(
         cast('RateLimitStatus', status),
-        resets_at=int(time.time()) + 50,
+        resets_at=int(now) + 50,
         raw={
             'unifiedWindows': {
-                name: {'utilization': u, 'resetsAt': time.time() + i * 100}
-                for i, (name, u) in enumerate(windows.items(), 1)
+                name: {'utilization': used, 'resetsAt': now + left}
+                for name, (used, left) in windows.items()
             }
         },
     )
 
 
-def test_the_quota_holds_back_until_the_latest_window_near_its_limit_resets():
+def test_a_window_just_begun_holds_back_past_80_percent():
     quota = Quota()
-    quota.see(info('allowed', five_hour=0.79, seven_day=0.2))
+    quota.see(info('allowed', five_hour=(0.79, 5 * HOUR), seven_day=(0.2, 7 * DAY)))
     assert not quota.blocked()
-    quota.see(info('allowed', five_hour=0.8, seven_day=0.9))
+    quota.see(info('allowed', five_hour=(0.81, 5 * HOUR), seven_day=(0.2, 7 * DAY)))
     assert quota.blocked()
-    assert 199 < quota.until - time.time() <= 200
-    quota.see(info('allowed', five_hour=0.1, seven_day=0.1))
+
+
+def test_a_window_holds_back_until_its_quota_left_covers_the_time_left():
+    quota = Quota()
+    # 15% left covers 0.15 / 0.2 of a week before the reset.
+    quota.see(info('allowed', seven_day=(0.85, 6 * DAY)))
+    assert 0.75 * DAY - 1 < quota.until - time.time() <= 0.75 * DAY
+    quota.see(info('allowed', five_hour=(0.1, HOUR)))
     assert not quota.blocked()
+
+
+def test_a_window_about_to_reset_can_be_used_up():
+    quota = Quota()
+    quota.see(info('allowed', seven_day=(0.95, DAY)))
+    assert not quota.blocked()
+
+
+def test_a_window_of_unknown_length_holds_back_from_80_percent_until_it_resets():
+    quota = Quota()
+    quota.see(info('allowed', seven_day_opus=(0.79, HOUR)))
+    assert not quota.blocked()
+    quota.see(info('allowed', seven_day_opus=(0.8, HOUR)))
+    assert HOUR - 1 < quota.until - time.time() <= HOUR
 
 
 def test_a_status_other_than_allowed_holds_back_until_its_reset():
     quota = Quota()
-    quota.see(info('allowed_warning', five_hour=0.5))
+    quota.see(info('allowed_warning', five_hour=(0.5, 5 * HOUR)))
     assert 49 < quota.until - time.time() <= 50
 
 

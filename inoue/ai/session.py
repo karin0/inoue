@@ -790,9 +790,12 @@ class Session:
 
         await self._use(turn)
 
-    def run(self, task: Task) -> Awaitable[None]:
-        '''Runs the turn of `task`.'''
-        return self._use(lambda client: self._unattended(client, 'task', task=task.fields()))
+    def run(self, task: Task, *, delayed: bool) -> Awaitable[None]:
+        '''Runs the turn of `task`, which the quota has `delayed` past its time.'''
+        fields: Fields = {'task': task.fields()}
+        if delayed:
+            fields['delayed_by'] = 'quota'
+        return self._use(lambda client: self._unattended(client, 'task', **fields))
 
     async def _unattended(self, client: ClaudeSDKClient, event: str, **fields: object):
         log.info('ai: %s: %s, %d turns left', self._id, event, self._left)
@@ -1043,21 +1046,23 @@ def _tasks() -> list[Task]:
     return [Task(*row) for row in db.ai_tasks()]
 
 
-def _arm(task: Task, at: float):
-    _timers[task.id] = asyncio.get_running_loop().call_later(max(0, at - time.time()), _fire, task)
+def _arm(task: Task, at: float, *, delayed: bool = False):
+    _timers[task.id] = asyncio.get_running_loop().call_later(
+        max(0, at - time.time()), _fire, task, delayed
+    )
 
 
-def _fire(task: Task):
+def _fire(task: Task, delayed: bool):
     del _timers[task.id]
     if task.unattended and quota.blocked():
         # The quota may hold no time of its reset, which an idle period bounds.
-        return _arm(task, min(quota.until, time.time() + IDLE_SECS))
-    create_task(_due(task))
+        return _arm(task, min(quota.until, time.time() + IDLE_SECS), delayed=True)
+    create_task(_due(task, delayed))
 
 
-async def _due(task: Task):
+async def _due(task: Task, delayed: bool):
     try:
-        await _load((USER_ID, task.thread_id), guest=False).run(task)
+        await _load((USER_ID, task.thread_id), guest=False).run(task, delayed=delayed)
     except Exception:
         # `USER_ID` set the task, whose note reaches the chat even without a turn.
         if not task.unattended:

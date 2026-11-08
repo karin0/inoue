@@ -1895,7 +1895,7 @@ async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
 
 @pytest.mark.parametrize(
     ('status', 'utilization', 'wakes'),
-    [('allowed', 0.79, True), ('allowed', 0.8, False), ('allowed_warning', 0.5, False)],
+    [('allowed', 0.79, True), ('allowed', 0.81, False), ('allowed_warning', 0.5, False)],
 )
 async def test_a_quota_near_its_limit_stops_the_wakes(
     monkeypatch: pytest.MonkeyPatch,
@@ -1907,11 +1907,15 @@ async def test_a_quota_near_its_limit_stops_the_wakes(
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
-    window = {'utilization': utilization, 'resetsAt': time.time() + 3600}
+    now = time.time()
+    windows = {
+        'five_hour': {'utilization': utilization, 'resetsAt': now + 5 * 3600},
+        'seven_day': {'utilization': 0.1, 'resetsAt': now + 7 * 24 * 3600},
+    }
     info = RateLimitInfo(
         cast('RateLimitStatus', status),
-        resets_at=int(time.time()) + 3600,
-        raw={'unifiedWindows': {'five_hour': window, 'seven_day': {'utilization': 0.1}}},
+        resets_at=int(now) + 3600,
+        raw={'unifiedWindows': windows},
     )
     monkeypatch.setattr(FakeClient, 'rate_limit', info)
     await owner('a')
@@ -2072,6 +2076,14 @@ async def test_a_task_set_without_a_message_waits_while_the_quota_is_near_its_li
     assert [c.texts for c in clients] == [['owned']]
     assert list(ai._timers) == [held]
     assert 99 < ai._timers[held].when() - asyncio.get_running_loop().time() <= 100
+
+    ai.quota.until = 0
+    ai._timers[held]._run()
+    await spin()
+    await asyncio.gather(*fired)
+    owned, held_turn = (json.loads(p) for p in clients[0].prompts)
+    assert 'delayed_by' not in owned
+    assert (held_turn['task']['note'], held_turn['delayed_by']) == ('held', 'quota')
 
 
 async def test_stop_cancels_the_timers_of_the_tasks():

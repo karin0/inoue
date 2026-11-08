@@ -19,9 +19,18 @@ from .chat_tools import Fields, ToolResult, error, stamp
 if TYPE_CHECKING:
     from claude_agent_sdk import RateLimitInfo, SdkMcpTool
 
-# The share of a quota window from which no turn without a message of
-# `USER_ID` starts until the window resets.
-QUOTA_LIMIT = 0.8
+# The share of a quota window that the turns about messages of `USER_ID` are
+# taken to use over a whole window. A turn without such a message starts only
+# while the window has more left than this share of the time until it resets,
+# which leaves 20% of a window that has just begun and lets one about to reset
+# be used up.
+QUOTA_RESERVE = 0.2
+# The length of each window of `unifiedWindows`.
+WINDOW_SECS = {
+    'five_hour': 5 * 3600,
+    'seven_day': 7 * 24 * 3600,
+    'seven_day_overage_included': 7 * 24 * 3600,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,20 +118,26 @@ class Quota:
         # used share of every window, while the share at the top appears only
         # when the status is no longer `allowed`.
         windows = info.raw.get('unifiedWindows') or {}
-        resets = [
-            w.get('resetsAt', math.inf)
-            for w in windows.values()
-            if w.get('utilization', 0) >= QUOTA_LIMIT
-        ]
+        holds = [_held(name, w['utilization'], w['resetsAt']) for name, w in windows.items()]
         if info.status != 'allowed':
-            resets.append(info.resets_at or math.inf)
+            holds.append(info.resets_at or math.inf)
         was = self.blocked()
-        self.until = max(resets, default=0)
+        self.until = max(holds, default=0)
         if self.blocked() and not was:
             log.info('ai: quota: no unattended turn until %s', self.until)
 
     def blocked(self) -> bool:
         return time.time() < self.until
+
+
+def _held(window: str, used: float, reset: float) -> float:
+    '''The time until which `window` holds back the turns, when the time left
+    shrinks to what its quota left can cover. A window of unknown length is
+    taken to have just begun.'''
+    if (secs := WINDOW_SECS.get(window)) is None:
+        log.warning('ai: quota: unknown window %s', window)
+        return reset if used >= 1 - QUOTA_RESERVE else 0
+    return reset - (1 - used) / QUOTA_RESERVE * secs
 
 
 quota = Quota()
