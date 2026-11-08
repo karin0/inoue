@@ -847,6 +847,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _latest: object,
         _private: object,
         _before_compaction: object,
+        _agent: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -902,6 +903,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         latest: Callable[[], int],
         _private: object,
         _before_compaction: object,
+        _agent: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             seen.append(latest())
@@ -936,6 +938,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _latest: object,
         _private: object,
         _before_compaction: object,
+        _agent: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
             blocks: list[ContentBlock] = []
@@ -1146,6 +1149,7 @@ def test_every_turn_has_the_same_tools():
         lambda: 1,
         [],
         AsyncMock(),
+        None,
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -1183,6 +1187,7 @@ async def test_every_compaction_summarizes_the_chat():
         lambda: 1,
         [],
         before,
+        None,
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']
@@ -1192,6 +1197,21 @@ async def test_every_compaction_summarizes_the_chat():
     before.assert_awaited_once()
     # The CLI waits for the hook as long as the turn before the compaction runs.
     assert cast('int', matcher.timeout) > ai.PRE_COMPACT_SECS
+
+
+@pytest.mark.parametrize(('chat_id', 'agent'), [(USER_ID, 0), (CHAT_ID, None)])
+async def test_only_a_session_of_the_private_chat_is_an_agent(
+    monkeypatch: pytest.MonkeyPatch, chat_id: int, agent: int | None
+):
+    agents: list[object] = []
+
+    def options(*args: object):
+        agents.append(args[13])
+        return ClaudeAgentOptions(), DIGEST
+
+    monkeypatch.setattr(ai, '_options', options)
+    await (owner('a') if chat_id == USER_ID else ask('a'))
+    assert agents == [agent]
 
 
 @pytest.mark.parametrize('chat_id', [USER_ID, CHAT_ID])

@@ -309,8 +309,9 @@ Each command runs in a transient systemd user scope with a time limit, so system
 kills every process it started, including those started with `setsid`, even when
 inoue has crashed, and inoue stops the scope as soon as the command's shell
 exits. A command finds the ID of its session, which `claude --resume` takes, in
-`INOUE_AI_SESSION_ID`, so a tool such as a GitHub client can record which session
-ran it.
+`INOUE_AI_SESSION_ID`, and in the private chat of `USER_ID` the id of its agent in
+`INOUE_AI_AGENT_ID`, so a tool such as a GitHub client can record which session
+ran it and which agent a task can reach.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session also

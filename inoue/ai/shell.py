@@ -153,9 +153,11 @@ def _result(text: str, *, error: bool = False) -> dict[str, Any]:
 
 
 def shell_tool(
-    cwd: str, chat_id: int, session_id: str, allowed: Callable[[], bool]
+    cwd: str, chat_id: int, session_id: str, agent: int | None, allowed: Callable[[], bool]
 ) -> SdkMcpTool[ShellArgs]:
     env = {**os.environ, **AI_ENV, 'INOUE_AI_SESSION_ID': session_id}
+    if agent is not None:
+        env['INOUE_AI_AGENT_ID'] = str(agent)
 
     @tool(
         'shell',

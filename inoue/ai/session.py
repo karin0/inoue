@@ -280,6 +280,7 @@ def _options(
     latest: Callable[[], int],
     private: Sequence[Tool],
     before_compaction: Callable[[], Awaitable[None]],
+    agent: int | None,
 ) -> tuple[ClaudeAgentOptions, str]:
     '''The options of a session, with the digest of the system prompt and the
     tools that the options give, where `private` are the tools of the private
@@ -293,7 +294,7 @@ def _options(
         chat_tools.append(react_tool(chat_id, react))
     transcript = Transcript(session_id)
     hosted: dict[str, list[Tool]] = {
-        shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, shell_allowed)],
+        shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, agent, shell_allowed)],
         SERVER: [
             *chat_tools,
             send_tool(cwd, chat_id, history, shell_allowed, send, rich),
@@ -771,6 +772,7 @@ class Session:
                 self._answered,
                 private,
                 self._before_compaction,
+                key[1] if key[0] == USER_ID else None,
             )
 
         # The options of the session `sid`, which `rewind` moves to.
