@@ -2059,7 +2059,12 @@ async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
 
 @pytest.mark.parametrize(
     ('status', 'utilization', 'wakes'),
-    [('allowed', 0.79, True), ('allowed', 0.81, False), ('allowed_warning', 0.5, False)],
+    [
+        ('allowed', 0.79, True),
+        ('allowed', 0.81, False),
+        ('allowed_warning', 0.5, True),
+        ('rejected', 0.5, False),
+    ],
 )
 async def test_a_quota_near_its_limit_stops_the_wakes(
     monkeypatch: pytest.MonkeyPatch,

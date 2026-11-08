@@ -151,9 +151,11 @@ def test_a_window_of_unknown_length_holds_back_from_80_percent_until_it_resets()
     assert HOUR - 1 < quota.until - time.time() <= HOUR
 
 
-def test_a_status_other_than_allowed_holds_back_until_its_reset():
+def test_a_warning_leaves_the_hold_to_the_windows_and_a_rejection_holds_back_until_its_reset():
     quota = Quota()
-    quota.see(info('allowed_warning', five_hour=(0.5, 5 * HOUR)))
+    quota.see(info('allowed_warning', seven_day=(0.92, 1.5 * DAY)))
+    assert not quota.blocked()
+    quota.see(info('rejected', five_hour=(0.5, 5 * HOUR)))
     assert 49 < quota.until - time.time() <= 50
 
 
@@ -161,7 +163,7 @@ def test_the_quota_falls_back_to_the_status_without_windows():
     quota = Quota()
     quota.see(RateLimitInfo('allowed', raw={}))
     assert not quota.blocked()
-    quota.see(RateLimitInfo('rejected', raw={}))
+    quota.see(RateLimitInfo('allowed_warning', raw={}))
     assert quota.blocked()
 
 
@@ -170,14 +172,14 @@ def test_the_log_shows_the_status_and_the_windows_when_the_hold_changes(
 ):
     quota = Quota()
     quota.see(info('allowed', five_hour=(0.1, HOUR), seven_day=(0.5, DAY)))
-    warning = info('allowed_warning', five_hour=(0.15, HOUR), seven_day=(0.92, DAY))
-    quota.see(warning)
-    quota.see(info('allowed_warning', five_hour=(0.16, HOUR), seven_day=(0.92, DAY)))
+    rejection = info('rejected', five_hour=(0.15, HOUR), seven_day=(0.92, DAY))
+    quota.see(rejection)
+    quota.see(info('rejected', five_hour=(0.16, HOUR), seven_day=(0.92, DAY)))
     quota.see(info('allowed', five_hour=(0.16, HOUR), seven_day=(0.92, DAY)))
     assert [r.getMessage() for r in caplog.records] == [
         (
-            f'ai: quota: no unattended turn until {warning.resets_at}: '
-            'allowed_warning; five_hour 15%, seven_day 92%'
+            f'ai: quota: no unattended turn until {rejection.resets_at}: '
+            'rejected; five_hour 15%, seven_day 92%'
         ),
         'ai: quota: resumed: allowed; five_hour 16%, seven_day 92%',
     ]

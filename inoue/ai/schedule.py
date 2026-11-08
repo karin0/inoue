@@ -130,10 +130,12 @@ class Quota:
     def see(self, info: RateLimitInfo):
         # `unifiedWindows` is an internal field of the CLI, which gives the
         # used share of every window, while the share at the top appears only
-        # when the status is no longer `allowed`.
+        # when the status is no longer `allowed`. The status turns into
+        # `allowed_warning` at an unpublished share, such as 92% of a week, so
+        # it counts only without the windows.
         windows = info.raw.get('unifiedWindows') or {}
         holds = [_held(name, w['utilization'], w['resetsAt']) for name, w in windows.items()]
-        if info.status != 'allowed':
+        if info.status == 'rejected' or not windows and info.status != 'allowed':
             holds.append(info.resets_at or math.inf)
         was = self.blocked()
         self.until = max(holds, default=0)

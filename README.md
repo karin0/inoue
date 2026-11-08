@@ -291,11 +291,11 @@ inoue restarts the count when it starts. A task that a turn about a message of
 `USER_ID` sets carries the intent of `USER_ID`, so it counts against no limit,
 and when its turn fails, the bot reports the failure to the chat with its note
 instead. The wakes
-and the tasks that count also wait until a quota window resets while the CLI
-reports a status other than `allowed` for it, since the status turns into a
-warning at a point that is not published. They wait as well while a window has
-less left than a reserve for the turns about messages of `USER_ID`, which shrinks
-with the time until the window resets, so a window about to reset can be used up.
+and the tasks that count also wait while a quota window has less left than a
+reserve for the turns about messages of `USER_ID`, which shrinks with the time
+until the window resets, so a window about to reset can be used up. They wait
+until a window resets once the CLI rejects a turn, and, when the CLI reports no
+used share of the windows, once its status for a window is other than `allowed`.
 A task that waited tells its turn so.
 
 A message that the session's context already holds appears again as only its
