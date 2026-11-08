@@ -10,6 +10,7 @@ import shutil
 import time
 import uuid
 
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -64,7 +65,15 @@ from .send import react_tool, send_tool
 from .transcript import Transcript
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import (
+        AsyncGenerator,
+        Awaitable,
+        Callable,
+        Generator,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
     from datetime import timedelta
 
     from claude_agent_sdk import (
@@ -232,15 +241,14 @@ Other: what you will need after the compaction that no heading above takes, unde
 this heading only when there is such a thing.'''
 
 
-def _compaction_hook(before: Callable[[], Awaitable[None]] | None) -> HookMatcher:
+def _compaction_hook(before: Callable[[], Awaitable[None]]) -> HookMatcher:
     '''The hook that runs `before` ahead of every compaction, which waits for the
     hook, and gives the instructions of the summary.'''
 
     async def instruct(
         _input: HookInput, _tool_use_id: str | None, _context: HookContext
     ) -> HookJSONOutput:
-        if before is not None:
-            await before()
+        await before()
         # The CLI appends the `systemMessage` of a PreCompact hook to the
         # instructions of the summary.
         return {'systemMessage': COMPACT_INSTRUCTIONS}
@@ -272,7 +280,7 @@ def _options(
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
     private: Sequence[Tool],
-    before_compaction: Callable[[], Awaitable[None]] | None,
+    before_compaction: Callable[[], Awaitable[None]],
 ) -> tuple[ClaudeAgentOptions, str]:
     '''The options of a session, with the digest of the system prompt and the
     tools that the options give, where `private` are the tools of the private
@@ -535,16 +543,24 @@ class Reply:
         if o is not None and not (self._sent and await o.status.delete()):
             await o.status.edit_text('(empty answer)')
 
-    async def _tool(self, name: str, args: Mapping[str, object]):
-        now = time.monotonic()
-        text = f'{name.rsplit("__", 1)[-1]} · {now - self._t0:.0f}s'
+    def _status(self, step: str) -> str:
+        text = f'{step} · {time.monotonic() - self._t0:.0f}s'
         if (c := self._context) is not None:
             text += f' · {c[0] / 1000:.0f}k · {math.floor(c[1] * 100)}%'
+        return text
+
+    async def _tool(self, name: str, args: Mapping[str, object]):
+        text = self._status(name.rsplit('__', 1)[-1])
         if self._chat_id == USER_ID:
             text += '\n' + truncate_text(json.dumps(args, ensure_ascii=False), STATUS_ARGS)
         self._line = text
-        if now - self._last >= STATUS_SECS:
+        if time.monotonic() - self._last >= STATUS_SECS:
             await self._show()
+
+    async def step(self, name: str):
+        '''Shows at once a step of the turn that runs no tool.'''
+        self._line = self._status(name)
+        await self._show()
 
     def _preview(self) -> str:
         '''The part of the text that Claude is writing that its message will show.'''
@@ -751,7 +767,7 @@ class Session:
             self.known,
             self._answered,
             private,
-            self._pre_compact if key[0] == USER_ID else None,
+            self._before_compaction,
         )
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
@@ -814,13 +830,30 @@ class Session:
         await reply.finish()
 
     async def _converse(self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn):
+        with self._running(turn):
+            await _turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
+
+    @contextmanager
+    def _running(self, turn: _Turn) -> Generator[None]:
         # A `pre-compact` turn runs inside the turn whose compaction it precedes,
         # which runs no tool until the compaction ends.
         outer, self._now = self._now, turn
         try:
-            await _turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
+            yield
         finally:
             self._now = outer
+
+    async def _before_compaction(self):
+        '''Shows each step of the compaction on the status of the turn that waits
+        for it, and in the private chat of `USER_ID` runs a `pre-compact` turn
+        first.'''
+        outer = self._now
+        if self._key[0] == USER_ID:
+            if outer is not None:
+                await outer.reply.step('pre-compact')
+            await self._pre_compact()
+        if outer is not None:
+            await outer.reply.step('compact')
 
     async def _pre_compact(self):
         '''Runs a `pre-compact` turn in a copy of the session, which resumes the
@@ -880,13 +913,17 @@ class Session:
     def known(self) -> Awaitable[Known]:
         return asyncio.to_thread(Known.read, self._id, self._cwd)
 
-    async def compact(self) -> tuple[int, int]:
+    async def compact(self, reply: Reply) -> tuple[int, int]:
         '''Returns the tokens of the context before and after compacting it, and
-        closes the session until its next turn, so that it does not wake.'''
+        closes the session until its next turn, so that it does not wake. The
+        status of `reply` shows the steps of the compaction.'''
 
         async def compact(client: ClaudeSDKClient) -> tuple[int, int]:
             before = (await client.get_context_usage())['totalTokens']
-            if (result := await _compact(client, 'command')) is not None:
+            latest = db.last_message_id(*self._key) or 0
+            with self._running(_Turn(reply, latest, allows_shell=False, attended=True)):
+                result = await _compact(client, 'command')
+            if result is not None:
                 raise RuntimeError(f'not compacted: {result}')
             return before, (await client.get_context_usage())['totalTokens']
 
@@ -1173,11 +1210,10 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     # Nobody but the owner writes in the private chat, so every turn there
     # allows the shell.
     shell = marked or msg.chat_id == USER_ID
-    status = await rs.reply('…')
-    r = Reply(*key(msg), Origin(rs, msg.message_id, status, msg.guest_query_id is not None))
+    r, status = await _status_reply(rs, msg)
     s = _session(msg, create=True)
     assert s is not None
-    try:
+    async with _shows_error(status):
         with rs.keep_chat_action(ChatAction.TYPING):
             await s.ask(
                 await _prompt(msg, text, album, shell=shell),
@@ -1185,10 +1221,24 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
                 r,
                 shell=shell,
             )
+    await r.finish()
+
+
+async def _status_reply(rs: Responder, msg: Message) -> tuple[Reply, EditHandle]:
+    '''The reply of a turn that answers `msg`, with its status message.'''
+    status = await rs.reply('…')
+    return Reply(
+        *key(msg), Origin(rs, msg.message_id, status, msg.guest_query_id is not None)
+    ), status
+
+
+@asynccontextmanager
+async def _shows_error(status: EditHandle) -> AsyncGenerator[None]:
+    try:
+        yield
     except Exception as e:
         await status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
         raise
-    await r.finish()
 
 
 async def start():
@@ -1308,8 +1358,10 @@ async def handle_session(rs: Responder, msg: Message):
 async def handle_compact(rs: Responder, msg: Message):
     if (s := _session(msg, create=False)) is None:
         return await rs.reply_cached('No session to compact.')
-    before, after = await s.compact()
-    await rs.reply_cached(f'Compacted {before} tokens to {after}.')
+    r, status = await _status_reply(rs, msg)
+    async with _shows_error(status):
+        before, after = await s.compact(r)
+    await status.edit_text(f'Compacted {before} tokens to {after}.')
 
 
 async def _quota() -> str:

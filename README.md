@@ -157,8 +157,8 @@ after it go to Claude as well.
 Each text that Claude writes in a turn, before or after a tool call, and each
 media that it sends goes out at once as a reply of its own to the message of the
 turn, or to the message whose id a leading `[[reply_to:<id>]]` of a text gives,
-while a status message above them names the running tool until the turn ends and shows each
-text while Claude writes it. The answer to a
+while a status message above them names the running tool, or the step of a
+compaction, until the turn ends and shows each text while Claude writes it. The answer to a
 guest message is one inline message, which joins the replies and carries at most
 one media with an `InputMedia` type, and it shows a sticker as a photo.
 
@@ -174,7 +174,8 @@ new topic, in the directory that follows the command or in the session's own,
 along with the chats that `USER_ID` allowed the session to reach. The first turn of the copy runs at once as the
 event `fork`, since the CLI writes the copy only in a turn, and the session's
 lock keeps its own turns out until then. `/compact` compacts
-its context at once and closes the session until its next turn, so the session
+its context at once, with a status message that names each step and ends with
+the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI. The session runs in Claude Code's restricted mode, which loads no
 settings or `CLAUDE.md` file by itself, and inoue passes it the settings file

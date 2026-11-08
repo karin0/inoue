@@ -199,8 +199,8 @@ DIGEST = 'digest'
 def fake_options(*args: object) -> tuple[ClaudeAgentOptions, str]:
     '''Options whose digest tells the system prompt and whether the session
     reacts, which differ between the session of a guest message and another,
-    with the PreCompact hook that runs the turn before a compaction.'''
-    before = cast('Callable[[], Awaitable[None]] | None', args[12])
+    with the PreCompact hook that runs ahead of a compaction.'''
+    before = cast('Callable[[], Awaitable[None]]', args[12])
     return (
         ClaudeAgentOptions(hooks={'PreCompact': [ai._compaction_hook(before)]}),
         f'{args[3]}, {args[8] is not None}',
@@ -1140,7 +1140,7 @@ def test_every_turn_has_the_same_tools():
         AsyncMock(),
         lambda: 1,
         [],
-        None,
+        AsyncMock(),
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -1162,9 +1162,8 @@ def test_every_turn_has_the_same_tools():
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
 
 
-@pytest.mark.parametrize('runs_before', [False, True])
-async def test_every_compaction_summarizes_the_chat(runs_before: bool):
-    before = AsyncMock() if runs_before else None
+async def test_every_compaction_summarizes_the_chat():
+    before = AsyncMock()
     options, _ = OPTIONS(
         '/ai/chats/42',
         CHAT_ID,
@@ -1185,8 +1184,7 @@ async def test_every_compaction_summarizes_the_chat(runs_before: bool):
     assert matcher.matcher is None
     [hook] = matcher.hooks
     assert await hook(MagicMock(), None, MagicMock()) == {'systemMessage': ai.COMPACT_INSTRUCTIONS}
-    if before is not None:
-        before.assert_awaited_once()
+    before.assert_awaited_once()
     # The CLI waits for the hook as long as the turn before the compaction runs.
     assert cast('int', matcher.timeout) > ai.PRE_COMPACT_SECS
 
@@ -1246,7 +1244,35 @@ async def test_compact_compacts_the_session_now(
     rs, msg = guest('/compact')
     await handle_compact(rs, msg)
     assert clients[0].texts == ['a', '/compact']
-    assert rs.replies == [('Compacted 800 tokens to 400.', None, None)]
+    assert rs.output == ['…']
+    assert [e[0] for e in rs.handle.edits] == ['compact · 0s', 'Compacted 800 tokens to 400.']
+
+
+async def test_the_status_of_compact_in_the_private_chat_shows_the_turn_before(
+    clients: list[FakeClient], posts: AsyncMock
+):
+    await owner('a')
+    rs, msg = owner_chat('/compact')
+    await handle_compact(rs, msg)
+    assert [e[0] for e in rs.handle.edits] == [
+        'pre-compact · 0s',
+        'compact · 0s',
+        'Compacted 0 tokens to 0.',
+    ]
+
+
+@pytest.mark.parametrize(
+    ('chat', 'steps'), [('owner', ['pre-compact', 'compact']), ('public', ['compact'])]
+)
+async def test_the_status_of_a_turn_shows_its_compaction(
+    monkeypatch: pytest.MonkeyPatch, posts: AsyncMock, chat: str, steps: list[str]
+):
+    monkeypatch.setattr(ai, 'STATUS_SECS', 0)
+    send = owner if chat == 'owner' else ask
+    await send('a')
+    rs = await send('full')
+    tool = 'chat · 0s · 89k · 99%' + ('\n{"id": 3}' if chat == 'owner' else '')
+    assert [e[0] for e in rs.handle.edits] == [f'{s} · 0s' for s in steps] + [tool]
 
 
 def compactions(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -1279,6 +1305,7 @@ async def test_compact_fails_loud_when_the_cli_does_not_compact(
     with pytest.raises(RuntimeError, match='not compacted'):
         await handle_compact(rs, msg)
     assert clients[0].disconnected
+    assert str(rs.handle.edits[-1][0]).startswith('RuntimeError: not compacted')
 
 
 def call(model: str, cached: int) -> tuple[str, dict[str, object]]:
