@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import hashlib
+import html
 import json
 import math
 import os
@@ -33,8 +34,14 @@ from claude_agent_sdk import (
     get_session_messages,
 )
 from claude_agent_sdk import Message as Event
-from telegram import CallbackQuery, Message, ReplyParameters
-from telegram.constants import ChatAction, ChatType, MessageLimit, ReactionEmoji
+from telegram import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyParameters,
+)
+from telegram.constants import ChatAction, ChatType, MessageLimit, ParseMode, ReactionEmoji
 from telegram.error import RetryAfter, TelegramError
 
 from bot import (
@@ -53,7 +60,7 @@ from bot import (
 from inoue.db import db
 from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
 from inoue.log import log
-from inoue.text import pre_block, visible
+from inoue.text import pre_block, tilde, visible
 
 from . import shell
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
@@ -1086,23 +1093,37 @@ class Session:
         db.add_ai_chat(*k)
         sessions[k] = s
 
-    def summary(self, idle: int | None) -> str:
-        '''The line of `/sessions` for the session, whose idle timer falls due
-        at `idle`.'''
-        chat_id, thread_id = self._key
-        states: list[str] = []
+    def state(self, idle: int | None) -> str | None:
+        '''The state of the session in `/sessions`, whose idle timer falls due
+        at `idle`, or None while it is closed.'''
         if self._now is not None:
-            states.append('turn running')
-        if self._client is not None:
-            states.append('connected')
-        if idle is not None:
-            states.append(f'idle at {_clock(idle)}')
-        if chat_id == USER_ID:
-            where = f'agent {thread_id}'
-            states.append(f'{self._left} unattended turns left')
-        else:
-            where = f'chat {chat_id} topic {thread_id}'
-        return f'{where}: {", ".join(states) or "closed"}, in {self._cwd}'
+            return 'running'
+        if idle is None:
+            return None
+        # As `_expire` decides.
+        wakes = self._key[0] == USER_ID and self._left
+        return f'{"wakes" if wakes else "closes"} at {_clock(idle)}'
+
+    @property
+    def cwd(self) -> str:
+        return self._cwd
+
+    @property
+    def left(self) -> int:
+        return self._left
+
+    async def stop(self):
+        '''Interrupts the turn that runs and closes the session, which wakes
+        no more until its next turn.'''
+        # Cancelling first interrupts an idle compaction or wake that holds the
+        # lock.
+        self._cancel_idle()
+        if self._now is not None and (client := self._client) is not None:
+            async with asyncio.timeout(CONNECT_SECS):
+                await client.interrupt()
+        async with self._lock:
+            self._cancel_idle()
+            await self._close(compact=False)
 
     def _idle_digest(self, cli: str) -> str:
         return hashlib.sha256(f'{self._prefix}\0{cli}'.encode()).hexdigest()
@@ -1461,7 +1482,7 @@ async def handle_session(rs: Responder, msg: Message):
     # The schedule tool takes the topic of a session of the private chat as the
     # id of its agent.
     if k[0] == USER_ID:
-        text = f'Agent {k[1]}\n{text}'
+        text = f'Agent `{k[1]}`\n{text}'
     await rs.reply_cached(text, mode)
 
 
@@ -1469,26 +1490,80 @@ def _clock(t: float) -> str:
     return f'{datetime.fromtimestamp(t):%m-%d %H:%M}'
 
 
+def _code(v: object) -> str:
+    return f'<code>{v}</code>'
+
+
 def _task_line(task: Task) -> str:
-    line = f'#{task.id} agent {task.thread_id} at {_clock(task.at)}'
-    # A task whose turn runs has no timer.
-    if task.id not in _timers:
-        line += ', running'
-    line += f' by {"bot" if task.unattended else "owner"}'
-    if task.source != task.thread_id:
-        line += f' from {task.source}'
-    return f'{line}: {shorten(task.note, NOTE_CHARS)}'
+    if task.source == task.thread_id:
+        line = f'Task {_code(task.id)} at {_clock(task.at)}'
+        # A task whose turn runs has no timer.
+        if task.id not in _timers:
+            line += ', running'
+    else:
+        line = f'Text from agent {_code(task.source)}'
+    if task.unattended:
+        line += ', unattended'
+    if task.note:
+        line += f': {html.escape(shorten(task.note, NOTE_CHARS))}'
+    return line
+
+
+def _sessions() -> tuple[str, InlineKeyboardMarkup]:
+    '''The text of `/sessions` in HTML, with a button that stops each open
+    session.'''
+    idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
+    tasks: dict[int, list[Task]] = {}
+    for t in _tasks():
+        tasks.setdefault(t.thread_id, []).append(t)
+    # An agent that has a task but no loaded session is closed.
+    keys = [*sessions, *((USER_ID, t) for t in tasks if (USER_ID, t) not in sessions)]
+    blocks: list[str] = []
+    buttons: list[InlineKeyboardButton] = []
+    for k in keys:
+        chat_id, thread_id = k
+        if chat_id == USER_ID:
+            name = f'agent {thread_id}'
+            head = f'Agent {_code(thread_id)}'
+        else:
+            name = f'chat {chat_id}' + (f' topic {thread_id}' if thread_id else '')
+            head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
+        if (s := sessions.get(k)) is None:
+            state = None
+            # The task table keeps a task only for a topic that has a session.
+            _, cwd, _ = cast('tuple[str | None, str, int | None]', db.get_ai_session(*k))
+        else:
+            state, cwd = s.state(idle.get(k)), s.cwd
+            if state is not None:
+                data = f'stop_{chat_id}_{thread_id}'
+                buttons.append(InlineKeyboardButton(f'Stop {name}', callback_data=data))
+        head += f': {state or "closed"}'
+        if s is not None and chat_id == USER_ID:
+            head += f', {s.left} turns left'
+        lines = [head, html.escape(tilde(cwd))]
+        if chat_id == USER_ID:
+            lines += map(_task_line, tasks.get(thread_id, ()))
+        blocks.append('\n'.join(lines))
+    text = '\n\n'.join(blocks) or 'No session.'
+    return text, InlineKeyboardMarkup.from_column(buttons)
 
 
 @command
 async def handle_sessions(rs: Responder, msg: Message):
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat lists the sessions.')
-    idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
-    lines = [s.summary(idle.get(k)) for k, s in sessions.items()] or ['none']
-    tasks = [_task_line(t) for t in _tasks()] or ['none']
-    text = '\n'.join(['Sessions', *lines, '', 'Tasks', *tasks])
-    await rs.reply_cached(truncate_text(text, MAX_TEXT_LENGTH))
+    text, markup = _sessions()
+    await rs.reply_cached(text, ParseMode.HTML, markup)
+
+
+@callback_query('stop')
+async def handle_stop(rs: Responder, query: CallbackQuery, chat_id: int, thread_id: int):
+    if (s := sessions.get((chat_id, thread_id))) is not None:
+        await s.stop()
+    text, markup = _sessions()
+    if (handle := rs.as_edit_handle()) is not None:
+        await handle.edit(text, ParseMode.HTML, markup, allow_not_modified=True)
+    await query.answer()
 
 
 @command

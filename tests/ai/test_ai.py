@@ -63,6 +63,7 @@ from inoue.ai.session import (
 )
 from inoue.db import db
 from inoue.env import USER_ID
+from inoue.text import tilde
 from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, settle, transcript
 
 if TYPE_CHECKING:
@@ -114,6 +115,7 @@ class FakeClient:
         self.prompts: list[str] = []
         self.texts: list[str] = []
         self.disconnected = False
+        self.interrupted = False
         self.instances.append(self)
 
     async def connect(self):
@@ -182,6 +184,10 @@ class FakeClient:
             result=None if failed else f'answer to {text}',
             errors=['boom'] if failed else None,
         )
+
+    async def interrupt(self):
+        self.interrupted = True
+        type(self).gate.set()
 
     async def get_context_usage(self) -> dict[str, object]:
         categories = [{'name': 'System prompt', 'tokens': self.fixed}]
@@ -1456,10 +1462,10 @@ async def test_sessions_lists_only_in_the_private_chat():
     rs, msg = guest('/sessions')
     await handle_sessions(rs, msg)
     assert rs.replies == [('Only the private chat lists the sessions.', None, None)]
-    assert await sessions_text() == 'Sessions\nnone\n\nTasks\nnone'
+    assert await sessions_text() == 'No session.'
 
 
-async def test_sessions_lists_each_loaded_session_and_each_task(
+async def test_sessions_lists_each_session_with_its_state_and_tasks_and_a_button_to_stop_it(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
@@ -1471,35 +1477,107 @@ async def test_sessions_lists_each_loaded_session_and_each_task(
     running = asyncio.create_task(handle_ai(*owner_chat('c', 5), 'c'))
     await spin()
     idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
+    db.add_ai_session(USER_ID, 9, 'closed', '/ai/closed')
 
     due = int(time.time()) + 3600
     tasks = [
         Task(db.add_ai_task(3, due, 'stretch ' * 10, False, 5), 3, due, 'stretch ' * 10, False, 5),
         Task(db.add_ai_task(3, due, 'rest', True, 3), 3, due, 'rest', True, 3),
         Task(db.add_ai_task(5, due, 'run', False, 5), 5, due, 'run', False, 5),
+        Task(db.add_ai_task(9, due, '<b>', False, 9), 9, due, '<b>', False, 9),
     ]
-    ai._arm(tasks[0], due)
-    ai._arm(tasks[1], due)
-    text = await sessions_text()
+    for t in (tasks[0], tasks[1], tasks[3]):
+        ai._arm(t, due)
+    rs, msg = owner_chat('/sessions')
+    await handle_sessions(rs, msg)
+    [(text, mode, markup)] = rs.replies
     FakeClient.gate.set()
     await running
 
     left = ai.UNATTENDED_TURNS
-    group, agent, busy = (ai.sessions[k]._cwd for k in ((CHAT_ID, 0), (USER_ID, 3), (USER_ID, 5)))
-    assert text.split('\n') == [
-        'Sessions',
-        f'chat {CHAT_ID} topic 0: idle at {clock(idle[CHAT_ID, 0])}, in {group}',
+    group, agent, busy = (
+        tilde(ai.sessions[k]._cwd) for k in ((CHAT_ID, 0), (USER_ID, 3), (USER_ID, 5))
+    )
+    assert mode == 'HTML'
+    assert str(text).split('\n\n') == [
+        f'Chat <code>{CHAT_ID}</code>: closes at {clock(idle[CHAT_ID, 0])}\n{group}',
         (
-            f'agent 3: connected, idle at {clock(idle[USER_ID, 3])}, '
-            f'{left} unattended turns left, in {agent}'
+            f'Agent <code>3</code>: wakes at {clock(idle[USER_ID, 3])}, {left} turns left\n'
+            f'{agent}\n'
+            f'Text from agent <code>5</code>: {"stretch " * 5}...\n'
+            f'Task <code>{tasks[1].id}</code> at {clock(due)}, unattended: rest'
         ),
-        f'agent 5: turn running, connected, {left} unattended turns left, in {busy}',
-        '',
-        'Tasks',
-        f'#{tasks[0].id} agent 3 at {clock(due)} by owner from 5: {"stretch " * 5}...',
-        f'#{tasks[1].id} agent 3 at {clock(due)} by bot: rest',
-        f'#{tasks[2].id} agent 5 at {clock(due)}, running by owner: run',
+        (
+            f'Agent <code>5</code>: running, {left} turns left\n{busy}\n'
+            f'Task <code>{tasks[2].id}</code> at {clock(due)}, running: run'
+        ),
+        (
+            f'Agent <code>9</code>: closed\n/ai/closed\n'
+            f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;'
+        ),
     ]
+    assert [(b.text, b.callback_data) for [b] in markup.inline_keyboard] == [
+        (f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0'),
+        ('Stop agent 3', f'stop_{USER_ID}_3'),
+        ('Stop agent 5', f'stop_{USER_ID}_5'),
+    ]
+
+
+async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
+    rs, msg = owner_chat('a', 3)
+    await handle_ai(rs, msg, 'a')
+    [(_, _, at, _)] = db.ai_idle_sessions()
+    head = (await sessions_text()).split('\n', 1)[0]
+    assert head == f'Agent <code>3</code>: closes at {clock(at)}, 0 turns left'
+
+
+async def stop(chat_id: int, thread_id: int) -> tuple[MagicMock, MagicMock]:
+    '''Presses the stop button of a session under the message of `/sessions`,
+    and returns the query and the handle of that message.'''
+    rs = MagicMock()
+    rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())
+    query = MagicMock(answer=AsyncMock())
+    await ai.handle_stop(rs, query, chat_id, thread_id)
+    return query, handle
+
+
+async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[FakeClient]):
+    rs, msg = owner_chat('a', 3)
+    await handle_ai(rs, msg, 'a')
+    session = ai.sessions[USER_ID, 3]
+    assert [(c, t) for c, t, _, _ in db.ai_idle_sessions()] == [(USER_ID, 3)]
+    query, handle = await stop(USER_ID, 3)
+    assert clients[0].disconnected
+    assert session._idle is None
+    assert db.ai_idle_sessions() == []
+    [call] = handle.edit.await_args_list
+    left = ai.UNATTENDED_TURNS
+    assert call.args[:2] == (
+        f'Agent <code>3</code>: closed, {left} turns left\n{tilde(session._cwd)}',
+        'HTML',
+    )
+    assert call.args[2].inline_keyboard == ()
+    query.answer.assert_awaited_once()
+
+
+async def test_stop_interrupts_the_turn_that_runs(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    # A turn reads the transcript in a thread, which `spin` does not wait for.
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    FakeClient.gate.clear()
+    running = asyncio.create_task(handle_ai(*owner_chat('a', 3), 'a'))
+    await spin()
+    async with asyncio.timeout(2):
+        await stop(USER_ID, 3)
+    await running
+    [client] = clients
+    assert client.interrupted
+    assert client.disconnected
+    assert db.ai_idle_sessions() == []
 
 
 async def test_session_in_the_private_chat_also_prints_the_id_of_its_agent(
@@ -1510,7 +1588,7 @@ async def test_session_in_the_private_chat_also_prints_the_id_of_its_agent(
     rs, msg = owner_chat('/session', 3)
     await handle_session(rs, msg)
     [(text, mode, _)] = rs.replies
-    assert (str(text).split('\n', 1)[0], mode) == ('Agent 3', 'MarkdownV2')
+    assert (str(text).split('\n', 1)[0], mode) == ('Agent `3`', 'MarkdownV2')
 
 
 async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(

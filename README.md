@@ -179,9 +179,11 @@ its context at once, with a status message that names each step and ends with
 the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI, and in the private chat of `USER_ID` the id of its agent. In that
-chat, `/sessions` lists each session that inoue holds in memory with its
-directory, whether a turn runs, whether its CLI runs and when its idle timer
-falls due, and each task with the time its timer fires. The session runs in Claude Code's restricted mode, which loads no
+chat, `/sessions` lists each session that inoue holds in memory, and each
+agent that has a task, with its directory, whether a turn runs or when it wakes
+or closes, and its tasks and the texts that wait for it, under a button for
+each open session that interrupts its turn and closes it until its next turn.
+The session runs in Claude Code's restricted mode, which loads no
 settings or `CLAUDE.md` file by itself, and inoue passes it the settings file
 of `AI_SETTINGS`, whose hooks can record the session for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read files with Claude Code's Read tool, write files with its Write and
