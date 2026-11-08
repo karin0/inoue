@@ -44,7 +44,7 @@ async def test_a_task_falls_due_at_the_instant_that_at_gives_in_any_zone():
     )
     assert planner.added == [(int(t.timestamp()), 'x', None)]
     [listed] = json.loads((await call(planner, {}))[1])
-    assert listed == {'id': 1, 'at': stamp(t), 'note': 'x', 'by': 'owner'}
+    assert listed == {'id': 1, 'at': stamp(t), 'note': 'x'}
 
 
 @pytest.mark.parametrize(
@@ -86,6 +86,11 @@ def test_only_a_task_that_another_agent_set_tells_its_agent():
     theirs = Task(2, 3, 0, 'x', unattended=True, source=0)
     assert 'from' not in mine.fields()
     assert theirs.fields()['from'] == 0
+
+
+def test_only_a_task_set_in_a_turn_without_a_message_of_the_owner_is_unattended():
+    assert Task(1, 3, 0, 'x', unattended=True, source=3).fields()['unattended'] is True
+    assert 'unattended' not in Task(1, 3, 0, 'x', unattended=False, source=3).fields()
 
 
 async def test_a_time_that_has_passed_sets_no_task():

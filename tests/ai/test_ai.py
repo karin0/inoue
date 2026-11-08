@@ -2143,7 +2143,7 @@ async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
     assert (thread_id, note, by_bot) == (0, 'stretch', False)
     assert ai.stamp(datetime.fromtimestamp(due, UTC)) == when
     timer = ai._timers[id]
-    listed = [{'id': id, 'at': when, 'note': 'stretch', 'by': 'owner'}]
+    listed = [{'id': id, 'at': when, 'note': 'stretch'}]
     assert answers(results) == [(False, f'Set task {id}.'), (False, json.dumps(listed))]
 
     results.clear()
@@ -2256,7 +2256,6 @@ async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
         'id': id,
         'at': ai.stamp(datetime.fromtimestamp(due, UTC)),
         'note': 'stretch',
-        'by': 'owner',
     }
     assert posts.call_args.args == (USER_ID, 'answer to stretch')
     assert posts.call_args.kwargs['message_thread_id'] == 3

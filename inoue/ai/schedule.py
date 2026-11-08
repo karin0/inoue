@@ -50,8 +50,9 @@ class Task:
             'id': self.id,
             'at': stamp(datetime.fromtimestamp(self.at)),
             'note': self.note,
-            'by': 'bot' if self.unattended else 'owner',
         }
+        if self.unattended:
+            fields['unattended'] = True
         if self.source != self.thread_id:
             fields['from'] = self.source
         return fields
@@ -87,8 +88,8 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
         "a time in the form of a message's `date`, or now without it, with the `note` if "
         'given. In a turn without a message, each task you set takes one of `turns_left`. '
         'With `agent`, set the task for the agent with that id, which gets its event in place '
-        'of you. Without arguments, list your tasks, where `by` is `owner` for a task set in a '
-        'turn about a message of your owner, and `from` is the agent that set the task for '
+        'of you. Without arguments, list your tasks, where `unattended` marks a task set in a '
+        'turn without a message of your owner, and `from` is the agent that set the task for '
         'you. With `cancel`, cancel your task with that id.',
         ScheduleArgs,
     )
