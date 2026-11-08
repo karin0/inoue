@@ -11,8 +11,15 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 from claude_agent_sdk import tool
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from telethon.events import MessageEdited, NewMessage, UserUpdate
-from telethon.tl.functions.messages import GetForumTopicsRequest
-from telethon.tl.types import ForumTopic, SendMessageCancelAction, User
+from telethon.tl.functions.messages import GetForumTopicsRequest, SearchRequest
+from telethon.tl.types import (
+    Channel,
+    ForumTopic,
+    InputMessagesFilterEmpty,
+    Message,
+    SendMessageCancelAction,
+    User,
+)
 from telethon.utils import get_display_name, get_peer_id
 
 from bot import bot, callback_query
@@ -30,7 +37,7 @@ if TYPE_CHECKING:
     from telethon.hints import EntityLike
     from telethon.tl import patched
     from telethon.tl.types import Document
-    from telethon.tl.types.messages import ForumTopics
+    from telethon.tl.types.messages import ChannelMessages, ForumTopics, Messages, MessagesSlice
 
     from .mtproto import Mtproto
 
@@ -77,6 +84,14 @@ def _markup(*buttons: tuple[str, str]) -> InlineKeyboardMarkup:
     )
 
 
+def _forum(entity: object) -> bool:
+    match entity:
+        case Channel(forum=True) | User(bot_forum_view=True):
+            return True
+        case _:
+            return False
+
+
 @callback_query('grant')
 async def handle_grant(query: CallbackQuery, action: str, n: int):
     match action:
@@ -103,22 +118,21 @@ class Peers:
         self._cwd = cwd
         self._thread_id = thread_id
 
-    async def _target(self, args: TargetArgs) -> EntityLike:
-        '''The peer of the chat in `args`, once `USER_ID` grants its topic.'''
-        peer = await self._mtproto.peer(args['chat'])
+    async def _grant(self, peer: EntityLike, topic: int):
+        '''Returns once `USER_ID` grants the topic of the chat `peer`, where topic 0
+        is the whole chat.'''
         chat_id = get_peer_id(peer)
-        topic = args.get('topic', 0)
         if db.has_ai_grant(self._thread_id, chat_id, topic):
-            return peer
+            return
         entity = await self._mtproto.client.get_entity(peer)
         name = visible(get_display_name(entity))
         if username := getattr(entity, 'username', None):
             name += f' (@{username})'
-        if topic:
+        if topic == GENERAL:
+            name += ', the General topic'
+        elif topic:
             name += f', topic {topic}'
-        elif getattr(entity, 'forum', False) or (
-            isinstance(entity, User) and entity.bot_forum_view
-        ):
+        elif _forum(entity):
             name += ', all of its topics'
         text = f'{bot.bot.first_name} asks to read and post as you in {name}.'
         n = next(_numbers)
@@ -143,7 +157,6 @@ class Peers:
         id = db.add_ai_grant(self._thread_id, chat_id, topic)
         log.info('ai: agent %d: granted %d/%d', self._thread_id, chat_id, topic)
         await m.edit_reply_markup(_markup(('Revoke', f'revoke_{id}')))
-        return peer
 
     async def _replies(self, peer: EntityLike, topic: int, after: int, limit: float) -> Fields:
         '''The messages after `after`, once one has arrived and for `QUIET_SECS`
@@ -234,69 +247,102 @@ class Peers:
             for t, m in zip(topics, last, strict=True)
         ]
 
-    async def _check_topic(self, peer: EntityLike, message_id: int, topic: int):
-        '''Checks that a message lies in `topic`, which a reply in another topic
-        would leave.'''
+    async def _search(
+        self, peer: EntityLike, query: str, topic: int, limit: int, before_id: int
+    ) -> list[patched.Message]:
+        '''The messages of `topic` before `before_id` that Telegram's search matches
+        with `query`, newest first, which `get_messages` searches only outside a
+        topic.'''
+        client = self._mtproto.client
+        input_peer = await client.get_input_entity(peer)
+        r = cast(
+            'Messages | MessagesSlice | ChannelMessages',
+            await client(
+                SearchRequest(
+                    input_peer,
+                    query,
+                    InputMessagesFilterEmpty(),
+                    None,
+                    None,
+                    before_id,
+                    0,
+                    limit,
+                    0,
+                    0,
+                    0,
+                    top_msg_id=topic,
+                )
+            ),
+        )
+        entities = {get_peer_id(e): e for e in (*r.users, *r.chats)}
+        msgs = cast('list[patched.Message]', [m for m in r.messages if isinstance(m, Message)])
+        for m in msgs:
+            # As `get_messages` does, which leaves the sender and the chat of a
+            # message of a raw request unset.
+            m._finish_init(client, entities, input_peer)
+        return msgs
+
+    async def _message(self, peer: EntityLike, message_id: int) -> patched.Message:
         m = await self._mtproto.client.get_messages(peer, ids=message_id)
-        match cast('patched.Message | None', m):
-            case None:
-                raise ValueError(f'No message {message_id}.')
-            case m if topic_of(m) != topic:
-                raise ValueError(f'Message {message_id} lies outside topic {topic}.')
+        if m is None:
+            raise ValueError(f'No message {message_id}.')
+        return cast('patched.Message', m)
 
     def tools(self) -> list[Tool]:
         client = self._mtproto.client
 
         @tool(
             'read',
-            'Read messages of another chat as your owner, by its `chat`, a username or a '
-            'Bot API id, and optionally of one forum `topic`, oldest first, ending before '
+            'Read messages of another chat as your owner, by its `chat`, a username or an id, '
+            'and optionally of one forum `topic`, oldest first, ending before '
             "`before_id`. With `query`, read only the messages that Telegram's search "
-            'matches with it, outside a topic. With `topics`, list the topics of the forum '
-            'instead, and with `query` only those whose titles match it. Your owner grants '
-            'each chat or topic once per session with a button, which the call waits for.',
+            'matches with it. With `topics`, list the topics of the forum instead, and with '
+            '`query` only those whose titles match it. Your owner grants you a chat once per '
+            'session, which the call waits for, and a call with `topic` needs '
+            'the grant of that topic only.',
             ReadArgs,
         )
         async def read(args: ReadArgs) -> ToolResult:
-            if 'topic' in args and ('query' in args or args.get('topics')):
-                raise ValueError('`query` and `topics` work only outside a topic.')
-            if args.get('topics') and 'before_id' in args:
-                raise ValueError('`topics` takes no `before_id`.')
-            peer = await self._target(args)
+            if args.get('topics') and ('topic' in args or 'before_id' in args):
+                raise ValueError('`topics` takes no `topic` or `before_id`.')
+            peer = await self._mtproto.peer(args['chat'])
+            topic = args.get('topic')
+            await self._grant(peer, topic or 0)
             topics = args.get('topics', False)
             limit = min(args.get('limit', 20 if topics else 50), HISTORY_LIMIT)
+            query = args.get('query')
+            before_id = args.get('before_id', 0)
             if topics:
-                entries = await self._topics(peer, limit, args.get('query'))
+                entries = await self._topics(peer, limit, query)
             else:
-                msgs = await client.get_messages(
-                    peer,
-                    limit=limit,
-                    offset_id=args.get('before_id', 0),
-                    search=args.get('query'),
-                    reply_to=args.get('topic'),
+                msgs = await (
+                    self._search(peer, query, topic, limit, before_id)
+                    if query is not None and topic is not None
+                    else client.get_messages(
+                        peer, limit=limit, offset_id=before_id, search=query, reply_to=topic
+                    )
                 )
                 entries = await self._mtproto.describe(
-                    reversed(cast('list[patched.Message]', msgs)), topics='topic' not in args
+                    reversed(cast('list[patched.Message]', msgs)), topics=topic is None
                 )
             return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
         @tool(
             'post',
-            'Post in another chat as your owner, by its `chat`, a username or a Bot API id, '
+            'Post in another chat as your owner, by its `chat`, a username or an id, '
             'and optionally in one forum `topic` and in reply to `reply_to`: a `text`, a file on '
             'the host by its `path`, absolute or relative to your working directory, with '
             'the `text` as its caption, or a sticker that the stickers tool shows, as '
             '`<pack>/<number>`. With `wait`, also return the messages that arrive after it, '
             'once one has arrived and the chat or the topic has been quiet for '
             f'{QUIET_SECS} seconds with nobody typing, or after `wait` seconds, at most '
-            f'{WAIT_LIMIT}. Your owner grants each chat or topic once per '
-            'session with a button, which the call waits for.',
+            f'{WAIT_LIMIT}. Without `topic`, a post in a forum goes to the topic of '
+            '`reply_to`, or else to the General topic. Your owner grants you a chat once per '
+            'session, which the call waits for, and a post in a forum needs the '
+            'grant of its topic only.',
             PostArgs,
         )
         async def post(args: PostArgs) -> ToolResult:
-            topic = args.get('topic', 0)
-            # Telethon takes None for no reply, which its annotations leave out.
-            reply_to = cast('int', args.get('reply_to') or topic or None)
             content = {k: v for k, v in args.items() if k in ('path', 'sticker', 'text')}
             file: str | Document | None
             match content:
@@ -313,14 +359,29 @@ class Peers:
                     raise ValueError(
                         'Give a `text`, a `path` with an optional `text`, or a `sticker`.'
                     )
-            peer = await self._target(args)
-            if topic and reply_to != topic:
-                await self._check_topic(peer, reply_to, topic)
+            peer = await self._mtproto.peer(args['chat'])
+            reply_to = args.get('reply_to')
+            # The topic of the replied message, which a reply in another topic
+            # would leave.
+            replied = (
+                None
+                if reply_to is None
+                else topic_of(await self._message(peer, reply_to)) or GENERAL
+            )
+            topic = args.get('topic')
+            if topic is None:
+                topic = (replied or GENERAL) if _forum(await client.get_entity(peer)) else 0
+            elif replied not in (None, topic):
+                raise ValueError(f'Message {reply_to} lies outside topic {topic}.')
+            await self._grant(peer, topic)
+            # A post in the General topic replies to no topic message. Telethon
+            # takes None for no reply, which its annotations leave out.
+            to = cast('int', reply_to or (topic if topic > GENERAL else None))
             text = args.get('text', '')
             sent = await (
-                client.send_message(peer, text, reply_to=reply_to, parse_mode=None)
+                client.send_message(peer, text, reply_to=to, parse_mode=None)
                 if file is None
-                else client.send_file(peer, file, caption=text, reply_to=reply_to, parse_mode=None)
+                else client.send_file(peer, file, caption=text, reply_to=to, parse_mode=None)
             )
             sent = cast('patched.Message', sent)
             log.info('ai: agent %d: posted %d in %s', self._thread_id, sent.id, args['chat'])

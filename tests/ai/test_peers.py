@@ -10,7 +10,8 @@ import pytest
 
 from telegram import Message
 from telethon import events
-from telethon.tl.functions.messages import GetForumTopicsRequest
+from telethon.tl import patched
+from telethon.tl.functions.messages import GetForumTopicsRequest, SearchRequest
 from telethon.tl.types import (
     ForumTopic,
     ForumTopicDeleted,
@@ -24,7 +25,7 @@ from telethon.tl.types import (
     UpdateChannelUserTyping,
     User,
 )
-from telethon.tl.types.messages import ForumTopics
+from telethon.tl.types.messages import ForumTopics, Messages
 
 from inoue.ai import chat_tools, mtproto, peers
 from inoue.db import db
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from claude_agent_sdk import SdkMcpTool
-    from telethon.tl.types import TypeSendMessageAction
+    from telethon.tl.types import TypeMessage, TypeSendMessageAction
 
 PEER = InputPeerUser(9, 0)
 # The topics of the agents, unique to each test since the tests share the database.
@@ -405,11 +406,77 @@ async def test_post_needs_one_kind_of_content(args: dict[str, object]):
     client.get_input_entity.assert_not_called()
 
 
-async def test_read_searches_no_topic():
+async def test_read_searches_within_a_topic():
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, 5)
+    header = MessageReplyHeader(forum_topic=True, reply_to_msg_id=5)
+    found: list[TypeMessage] = [
+        patched.Message(id, PeerUser(9), POSTED, text, reply_to=header)
+        for id, text in ((4, 'later'), (3, 'earlier'))
+    ]
+    # The messages fill in their senders through the synchronous parts of the client.
+    search = AsyncMock(return_value=Messages(found, [], [], [User(9, first_name='Over')]))
+    client = MagicMock(side_effect=search)
+    result = await tools(client, agent)['read'].handler(
+        {'chat': 'over_bot', 'topic': 5, 'query': 'q', 'before_id': 8, 'limit': 2}
+    )
+    entries = json.loads(result['content'][0]['text'])
+    assert [(e['text'], e['from']['name']) for e in entries] == [
+        ('earlier', 'Over'),
+        ('later', 'Over'),
+    ]
+    [request] = search.call_args.args
+    assert isinstance(request, SearchRequest)
+    assert (request.q, request.top_msg_id, request.offset_id, request.limit) == ('q', 5, 8, 2)
+
+
+FORUM = User(9, first_name='Over', username='over_bot', bot_forum_view=True)
+
+
+@pytest.mark.parametrize(
+    ('entity', 'args', 'header', 'topic', 'reply_to'),
+    [
+        (FORUM, {}, None, 1, None),
+        (FORUM, {'reply_to': 9}, MessageReplyHeader(forum_topic=True, reply_to_msg_id=5), 5, 9),
+        (FORUM, {'reply_to': 9}, None, 1, 9),
+        (FORUM, {'topic': 1}, None, 1, None),
+        (FORUM, {'topic': 5}, None, 5, 5),
+        (User(9, first_name='Over'), {}, None, 0, None),
+    ],
+)
+async def test_a_post_asks_only_for_the_topic_that_it_goes_to(
+    monkeypatch: pytest.MonkeyPatch,
+    entity: User,
+    args: dict[str, object],
+    header: MessageReplyHeader | None,
+    topic: int,
+    reply_to: int | None,
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, topic)
+    target = message(9, 'x')
+    target.reply_to = header
+    client = MagicMock(
+        send_message=AsyncMock(return_value=posted()),
+        get_messages=AsyncMock(return_value=target),
+    )
+    post = tools(client, agent)['post']
+    client.get_entity.return_value = entity
+    await post.handler({'chat': 'over_bot', 'text': 'hi'} | args)
+    assert client.send_message.call_args.kwargs['reply_to'] == reply_to
+
+
+async def test_the_grant_of_the_general_topic_says_so(owner: Owner):
     client = MagicMock()
-    with pytest.raises(ValueError, match='only outside a topic'):
-        await tools(client)['read'].handler({'chat': 'over_bot', 'topic': 5, 'query': 'q'})
-    client.get_input_entity.assert_not_called()
+    post = tools(client)['post']
+    client.get_entity.return_value = FORUM
+    call = asyncio.ensure_future(post.handler({'chat': 'over_bot', 'text': 'hi'}))
+    await until(lambda: owner.requests)
+    assert owner.requests[0].text == (
+        'Inoue asks to read and post as you in Over (@over_bot), the General topic.'
+    )
+    call.cancel()
 
 
 @pytest.mark.parametrize(
