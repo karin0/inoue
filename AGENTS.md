@@ -17,6 +17,10 @@ inline message. Ruff's banned-api rule keeps the concrete responders out of
 
 Each tool description states only how to call the tool and what the call does,
 and leaves to Claude when to call it and to the result what the result holds.
+Claude sees only the prompts, the tool schemas and the results, so a description
+names each thing as Claude meets it there, and leaves out how the bot works
+behind it, such as the buttons that `USER_ID` presses, the forms of an id and the
+branches of the code.
 
 ## Tests
 
