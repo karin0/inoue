@@ -193,8 +193,8 @@ a fork of the session searches the session's transcript. The `AiStickerPack` tab
 every chat, and `AiStickerNote` keeps the note that Claude writes about a sticker
 by the sticker's unique id and pack, which the stickers tool searches or lists for a pack. A prompt or the history gives a sticker with its number in its pack and its note, and fetches the pack again for every listing, since a pack's stickers can change. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
-files are written, and a file outside the session's directory is read or sent, only in the private chat
-of `USER_ID` with the bot, where nobody else writes, and in a turn whose text starts with `!` or
+files are written, and a file outside the session's directory is read or sent, only in every turn of the private chat
+of `USER_ID` with the bot, where nobody else writes, and in a turn of another chat whose text starts with `!` or
 `！`. `USER_ID` should start a message with either only after reading what that
 turn can reach, because text that others wrote in the chat could otherwise make
 the session act on the machine. Restricted mode keeps the file tools in the
