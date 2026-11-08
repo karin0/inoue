@@ -1105,7 +1105,10 @@ class Session:
         await asyncio.sleep(at - time.time())
         async with self._lock:
             try:
-                if not (self._key[0] == USER_ID and self._left and not quota.blocked()):
+                if self._key[0] != USER_ID or not self._left or quota.blocked():
+                    if self._key[0] == USER_ID:
+                        why = 'quota' if self._left else 'no turn left'
+                        log.info('ai: %s: no wake: %s', self._id, why)
                     return await self._close(compact=True)
                 self._left -= 1
                 await self._run(lambda client: self._unattended(client, 'wake'))

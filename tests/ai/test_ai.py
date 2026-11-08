@@ -316,6 +316,8 @@ async def test_an_idle_session_compacts_a_large_context_and_resumes_later(
     assert compactions(caplog) == [
         f'ai: sid: compacted (idle): {tokens} tokens of context -> {tokens // 2} tokens of messages'
     ]
+    # Only a session of the private chat wakes.
+    assert not [r for r in caplog.records if 'no wake' in r.getMessage()]
 
     await ask('b')
     assert clients[1].options.resume == stored_session()
@@ -1848,7 +1850,10 @@ def unattended(client: FakeClient) -> list[dict[str, object]]:
 
 
 async def test_an_idle_private_session_wakes_until_no_turn_is_left(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
@@ -1858,6 +1863,9 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
     client, fork = clients
     assert client.texts == ['a', 'wake', 'wake', '/compact']
     assert [(o['event'], o['turns_left']) for o in unattended(client)] == [('wake', 1), ('wake', 0)]
+    assert [r.getMessage() for r in caplog.records if 'no wake' in r.getMessage()] == [
+        f'ai: {client.options.session_id}: no wake: no turn left'
+    ]
     # The turn before the compaction takes no turn without a message.
     assert [(o['event'], o['turns_left']) for o in unattended(fork)] == [('pre-compact', 0)]
     assert client.disconnected
@@ -2070,6 +2078,7 @@ async def test_a_quota_near_its_limit_stops_the_wakes(
     monkeypatch: pytest.MonkeyPatch,
     clients: list[FakeClient],
     posts: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
     status: str,
     utilization: float,
     wakes: bool,
@@ -2091,6 +2100,10 @@ async def test_a_quota_near_its_limit_stops_the_wakes(
     await settle()
     assert clients[0].texts == (['a', 'wake'] if wakes else ['a'])
     assert clients[0].disconnected
+    why = 'no turn left' if wakes else 'quota'
+    assert [r.getMessage() for r in caplog.records if 'no wake' in r.getMessage()] == [
+        f'ai: {clients[0].options.session_id}: no wake: {why}'
+    ]
 
 
 async def test_a_turn_reports_the_quota_to_the_status_command(
