@@ -384,6 +384,7 @@ reaches inoue some other way than its starting environment.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude |
 | `AI_SETTINGS` | a Claude Code settings file for every session, such as its hooks |
+| `AI_STATUS_COMMAND` | a command that inoue runs whenever the quota changes, with the quota on its stdin as the `session_id` and `rate_limits` of the status line input of Claude Code, since the CLI draws no status line for a session of the SDK |
 | `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |

@@ -2,8 +2,11 @@
 set for turns of their own or of each other, and the quota that holds back the turns without a
 message of `USER_ID`.'''
 
+import asyncio
 import json
 import math
+import os
+import shlex
 import time
 
 from dataclasses import dataclass
@@ -18,6 +21,13 @@ from .chat_tools import Fields, ToolResult, error, stamp
 
 if TYPE_CHECKING:
     from claude_agent_sdk import RateLimitInfo, SdkMcpTool
+
+# A command that takes the quota on its stdin in the form of the status line
+# input of Claude Code, whose sessions here draw no status line.
+STATUS_COMMAND = tuple(shlex.split(os.environ.get('AI_STATUS_COMMAND', '')))
+STATUS_SECS = 5
+# The windows that the status line input of Claude Code holds.
+STATUS_WINDOWS = ('five_hour', 'seven_day')
 
 # The share of a quota window that the turns about messages of `USER_ID` are
 # taken to use over a whole window. A turn without such a message starts only
@@ -160,3 +170,28 @@ def _held(window: str, used: float, reset: float) -> float:
 
 
 quota = Quota()
+
+
+async def report(session_id: str, info: RateLimitInfo):
+    '''Passes the quota that `info` gives to `STATUS_COMMAND`.'''
+    if not (STATUS_COMMAND and (windows := info.raw.get('unifiedWindows'))):
+        return
+    limits = {
+        name: {'used_percentage': w['utilization'] * 100, 'resets_at': w['resetsAt']}
+        for name in STATUS_WINDOWS
+        if (w := windows.get(name)) is not None
+    }
+    data = json.dumps({'session_id': session_id, 'rate_limits': limits}).encode()
+    proc = await asyncio.create_subprocess_exec(
+        *STATUS_COMMAND, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL
+    )
+    try:
+        async with asyncio.timeout(STATUS_SECS):
+            await proc.communicate(data)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        log.warning('ai: status: timed out')
+        return
+    if proc.returncode:
+        log.warning('ai: status: exit status %d', proc.returncode)

@@ -45,7 +45,7 @@ from inoue.ai import packs
 from inoue.ai import session as ai
 from inoue.ai.history import record
 from inoue.ai.known import Known
-from inoue.ai.schedule import Task
+from inoue.ai.schedule import Task, report
 from inoue.ai.session import (
     handle_ai,
     handle_clear,
@@ -2091,6 +2091,27 @@ async def test_a_quota_near_its_limit_stops_the_wakes(
     await settle()
     assert clients[0].texts == (['a', 'wake'] if wakes else ['a'])
     assert clients[0].disconnected
+
+
+async def test_a_turn_reports_the_quota_to_the_status_command(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
+):
+    out = tmp_path / 'status.json'
+    monkeypatch.setattr('inoue.ai.schedule.STATUS_COMMAND', ('sh', '-c', f'cat > {out}'))
+    windows = {'five_hour': {'utilization': 0.5, 'resetsAt': 1789071000}}
+    info = RateLimitInfo('allowed', raw={'unifiedWindows': windows})
+    monkeypatch.setattr(FakeClient, 'rate_limit', info)
+    reported = asyncio.Event()
+
+    async def reporting(session_id: str, info: RateLimitInfo):
+        await report(session_id, info)
+        reported.set()
+
+    monkeypatch.setattr(ai, 'report', reporting)
+    await owner('a')
+    async with asyncio.timeout(2):
+        await reported.wait()
+    assert json.loads(out.read_text())['session_id'] == 'sid'
 
 
 def at(hours: float) -> str:

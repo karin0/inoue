@@ -2,14 +2,18 @@ import json
 import time
 
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
 from claude_agent_sdk import RateLimitInfo, RateLimitStatus
 
+from inoue.ai import schedule
 from inoue.ai.chat_tools import stamp
-from inoue.ai.schedule import Quota, ScheduleArgs, Task, schedule_tool
+from inoue.ai.schedule import Quota, ScheduleArgs, Task, report, schedule_tool
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class FakePlanner:
@@ -188,3 +192,46 @@ def test_the_log_shows_the_status_and_the_windows_when_the_hold_changes(
         ),
         'ai: quota: resumed: allowed; five_hour 16%, seven_day 92%',
     ]
+
+
+async def test_the_status_command_gets_the_quota_as_the_status_line_input(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    out = tmp_path / 'status.json'
+    monkeypatch.setattr(schedule, 'STATUS_COMMAND', ('sh', '-c', f'cat > {out}'))
+    windows = {
+        'five_hour': {'utilization': 0.125, 'resetsAt': 1789071000},
+        'seven_day': {'utilization': 0.5, 'resetsAt': 1789500000},
+        'seven_day_overage_included': {'utilization': 0.1, 'resetsAt': 1789500000},
+    }
+    await report('sid', RateLimitInfo('allowed', raw={'unifiedWindows': windows}))
+    assert json.loads(out.read_text()) == {
+        'session_id': 'sid',
+        'rate_limits': {
+            'five_hour': {'used_percentage': 12.5, 'resets_at': 1789071000},
+            'seven_day': {'used_percentage': 50, 'resets_at': 1789500000},
+        },
+    }
+
+
+async def test_the_status_command_runs_only_with_the_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    out = tmp_path / 'status.json'
+    monkeypatch.setattr(schedule, 'STATUS_COMMAND', ('sh', '-c', f'cat > {out}'))
+    await report('sid', RateLimitInfo('rejected', raw={}))
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ('command', 'warning'),
+    [('exit 3', 'ai: status: exit status 3'), ('exec sleep 30', 'ai: status: timed out')],
+)
+async def test_a_failed_status_command_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, command: str, warning: str
+):
+    monkeypatch.setattr(schedule, 'STATUS_COMMAND', ('sh', '-c', command))
+    monkeypatch.setattr(schedule, 'STATUS_SECS', 0.2)
+    windows = {'five_hour': {'utilization': 0.1, 'resetsAt': 1789071000}}
+    await report('sid', RateLimitInfo('allowed', raw={'unifiedWindows': windows}))
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [('WARNING', warning)]

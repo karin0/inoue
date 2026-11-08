@@ -61,7 +61,7 @@ from .known import QUOTE, Known, head, rewind_point
 from .mtproto import mtproto
 from .packs import stickers_tool
 from .peers import Peers
-from .schedule import Task, quota, schedule_tool
+from .schedule import Task, quota, report, schedule_tool
 from .send import react_tool, send_tool
 from .transcript import Transcript
 
@@ -621,8 +621,9 @@ async def _turn(
                         stats.get('post_tokens'),
                     )
                     await see(m)
-                case RateLimitEvent(rate_limit_info=info):
+                case RateLimitEvent(rate_limit_info=info, session_id=session_id):
                     quota.see(info)
+                    create_task(report(session_id, info))
                 case ResultMessage(is_error=True):
                     raise RuntimeError(f'{m.subtype}: {m.errors or m.result}')
                 case ResultMessage(result=result):
