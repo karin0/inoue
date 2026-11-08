@@ -81,13 +81,12 @@ def send_tool(
 
     @tool(
         'send',
-        'Send one of these to the chat: a file on the host by its `path`, absolute or '
-        'relative to your working directory, where the file must lie in a turn without the '
-        'shell; the media of a message by its `message_id`; a sticker that the stickers tool '
-        'shows, as `<pack>/<number>`; or a rich message in `markdown`, which Telegram shows '
-        'formatted. A WebP file is sent as a sticker. Telegram reads GitHub Flavored '
-        'Markdown with `||spoiler||`, `==marked text==` and `$formula$`, so escape a literal '
-        'dollar sign as `\\$`.',
+        'Send one of these to the chat: a file on the host by its `path`, absolute or relative '
+        'to your working directory; the media of a message by its `message_id`; a sticker that '
+        'the stickers tool shows, as `<pack>/<number>`; or a rich message in `markdown`, which '
+        'Telegram shows formatted. A WebP file is sent as a sticker. Telegram reads GitHub '
+        'Flavored Markdown with `||spoiler||`, `==marked text==` and `$formula$`, so escape a '
+        'literal dollar sign as `\\$`.',
         SendArgs,
     )
     async def send(args: SendArgs) -> ToolResult:

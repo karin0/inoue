@@ -293,7 +293,7 @@ class Record:
 
         @tool(
             'chat',
-            'Read messages of the current chat, oldest first, ending before `before_id` '
+            'Read messages of the current chat, ending before `before_id` '
             'or at the message you answer. With `query`, read only the messages whose text '
             'contains it, and with `from_message_id`, only those of the sender of that '
             'message.',

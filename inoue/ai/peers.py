@@ -294,7 +294,7 @@ class Peers:
         @tool(
             'read',
             'Read messages of another chat as your owner, by its `chat`, a username or an id, '
-            'and optionally of one forum `topic`, oldest first, ending before '
+            'and optionally of one forum `topic`, ending before '
             "`before_id`. With `query`, read only the messages that Telegram's search "
             'matches with it. With `topics`, list the topics of the forum instead, and with '
             '`query` only those whose titles match it. Your owner grants you a chat once per '

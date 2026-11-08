@@ -51,10 +51,10 @@ TOOLS = tuple(
 )
 
 MEDIA_DESCRIPTION = (
-    'Download an image or a text file of a message, or the thumbnail of another '
-    f'file. With `frames`, from 1 to {MAX_FRAMES}, show that many frames of a '
-    'video, an animation or an animated sticker instead, evenly spaced over its '
-    'duration in one grid image. With `save`, also save the file on the host and '
+    'Show the media of a message by its `message_id`: an image or a text file as it is, '
+    f'and other media as their thumbnails. With `frames`, from 1 to {MAX_FRAMES}, show that '
+    'many frames of a video, an animation or an animated sticker instead, evenly spaced '
+    'over its duration in one grid image. With `save`, also save the file on the host and '
     'return its path.'
 )
 
