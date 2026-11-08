@@ -69,11 +69,11 @@ class DataStore:
                 );
 
                 CREATE TABLE IF NOT EXISTS AiGrant (
-                    id         INTEGER PRIMARY KEY NOT NULL,
-                    session_id TEXT    NOT NULL,
-                    chat_id    INTEGER NOT NULL,
-                    topic_id   INTEGER NOT NULL,
-                    UNIQUE(session_id, chat_id, topic_id)
+                    id        INTEGER PRIMARY KEY NOT NULL,
+                    thread_id INTEGER NOT NULL,
+                    chat_id   INTEGER NOT NULL,
+                    topic_id  INTEGER NOT NULL,
+                    UNIQUE(thread_id, chat_id, topic_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS AiChat (
@@ -352,15 +352,9 @@ class DataStore:
         ).fetchall()
 
     def clear_ai_session(self, chat_id: int, thread_id: int, cwd: str) -> bool:
-        '''Ends the session along with its grants, and leaves `cwd` for the next
-        one. Returns whether a session ended.'''
+        '''Ends the session, and leaves `cwd` for the next one. Returns whether a
+        session ended.'''
         with self.conn:
-            self.conn.execute(
-                '''DELETE FROM AiGrant WHERE session_id IN (
-                       SELECT session_id FROM AiSession WHERE chat_id = ? AND thread_id = ?
-                   );''',
-                (chat_id, thread_id),
-            )
             ended = self.conn.execute(
                 '''SELECT 1 FROM AiSession
                    WHERE chat_id = ? AND thread_id = ? AND session_id IS NOT NULL;''',
@@ -378,32 +372,36 @@ class DataStore:
                 'DELETE FROM AiSession WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
             )
 
-    def has_ai_grant(self, session_id: str, chat_id: int, topic_id: int) -> bool:
-        '''Whether the session may use the topic, where a grant of topic 0 covers
-        the whole chat.'''
+    def has_ai_grant(self, thread_id: int, chat_id: int, topic_id: int) -> bool:
+        '''Whether the session of the topic `thread_id` may use the topic of the
+        chat, where a grant of topic 0 covers the whole chat.'''
         cursor = self.conn.execute(
             '''SELECT 1 FROM AiGrant
-               WHERE session_id = ? AND chat_id = ? AND topic_id IN (0, ?);''',
-            (session_id, chat_id, topic_id),
+               WHERE thread_id = ? AND chat_id = ? AND topic_id IN (0, ?);''',
+            (thread_id, chat_id, topic_id),
         )
         return cursor.fetchone() is not None
 
-    def add_ai_grant(self, session_id: str, chat_id: int, topic_id: int) -> int:
+    def add_ai_grant(self, thread_id: int, chat_id: int, topic_id: int) -> int:
         with self.conn:
             r = self.conn.execute(
-                '''INSERT INTO AiGrant (session_id, chat_id, topic_id) VALUES (?, ?, ?)
+                '''INSERT INTO AiGrant (thread_id, chat_id, topic_id) VALUES (?, ?, ?)
                    ON CONFLICT DO UPDATE SET id = id RETURNING id;''',
-                (session_id, chat_id, topic_id),
+                (thread_id, chat_id, topic_id),
             )
             return r.fetchone()[0]
 
-    def copy_ai_grants(self, source: str, session_id: str):
+    def copy_ai_grants(self, source: int, thread_id: int):
         with self.conn:
             self.conn.execute(
-                '''INSERT INTO AiGrant (session_id, chat_id, topic_id)
-                   SELECT ?, chat_id, topic_id FROM AiGrant WHERE session_id = ?;''',
-                (session_id, source),
+                '''INSERT INTO AiGrant (thread_id, chat_id, topic_id)
+                   SELECT ?, chat_id, topic_id FROM AiGrant WHERE thread_id = ?;''',
+                (thread_id, source),
             )
+
+    def delete_ai_grants(self, thread_id: int):
+        with self.conn:
+            self.conn.execute('DELETE FROM AiGrant WHERE thread_id = ?;', (thread_id,))
 
     def delete_ai_grant(self, id: int):
         with self.conn:

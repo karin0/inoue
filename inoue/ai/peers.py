@@ -91,12 +91,11 @@ class Peers:
     '''The chats and topics that one session of the private chat of `USER_ID`
     reads and posts in.'''
 
-    __slots__ = ('_mtproto', '_cwd', '_session_id', '_thread_id')
+    __slots__ = ('_mtproto', '_cwd', '_thread_id')
 
-    def __init__(self, mtproto: Mtproto, cwd: str, session_id: str, thread_id: int):
+    def __init__(self, mtproto: Mtproto, cwd: str, thread_id: int):
         self._mtproto = mtproto
         self._cwd = cwd
-        self._session_id = session_id
         self._thread_id = thread_id
 
     async def _target(self, args: TargetArgs) -> EntityLike:
@@ -104,7 +103,7 @@ class Peers:
         peer = await self._mtproto.peer(args['chat'])
         chat_id = get_peer_id(peer)
         topic = args.get('topic', 0)
-        if db.has_ai_grant(self._session_id, chat_id, topic):
+        if db.has_ai_grant(self._thread_id, chat_id, topic):
             return peer
         entity = await self._mtproto.client.get_entity(peer)
         name = visible(get_display_name(entity))
@@ -136,8 +135,8 @@ class Peers:
         if not allowed:
             await m.edit_text(f'{text}\n\nDenied.')
             raise ValueError('Your owner denied the request.')
-        id = db.add_ai_grant(self._session_id, chat_id, topic)
-        log.info('ai: %s: granted %d/%d', self._session_id, chat_id, topic)
+        id = db.add_ai_grant(self._thread_id, chat_id, topic)
+        log.info('ai: agent %d: granted %d/%d', self._thread_id, chat_id, topic)
         await m.edit_text(f'{text}\n\nAllowed.', reply_markup=_markup(('Revoke', f'revoke_{id}')))
         return peer
 
@@ -270,7 +269,7 @@ class Peers:
                 else client.send_file(peer, file, caption=text, reply_to=reply_to, parse_mode=None)
             )
             sent = cast('patched.Message', sent)
-            log.info('ai: %s: posted %d in %s', self._session_id, sent.id, args['chat'])
+            log.info('ai: agent %d: posted %d in %s', self._thread_id, sent.id, args['chat'])
             # The call holds the content of the message.
             fields: Fields = {'sent': {'id': sent.id, 'date': stamp(cast('datetime', sent.date))}}
             if (quiet := args.get('wait')) is not None:

@@ -1,6 +1,6 @@
 import asyncio
+import itertools
 import json
-import uuid
 
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
 
 PEER = InputPeerUser(9, 0)
+# The topics of the agents, unique to each test since the tests share the database.
+AGENTS = itertools.count(1000)
 
 
 def message(id: int, text: str, edited: int | None = None) -> MagicMock:
@@ -90,12 +92,12 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> Owner:
     return Owner(monkeypatch)
 
 
-def tools(client: MagicMock, session_id: str | None = None) -> dict[str, SdkMcpTool[Any]]:
+def tools(client: MagicMock, agent: int | None = None) -> dict[str, SdkMcpTool[Any]]:
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=PEER)
     client.get_entity = AsyncMock(return_value=User(9, first_name='Over', username='over_bot'))
-    p = peers.Peers(reader, '/ai', session_id or str(uuid.uuid4()), 0)
+    p = peers.Peers(reader, '/ai', next(AGENTS) if agent is None else agent)
     return {t.name: t for t in cast('list[SdkMcpTool[Any]]', p.tools())}
 
 
@@ -183,8 +185,8 @@ def in_topic(m: MagicMock, header: MessageReplyHeader) -> MagicMock:
 
 
 async def test_a_read_outside_a_topic_shows_the_topic_of_each_message():
-    sid = str(uuid.uuid4())
-    db.add_ai_grant(sid, 9, 0)
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, 0)
     created = message(5, '')
     created.action = MessageActionTopicCreate('Plans', 0)
     msgs = [
@@ -197,7 +199,7 @@ async def test_a_read_outside_a_topic_shows_the_topic_of_each_message():
         created,
     ]
     client = MagicMock(get_messages=AsyncMock(return_value=msgs))
-    read = tools(client, sid)['read']
+    read = tools(client, agent)['read']
     entries = json.loads((await read.handler({'chat': 'over_bot'}))['content'][0]['text'])
     assert [e.get('topic') for e in entries] == [5, 5, 5, None]
     entries = json.loads(
@@ -213,8 +215,8 @@ def forum_topic(id: int, title: str, top: int) -> ForumTopic:
 
 
 async def test_topics_lists_the_latest_active_topics_with_their_last_messages():
-    sid = str(uuid.uuid4())
-    db.add_ai_grant(sid, 9, 0)
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, 0)
     topics = [
         forum_topic(5, 'Pla\u200bns', 12),
         ForumTopicDeleted(3),
@@ -222,7 +224,7 @@ async def test_topics_lists_the_latest_active_topics_with_their_last_messages():
     ]
     client = AsyncMock(return_value=ForumTopics(3, topics, [], [], [], 0))
     client.get_messages = AsyncMock(return_value=[message(12, 'latest'), None])
-    result = await tools(client, sid)['read'].handler(
+    result = await tools(client, agent)['read'].handler(
         {'chat': 'over_bot', 'topics': True, 'query': 'p', 'limit': 2}
     )
     [request] = client.call_args.args
@@ -251,29 +253,19 @@ async def test_topics_lists_the_topics_of_a_whole_chat(args: dict[str, object]):
 
 
 def test_a_grant_of_a_topic_covers_only_that_topic_and_one_of_the_chat_every_topic():
-    sid = str(uuid.uuid4())
-    db.add_ai_grant(sid, 9, 5)
-    assert [db.has_ai_grant(sid, 9, t) for t in (5, 6, 0)] == [True, False, False]
-    assert not db.has_ai_grant(str(uuid.uuid4()), 9, 5)
-    db.add_ai_grant(sid, 9, 0)
-    assert [db.has_ai_grant(sid, 9, t) for t in (5, 6, 0)] == [True, True, True]
-
-
-def test_clearing_a_session_drops_its_grants():
-    sid = str(uuid.uuid4())
-    db.add_ai_session(1, 2, sid, '/ai')
-    db.add_ai_grant(sid, 9, 0)
-    assert db.clear_ai_session(1, 2, '/ai')
-    assert not db.has_ai_grant(sid, 9, 0)
-    assert db.get_ai_session(1, 2) == (None, '/ai', None)
-    assert not db.clear_ai_session(1, 2, '/ai')
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, 5)
+    assert [db.has_ai_grant(agent, 9, t) for t in (5, 6, 0)] == [True, False, False]
+    assert not db.has_ai_grant(next(AGENTS), 9, 5)
+    db.add_ai_grant(agent, 9, 0)
+    assert [db.has_ai_grant(agent, 9, t) for t in (5, 6, 0)] == [True, True, True]
 
 
 async def test_post_returns_the_replies_once_the_chat_is_quiet(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     monkeypatch.setattr(peers, 'POLL_SECS', 0)
-    sid = str(uuid.uuid4())
-    db.add_ai_grant(sid, 9, 5)
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, 5)
     polls = [
         [],
         [message(11, '…')],
@@ -285,7 +277,7 @@ async def test_post_returns_the_replies_once_the_chat_is_quiet(monkeypatch: pyte
         get_messages=AsyncMock(side_effect=lambda *_, **__: polls.pop(0) if polls else last),
     )
     last = [message(12, 'more'), message(11, 'answer', edited=1)]
-    result = await tools(client, sid)['post'].handler(
+    result = await tools(client, agent)['post'].handler(
         {'chat': 'over_bot', 'topic': 5, 'text': 'hi', 'wait': 0}
     )
     # Telethon would parse the text as Markdown.
@@ -306,10 +298,12 @@ async def test_post_stops_waiting_at_its_limit(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     monkeypatch.setattr(peers, 'POLL_SECS', 0)
     monkeypatch.setattr(peers, 'WAIT_LIMIT', 0)
-    sid = str(uuid.uuid4())
-    db.add_ai_grant(sid, 9, 0)
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, 0)
     client = MagicMock(send_message=AsyncMock(return_value=posted()))
-    result = await tools(client, sid)['post'].handler({'chat': 'over_bot', 'text': 'hi', 'wait': 5})
+    result = await tools(client, agent)['post'].handler(
+        {'chat': 'over_bot', 'text': 'hi', 'wait': 5}
+    )
     assert json.loads(result['content'][0]['text'])['timed_out']
     assert client.send_message.call_args.kwargs['reply_to'] is None
 
@@ -350,15 +344,15 @@ async def test_a_post_in_a_topic_replies_only_within_it(
     monkeypatch: pytest.MonkeyPatch, header: MessageReplyHeader | None, allowed: bool
 ):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
-    sid = str(uuid.uuid4())
-    db.add_ai_grant(sid, 9, 5)
+    agent = next(AGENTS)
+    db.add_ai_grant(agent, 9, 5)
     target = message(9, 'x')
     target.reply_to = header
     client = MagicMock(
         send_message=AsyncMock(return_value=posted()),
         get_messages=AsyncMock(return_value=target),
     )
-    post = tools(client, sid)['post'].handler(
+    post = tools(client, agent)['post'].handler(
         {'chat': 'over_bot', 'topic': 5, 'reply_to': 9, 'text': 'hi'}
     )
     if allowed:

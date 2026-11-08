@@ -1533,6 +1533,22 @@ async def test_clear_moves_the_next_session_of_a_topic_to_a_directory(
     assert clients[2].options.resume is None
 
 
+async def test_clear_drops_the_grants_of_only_its_own_agent(clients: list[FakeClient]):
+    for thread in (3, 4):
+        rs, msg = owner_chat('a', thread)
+        await handle_ai(rs, msg, 'a')
+        db.add_ai_grant(thread, 5, 0)
+    db.add_ai_session(CHAT_ID, 3, 'group', '/ai')
+    rs, msg = guest('/clear')
+    msg.is_topic_message, msg.message_thread_id = True, 3
+    await handle_clear(rs, msg, '')
+    assert rs.replies == [('Cleared the session.', None, None)]
+    assert db.has_ai_grant(3, 5, 0)
+    rs, msg = owner_chat('/clear', 3)
+    await handle_clear(rs, msg, '')
+    assert [db.has_ai_grant(t, 5, 0) for t in (3, 4)] == [False, True]
+
+
 async def test_clear_takes_only_an_existing_directory_of_the_private_chat(
     clients: list[FakeClient],
 ):
@@ -1563,7 +1579,8 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     await handle_ai(rs, msg, 'a')
     source = db.get_ai_session(USER_ID, 3)
     assert source is not None
-    db.add_ai_grant(sid := cast('str', source[0]), 5, 0)
+    sid = source[0]
+    db.add_ai_grant(3, 5, 0)
     rs, msg = owner_chat('/fork', 3)
     await handle_fork(rs, msg, '')
     rs2, msg = owner_chat('b', 9)
@@ -1583,7 +1600,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
         ('answer to fork', 9)
     ]
-    assert db.has_ai_grant(cast('str', fork[0]), 5, 7)
+    assert db.has_ai_grant(9, 5, 7)
     assert db.is_ai_chat(USER_ID, 9)
     assert db.get_ai_session(USER_ID, 3) == source
 

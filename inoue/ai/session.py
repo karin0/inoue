@@ -752,7 +752,7 @@ class Session:
         if key[0] == USER_ID:
             private.append(schedule_tool(self))
             if mtproto is not None:
-                private += Peers(mtproto, cwd, sid, key[1]).tools()
+                private += Peers(mtproto, cwd, key[1]).tools()
         self._options, self._prefix = _options(
             cwd,
             key[0],
@@ -1007,7 +1007,7 @@ class Session:
             except Exception:
                 db.delete_ai_session(*k)
                 raise
-        db.copy_ai_grants(self._id, s._id)
+        db.copy_ai_grants(self._key[1], thread_id)
         db.add_ai_chat(*k)
         sessions[k] = s
 
@@ -1332,6 +1332,8 @@ async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
     else:
         return await rs.reply_cached('No session to clear.')
     cleared = db.clear_ai_session(*k, cwd)
+    if k[0] == USER_ID:
+        db.delete_ai_grants(k[1])
     if (s := sessions.pop(k, None)) is not None:
         create_task(s.retire())
     text = 'Cleared the session.' if cleared else 'No session to clear.'
