@@ -113,6 +113,15 @@ class Responder(Protocol):
         `takes_rich` does.'''
         raise TypeError(f'Cannot reply with a rich message: {self}')
 
+    def takes_widget(self) -> bool:
+        '''Whether a reply can be a widget.'''
+        return False
+
+    def reply_widget(self, html: str, data: str) -> Awaitable[EditHandle]:
+        '''Replies with a widget of `html` whose chat data is `data`, which only
+        a responder that `takes_widget` does.'''
+        raise TypeError(f'Cannot reply with a widget: {self}')
+
     def can_defer(self) -> bool:
         '''Whether `defer_until` can hold the replies back.'''
         return False

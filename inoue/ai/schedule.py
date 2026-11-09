@@ -160,36 +160,21 @@ class Quota:
     '''The latest quota that the CLI reported, and the time until which it is
     low for the turns without a message of `USER_ID`.'''
 
-    __slots__ = ('until', '_fields', '_text')
+    __slots__ = ('until', '_seen')
 
     def __init__(self):
         self.until: float = 0
-        self._fields: Fields = {}
-        self._text = 'Quota: unknown until the next turn.'
+        # The time of the latest report, and the report.
+        self._seen: tuple[float, RateLimitInfo] | None = None
 
     def see(self, info: RateLimitInfo):
-        # `unifiedWindows` is an internal field of the CLI, which gives the
-        # used share of every window, while the share at the top appears only
-        # when the status is no longer `allowed`. The status turns into
-        # `allowed_warning` at an unpublished share, such as 92% of a week, so
-        # it counts only without the windows.
-        windows = info.raw.get('unifiedWindows') or {}
+        windows = _windows(info)
         holds = [_held(name, w['utilization'], w['resetsAt']) for name, w in windows.items()]
         if info.status == 'rejected' or not windows and info.status != 'allowed':
             holds.append(info.resets_at or math.inf)
         was = self.low()
         self.until = max(holds, default=0)
-        fields: Fields = {'status': info.status}
-        lines = [f'Quota at {_stamp(time.time())}: {info.status}']
-        for name, w in windows.items():
-            used, resets = f'{w["utilization"]:.0%}', _stamp(w['resetsAt'])
-            fields[name] = {'used': used, 'resets': resets}
-            lines.append(f'{name}: {used} used, resets {resets}')
-        if not windows and info.resets_at is not None:
-            fields['resets'] = resets = _stamp(info.resets_at)
-            lines.append(f'Resets {resets}')
-        self._fields = fields
-        self._text = '\n'.join(lines)
+        self._seen = time.time(), info
         if self.low() != was:
             used = ', '.join(f'{name} {w["utilization"]:.0%}' for name, w in windows.items())
             state = f'low until {self.until:.0f}' if self.low() else 'enough'
@@ -201,11 +186,52 @@ class Quota:
     def fields(self) -> Fields | None:
         '''The `quota` of a turn without a message of `USER_ID`, which only a
         low quota gives.'''
-        return self._fields if self.low() else None
+        if self._seen is None or not self.low():
+            return None
+        info = self._seen[1]
+        fields: Fields = {'status': info.status}
+        for name, w in (windows := _windows(info)).items():
+            fields[name] = {'used': f'{w["utilization"]:.0%}', 'resets': _stamp(w['resetsAt'])}
+        if not windows and info.resets_at is not None:
+            fields['resets'] = _stamp(info.resets_at)
+        return fields
 
     def text(self) -> str:
         '''The latest quota with the time that the CLI reported it.'''
-        return self._text
+        if self._seen is None:
+            return 'Quota: unknown until the next turn.'
+        at, info = self._seen
+        lines = [f'Quota at {_stamp(at)}: {info.status}']
+        for name, w in (windows := _windows(info)).items():
+            lines.append(f'{name}: {w["utilization"]:.0%} used, resets {_stamp(w["resetsAt"])}')
+        if not windows and info.resets_at is not None:
+            lines.append(f'Resets {_stamp(info.resets_at)}')
+        return '\n'.join(lines)
+
+    def data(self) -> Fields | None:
+        '''The latest quota with its times in seconds since the epoch, where
+        each window maps to its used share, its reset and its length.'''
+        if self._seen is None:
+            return None
+        at, info = self._seen
+        data: Fields = {'at': at, 'status': info.status}
+        if windows := _windows(info):
+            data['windows'] = {
+                name: [w['utilization'], w['resetsAt'], WINDOW_SECS.get(name)]
+                for name, w in windows.items()
+            }
+        elif info.resets_at is not None:
+            data['resets'] = info.resets_at
+        return data
+
+
+def _windows(info: RateLimitInfo) -> dict[str, dict[str, float]]:
+    # `unifiedWindows` is an internal field of the CLI, which gives the used
+    # share of every window, while the share at the top appears only when the
+    # status is no longer `allowed`. The status turns into `allowed_warning` at
+    # an unpublished share, such as 92% of a week, so it counts only without the
+    # windows.
+    return info.raw.get('unifiedWindows') or {}
 
 
 def _stamp(t: float) -> str:
@@ -227,7 +253,7 @@ quota = Quota()
 
 async def report(session_id: str, info: RateLimitInfo):
     '''Passes the quota that `info` gives to `STATUS_COMMAND`.'''
-    if not (STATUS_COMMAND and (windows := info.raw.get('unifiedWindows'))):
+    if not (STATUS_COMMAND and (windows := _windows(info))):
         return
     limits = {
         name: {'used_percentage': w['utilization'] * 100, 'resets_at': w['resetsAt']}

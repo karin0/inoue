@@ -121,6 +121,8 @@ CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd
 SETTINGS = None if (f := os.environ.get('AI_SETTINGS')) is None else os.path.abspath(f)
 AGENTS_FILE = 'AGENTS.md'
 PRE_COMPACT_FILE = 'PRE-COMPACT.md'
+# The widget of `/usage`, which draws the JSON of its chat data.
+USAGE_WIDGET = Path('inoue/ai/usage.html').read_text(encoding='utf-8')
 
 
 def workdir(chat_id: int) -> str:
@@ -1795,15 +1797,20 @@ async def handle_compact(rs: Responder, msg: Message):
     await status.edit_text(f'Compacted {before} tokens to {after}.')
 
 
-async def _usage_context(s: Session | None) -> str:
-    if s is None:
-        return 'No session in this chat.'
-    if (tokens := await s.context()) is None:
-        return 'Context: unknown until the next turn.'
-    return f'Context: {tokens} tokens'
-
-
 @command
 async def handle_usage(rs: Responder, msg: Message):
-    context = await _usage_context(_session(msg, create=False))
+    s = _session(msg, create=False)
+    tokens = None if s is None else await s.context()
+    if rs.takes_widget():
+        data: Fields = {'quota': quota.data()}
+        if s is not None:
+            data['context'] = tokens
+        await rs.reply_widget(USAGE_WIDGET, json.dumps(data, separators=(',', ':')))
+        return
+    if s is None:
+        context = 'No session in this chat.'
+    elif tokens is None:
+        context = 'Context: unknown until the next turn.'
+    else:
+        context = f'Context: {tokens} tokens'
     await rs.reply_cached(f'{context}\n\n{quota.text()}')

@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING, Literal, cast
 
 from telegram import InlineKeyboardMarkup, Message
+from telegram.constants import ChatType
 from telegram.error import BadRequest
 
 from . import env
@@ -9,6 +10,7 @@ from .env import log
 from .payload import MediaPayload, MediaPayloadWithInput, payload_has_input
 from .responder import EditHandle, ReplyMarkup, Responder
 from .rich import send_rich
+from .widget import send_widget
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -309,6 +311,22 @@ class MessageResponder(Responder):
         sent = await send_rich(
             m.chat_id,
             markdown,
+            message_thread_id=m.message_thread_id if m.is_topic_message else None,
+            reply_to=m.message_id,
+        )
+        return MessageEditHandle.from_message(sent)
+
+    def takes_widget(self) -> bool:
+        # A captured reply is text, and Telegram takes a widget only in a
+        # private chat.
+        return self._capture_buf is None and self.msg.chat.type == ChatType.PRIVATE
+
+    async def reply_widget(self, html: str, data: str) -> MessageEditHandle:
+        m = self.msg
+        sent = await send_widget(
+            m.chat_id,
+            html,
+            data,
             message_thread_id=m.message_thread_id if m.is_topic_message else None,
             reply_to=m.message_id,
         )

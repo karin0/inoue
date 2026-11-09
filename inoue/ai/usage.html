@@ -1,0 +1,123 @@
+<style>
+body {
+  font: var(--tg-text-font-size, 15px) / 1.35 system-ui, sans-serif;
+  color: var(--tg-theme-text-color);
+  padding-bottom: env(safe-area-inset-bottom);
+  font-variant-numeric: tabular-nums;
+}
+h2 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--tg-theme-hint-color);
+  display: flex;
+  justify-content: space-between;
+}
+section + section { margin-top: 14px; }
+.big { font-size: 26px; font-weight: 600; }
+.unit, .hint { color: var(--tg-theme-hint-color); }
+.unit { font-size: 15px; font-weight: 400; }
+.hint { font-size: 13px; }
+.row { display: flex; justify-content: space-between; margin-top: 8px; }
+.bar { position: relative; height: 8px; margin: 4px 0 3px; }
+.bar > div { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 4px; }
+.track { right: 0; background: var(--tg-theme-hint-color); opacity: .25; }
+.fill { background: var(--tg-theme-button-color); }
+.high .fill, .bad { background: var(--tg-theme-destructive-text-color, #e53935); }
+.mark { width: 2px; top: -3px !important; bottom: -3px !important; background: var(--tg-theme-text-color); }
+h2 > span + span { display: flex; gap: 6px; font-weight: 400; }
+.bad { color: #fff; border-radius: 4px; padding: 0 5px; }
+</style>
+<section>
+  <h2>Context</h2>
+  <div id="context"></div>
+</section>
+<section>
+  <h2><span>Quota</span><span><span id="seen"></span><span id="status"></span></span></h2>
+  <div id="windows"></div>
+</section>
+<script>
+const W = window.TelegramWidget;
+const NAMES = { five_hour: '5 hours', seven_day: '7 days', seven_day_overage_included: '7 days with overage' };
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const $ = (id) => document.getElementById(id);
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function span(secs) {
+  const m = Math.max(0, Math.round(secs / 60));
+  if (m < 60) return m + ' min';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' h ' + (m % 60) + ' min';
+  return Math.floor(h / 24) + ' d ' + (h % 24) + ' h';
+}
+
+function clock(t) {
+  const d = new Date(t * 1000);
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  return t - Date.now() / 1000 < 86400 ? hm : DAYS[d.getDay()] + ' ' + hm;
+}
+
+function resets(t) {
+  return 'resets in ' + span(t - Date.now() / 1000) + ' · ' + clock(t);
+}
+
+function render() {
+  let data = {};
+  try { data = JSON.parse(W ? W.chatData : '{}') || {}; } catch (e) {}
+  const now = Date.now() / 1000;
+
+  const context = $('context');
+  context.textContent = '';
+  if (!('context' in data)) context.append(el('div', 'hint', 'No session in this chat.'));
+  else if (data.context == null) context.append(el('div', 'hint', 'Unknown until the next turn.'));
+  else {
+    const big = el('div', 'big', data.context.toString().replace(/\B(?=(\d{3})+$)/g, ','));
+    big.append(el('span', 'unit', ' tokens'));
+    context.append(big);
+  }
+
+  const q = data.quota, windows = $('windows'), status = $('status');
+  windows.textContent = status.textContent = $('seen').textContent = '';
+  status.className = '';
+  if (!q) {
+    windows.append(el('div', 'hint', 'Unknown until the next turn.'));
+    return;
+  }
+  if (q.status != 'allowed') {
+    status.textContent = q.status.replace(/_/g, ' ');
+    status.className = 'bad';
+  }
+  for (const [name, [used, reset, length]] of Object.entries(q.windows || {})) {
+    const row = el('div', 'row');
+    row.append(el('span', '', NAMES[name] || name.replace(/_/g, ' ')), el('span', '', Math.round(used * 100) + '%'));
+    const bar = el('div', used >= .9 ? 'bar high' : 'bar');
+    const fill = el('div', 'fill');
+    fill.style.width = Math.min(100, used * 100) + '%';
+    bar.append(el('div', 'track'), fill);
+    if (length) {
+      // The share of the window that has passed, against which the used share runs ahead or behind.
+      const mark = el('div', 'mark');
+      mark.style.left = 'calc(' + Math.min(100, Math.max(0, 100 - (reset - now) / length * 100)) + '% - 1px)';
+      bar.append(mark);
+    }
+    windows.append(row, bar, el('div', 'hint', resets(reset)));
+  }
+  if (q.resets) windows.append(el('div', 'row', resets(q.resets)));
+  $('seen').textContent = span(now - q.at) + ' ago';
+}
+
+if (W) {
+  W.onEvent('chatDataChanged', render);
+  W.onEvent('activated', render);
+}
+render();
+setInterval(render, 30000);
+</script>

@@ -290,3 +290,20 @@ def test_usage_shows_the_latest_quota_with_its_time(monkeypatch: pytest.MonkeyPa
     )
     quota.see(RateLimitInfo('rejected', resets_at=int(now) + DAY, raw={}))
     assert quota.text() == f'Quota at {seen}: rejected\nResets {reset}'
+
+
+def test_the_quota_gives_a_widget_its_times_and_the_length_of_each_window(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    quota = Quota()
+    assert quota.data() is None
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    quota.see(info('allowed', five_hour=(0.02, HOUR), other=(0.5, DAY)))
+    assert quota.data() == {
+        'at': now,
+        'status': 'allowed',
+        'windows': {'five_hour': [0.02, now + HOUR, 5 * 3600], 'other': [0.5, now + DAY, None]},
+    }
+    quota.see(RateLimitInfo('rejected', resets_at=int(now) + DAY, raw={}))
+    assert quota.data() == {'at': now, 'status': 'rejected', 'resets': int(now) + DAY}

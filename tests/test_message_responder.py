@@ -3,8 +3,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from telegram import Message, ReplyParameters
+from telegram.constants import ChatType
 
-from bot import PhotoPayload, payload, rich
+from bot import PhotoPayload, payload, rich, widget
 from bot.message_responder import MessageResponder
 
 
@@ -56,3 +57,39 @@ async def test_a_rich_reply_quotes_the_wrapped_message_in_its_topic(
         },
         Message,
     )
+
+
+@pytest.mark.parametrize(('topic', 'thread'), [(False, None), (True, 4)])
+async def test_a_widget_reply_quotes_the_wrapped_message_in_its_topic(
+    monkeypatch: pytest.MonkeyPatch, topic: bool, thread: int | None
+):
+    m = message()
+    m.is_topic_message = topic
+    m.message_thread_id = 4
+    sent = MagicMock(spec=Message, chat_id=1, message_id=11)
+    request = AsyncMock(return_value=sent)
+    monkeypatch.setattr(widget.bot, 'do_api_request', request)
+    handle = await MessageResponder(m).reply_widget('<p>a</p>', '{}')
+    assert handle.get_message() is sent
+    request.assert_awaited_once_with(
+        'sendWidget',
+        {
+            'chat_id': 1,
+            'message_thread_id': thread,
+            'html': '<p>a</p>',
+            'chat_data': '{}',
+            'reply_parameters': ReplyParameters(10, allow_sending_without_reply=True),
+        },
+        Message,
+    )
+
+
+def test_only_an_uncaptured_reply_in_a_private_chat_takes_a_widget():
+    m = message()
+    m.chat.type = ChatType.PRIVATE
+    rs = MessageResponder(m)
+    assert rs.takes_widget()
+    with rs.capture():
+        assert not rs.takes_widget()
+    m.chat.type = ChatType.SUPERGROUP
+    assert not rs.takes_widget()

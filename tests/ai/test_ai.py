@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+import zlib
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1477,6 +1478,36 @@ async def test_usage_shows_the_context_of_the_latest_call_and_the_quota(
     assert await usage() == f'Context: unknown until the next turn.\n\n{q}'
 
 
+async def test_usage_gives_a_widget_the_context_and_the_quota(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(ai, 'quota', quota := Quota())
+
+    async def data() -> object:
+        rs, msg = guest('/usage')
+        rs.widgets = []
+        await handle_usage(rs, msg)
+        [(html, data)] = rs.widgets
+        assert html == ai.USAGE_WIDGET
+        assert rs.replies == []
+        return json.loads(data)
+
+    assert await data() == {'quota': None}
+    await ask('a')
+    sid = stored_session()
+    assert sid is not None
+    assert await data() == {'quota': None, 'context': None}
+    transcript(tmp_path, ai.workdir(CHAT_ID), sid, ('user', 'a'), call('claude', 1000))
+    quota.see(RateLimitInfo('rejected', resets_at=100, raw={}))
+    assert await data() == {'quota': quota.data(), 'context': 1002}
+
+
+def test_the_usage_widget_fits_the_limits_of_telegram():
+    html = ai.USAGE_WIDGET.encode()
+    assert len(html) <= 32768
+    assert len(zlib.compress(html, 9)) <= 4096
+
+
 async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list[FakeClient]):
     rs, msg = guest('/session')
     await handle_session(rs, msg)
@@ -2685,8 +2716,9 @@ async def test_a_task_runs_with_the_quota_while_the_quota_is_low(
     posts: AsyncMock,
     fired: list[asyncio.Task],
 ):
-    monkeypatch.setattr(ai.quota, '_fields', low := {'status': 'allowed_warning'})
-    ai.quota.until = time.time() + 100
+    monkeypatch.setattr(ai, 'quota', Quota())
+    ai.quota.see(RateLimitInfo('allowed_warning', raw={}))
+    low = {'status': 'allowed_warning'}
     due = int(time.time()) - 60
     db.add_ai_task(0, due, 'unattended', True, 0, None)
     db.add_ai_task(0, due, 'owned', False, 0, None)
