@@ -247,7 +247,10 @@ Write the summary in the language of the conversation, \
 under these headings alone, leaving out every heading of the default structure, \
 such as Pending Tasks and Current Work. The conversation may open with the summary \
 of an earlier compaction, which is discarded along with the rest of the conversation, \
-so carry into your summary all that you still need from it, and never refer to it.
+so carry into your summary all that you still need from it, and never refer to it. \
+Note that your latest reply may be missing from the conversation currently, but the \
+compaction will keep it verbatim after the summary, so a message that no reply follows \
+here may still have been answered.
 
 People: who takes part in the chat, what each of them is like and prefers, and how \
 they relate to each other and to you.
