@@ -240,8 +240,8 @@ _INLINE = _public(
 )
 
 COMPACT_INSTRUCTIONS = '''In the analysis, go through the conversation in order and note \
-for each message its id, who sent it, what it said and how you reacted, so that the \
-summary can fill its headings from it.
+for each message its id, roughly when it was sent, who sent it, what it said, how you \
+reacted and the context it needs, so that the summary can fill its headings from it.
 
 Write the summary in the language of the conversation, \
 under these headings alone, leaving out every heading of the default structure, \
@@ -252,23 +252,22 @@ so carry into your summary all that you still need from it, and never refer to i
 People: who takes part in the chat, what each of them is like and prefers, and how \
 they relate to each other and to you.
 Topics: what the conversation is about, how far each topic got, and what remains \
-unanswered.
+unanswered, each with its range of ids and rough span of time.
 Agreements: the rules, names and ways of talking that the users asked of you, and \
 what you promised.
-Findings: what you learned from tool results, web pages and commands, marking what \
-you verified, what you only assumed, and where a user corrected you, which attempts \
-failed and what worked instead, and the files that you saved or changed, by their \
-paths.
+Findings: what you learned from messages, tool results, web pages, commands or \
+elsewhere, marking what you verified, what you only assumed, and where a user corrected \
+you, which attempts failed and what worked instead, and the files that you saved or \
+changed, by their paths.
 User messages: every message that you answered, in order, each with its id and its \
 text at the length its content needs, starting with every entry that the User \
-messages of an earlier summary list. Give a media its `kind` and the other fields of \
-its `media`, with what you saw in it, or say that you did not open it. Write your notes \
-on a message beside it.
+messages of an earlier summary list. Give a media its `kind` and the other useful \
+fields, with a description if you saw it. Your notes on a message may go beside it, \
+such as your reaction or its context when its text alone is not clear enough.
 Next step: what you were about to do, such as the rest of something that the \
 compaction interrupted, with what of it you had done, or that nothing was pending, \
 since a step made up here misleads you after the compaction.
-Other: what you will need after the compaction that no heading above takes, under \
-this heading only when there is such a thing.'''
+Other: what else you will need after the compaction that no heading above takes.'''
 
 
 def _compaction_hook(before: Callable[[], Awaitable[None]]) -> HookMatcher:
