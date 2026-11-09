@@ -1492,8 +1492,9 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
         Task(db.add_ai_task(3, due, 'rest', True, 3), 3, due, 'rest', True, 3),
         Task(db.add_ai_task(5, due, 'run', False, 5), 5, due, 'run', False, 5),
         Task(db.add_ai_task(9, due, '<b>', False, 9), 9, due, '<b>', False, 9),
+        Task(db.add_ai_task(13, due, 'nap', False, 13), 13, due, 'nap', False, 13),
     ]
-    for t in (tasks[0], tasks[1], tasks[3]):
+    for t in (tasks[0], tasks[1], tasks[3], tasks[4]):
         ai._arm(t, due)
     rs, msg = owner_chat('/sessions')
     await handle_sessions(rs, msg)
@@ -1502,27 +1503,35 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
     await running
 
     left = ai.UNATTENDED_TURNS
-    group, agent, busy = (
-        tilde(ai.sessions[k]._cwd) for k in ((CHAT_ID, 0), (USER_ID, 3), (USER_ID, 5))
+    (group, group_id), (agent, agent_id), (busy, busy_id) = (
+        (tilde(ai.sessions[k].cwd), ai.sessions[k].id)
+        for k in ((CHAT_ID, 0), (USER_ID, 3), (USER_ID, 5))
     )
     assert mode == 'HTML'
     assert str(text).split('\n\n') == [
-        f'Chat <code>{CHAT_ID}</code>: closes at {clock(idle[CHAT_ID, 0])}\n{group}',
+        (
+            f'Chat <code>{CHAT_ID}</code>: closes at {clock(idle[CHAT_ID, 0])}\n'
+            f'<code>{group_id}</code>\n{group}'
+        ),
         (
             f'Agent <code>3</code>: wakes at {clock(idle[USER_ID, 3])}, {left} turns left\n'
-            f'{agent}\n'
+            f'<code>{agent_id}</code>\n{agent}\n'
             f'Text from agent <code>5</code>: {"stretch " * 5}...\n'
             f'Task <code>{tasks[1].id}</code> at {clock(due)}, unattended: rest'
         ),
         (
-            f'Agent <code>5</code>: running, {left} turns left\n{busy}\n'
+            f'Agent <code>5</code>: running, {left} turns left\n<code>{busy_id}</code>\n{busy}\n'
             f'Task <code>{tasks[2].id}</code> at {clock(due)}, running: run'
         ),
         (
-            f'Agent <code>9</code>: closed\n/ai/closed\n'
+            f'Agent <code>9</code>: closed\n<code>closed</code>\n/ai/closed\n'
             f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;'
         ),
-        'Agent <code>11</code>: closed\n/ai/started',
+        'Agent <code>11</code>: closed\n<code>started</code>\n/ai/started',
+        (
+            f'Agent <code>13</code>: closed\n/ai/cleared\n'
+            f'Task <code>{tasks[4].id}</code> at {clock(due)}: nap'
+        ),
     ]
     assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
         [(f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0')],
@@ -1530,6 +1539,7 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
         [('Stop agent 5', f'stop_{USER_ID}_5')],
         [('Wake agent 9', 'wake_9')],
         [('Wake agent 11', 'wake_11')],
+        [('Wake agent 13', 'wake_13')],
     ]
 
 
@@ -1616,7 +1626,10 @@ async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[Fak
     [call] = handle.edit.await_args_list
     left = ai.UNATTENDED_TURNS
     assert call.args[:2] == (
-        f'Agent <code>3</code>: closed, {left} turns left\n{tilde(session._cwd)}',
+        (
+            f'Agent <code>3</code>: closed, {left} turns left\n'
+            f'<code>{session.id}</code>\n{tilde(session.cwd)}'
+        ),
         'HTML',
     )
     assert [[b.text for b in row] for row in call.args[2].inline_keyboard] == [['Wake agent 3']]

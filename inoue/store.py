@@ -354,11 +354,11 @@ class DataStore:
                 (at, digest, chat_id, thread_id),
             )
 
-    def ai_agents(self, chat_id: int) -> list[tuple[int, str]]:
-        '''The topic and the directory of each session of the private chat
-        `chat_id` that has started or has a task.'''
+    def ai_agents(self, chat_id: int) -> list[tuple[int, str | None, str]]:
+        '''The topic, the session id and the directory of each session of the
+        private chat `chat_id` that has started or has a task.'''
         return self.conn.execute(
-            '''SELECT thread_id, cwd FROM AiSession
+            '''SELECT thread_id, session_id, cwd FROM AiSession
                WHERE chat_id = ?
                  AND (session_id IS NOT NULL OR thread_id IN (SELECT thread_id FROM AiTask))
                ORDER BY thread_id;''',

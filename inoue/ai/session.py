@@ -1125,6 +1125,10 @@ class Session:
         return f'{"wakes" if wakes else "closes"} at {_clock(idle)}'
 
     @property
+    def id(self) -> str:
+        return self._id
+
+    @property
     def cwd(self) -> str:
         return self._cwd
 
@@ -1545,7 +1549,11 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
     tasks: dict[int, list[Task]] = {}
     for t in _tasks():
         tasks.setdefault(t.thread_id, []).append(t)
-    closed = {(USER_ID, t): cwd for t, cwd in db.ai_agents(USER_ID) if (USER_ID, t) not in sessions}
+    closed = {
+        (USER_ID, t): (sid, cwd)
+        for t, sid, cwd in db.ai_agents(USER_ID)
+        if (USER_ID, t) not in sessions
+    }
     keys = [*sessions, *closed]
     blocks: list[str] = []
     rows: list[list[InlineKeyboardButton]] = []
@@ -1559,9 +1567,9 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
         row: list[InlineKeyboardButton] = []
         if (s := sessions.get(k)) is None:
-            state, cwd = None, closed[k]
+            state, (sid, cwd) = None, closed[k]
         else:
-            state, cwd = s.state(idle.get(k)), s.cwd
+            state, sid, cwd = s.state(idle.get(k)), s.id, s.cwd
             if state is not None:
                 data = f'stop_{chat_id}_{thread_id}'
                 row.append(InlineKeyboardButton(f'Stop {name}', callback_data=data))
@@ -1573,7 +1581,7 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
         head += f': {state or "closed"}'
         if s is not None and chat_id == USER_ID:
             head += f', {s.left} turns left'
-        lines = [head, html.escape(tilde(cwd))]
+        lines = [head, *([_code(sid)] if sid is not None else ()), html.escape(tilde(cwd))]
         if chat_id == USER_ID:
             lines += map(_task_line, tasks.get(thread_id, ()))
         blocks.append('\n'.join(lines))
