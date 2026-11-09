@@ -33,14 +33,19 @@ from telethon.tl.types import (
     PageListItemText,
     PeerNotifySettings,
     PeerSettings,
+    Photo,
+    PhotoSize,
     RichMessage,
     TextBold,
     TextConcat,
     TextPlain,
     User,
     UserFull,
+    WebPage,
     WebPageEmpty,
+    WebPagePending,
 )
+from telethon.tl.types.messages import WebPagePreview
 from telethon.tl.types.users import UserFull as UserFullResult
 
 from inoue.ai import chat_tools, mtproto, packs
@@ -53,6 +58,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from claude_agent_sdk import SdkMcpTool
+    from telethon.tl.types import TypeWebPage
 
 
 @pytest.mark.parametrize(
@@ -269,6 +275,117 @@ def test_a_history_entry_describes_an_animation_by_its_kind_and_duration(
         'mime': 'video/mp4',
         'name': 'a.mp4',
         'seconds': 3,
+    }
+
+
+PHOTO = Photo(1, 2, b'', None, [PhotoSize('x', 1, 1, 100)], 1)
+PAGE = WebPage(
+    1,
+    'https://x.com/a/status/1',
+    'x.com/a/status/1',
+    0,
+    site_name='X',
+    title='A (@a) on X',
+    description='po\u200bst',
+    author=None,
+    photo=PHOTO,
+)
+PAGE_FIELDS = {
+    'url': 'https://x.com/a/status/1',
+    'site_name': 'X',
+    'title': 'A (@a) on X',
+    'description': 'post',
+    'media': {'kind': 'photo', 'mime': 'image/jpeg'},
+}
+
+
+def test_a_history_entry_shows_the_link_preview_with_its_photo(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    m = MagicMock(
+        id=3,
+        date=None,
+        sender=None,
+        sender_id=8,
+        reply_to=None,
+        message='https://x.com/a/status/1',
+        media=MessageMediaWebPage(PAGE),
+        # Telethon gives the photo of the preview as the message's.
+        photo=PHOTO,
+        file=MagicMock(),
+        action=None,
+        rich_message=None,
+    )
+    fields = mtproto._describe(m, None)
+    del fields['from']
+    assert fields == {'id': 3, 'text': 'https://x.com/a/status/1', 'preview': PAGE_FIELDS}
+
+
+def jpeg() -> bytes:
+    out = io.BytesIO()
+    Image.new('RGB', (1, 1)).save(out, 'JPEG')
+    return out.getvalue()
+
+
+def previewer(*pages: TypeWebPage, data: bytes = b'') -> tuple[mtproto.Mtproto, list[object]]:
+    '''A reader whose requests for a link preview return `pages` in turn, with
+    the urls that they ask for, and whose downloads return `data`, or the path
+    of a file.'''
+    queue = list(pages)
+    urls: list[object] = []
+
+    async def call(request: Any) -> WebPagePreview:
+        urls.append(request.message)
+        return WebPagePreview(MessageMediaWebPage(queue.pop(0)), [], [])
+
+    async def download_media(_doc: object, file: object, thumb: object = None) -> object:
+        return data if file is bytes else file
+
+    reader = object.__new__(mtproto.Mtproto)
+    reader.client = MagicMock(side_effect=call, download_media=download_media)
+    return reader, urls
+
+
+async def test_a_link_preview_waits_while_telegram_fetches_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(mtproto, 'PREVIEW_WAIT', 0)
+    reader, urls = previewer(WebPagePending(1, None), PAGE)
+    assert await reader.web_page('https://x.com/a/status/1') is PAGE
+    assert urls == ['https://x.com/a/status/1'] * 2
+
+
+@pytest.mark.parametrize(
+    ('page', 'tries'), [(WebPageEmpty(1), 1), (WebPagePending(1, None), mtproto.PREVIEW_TRIES)]
+)
+async def test_a_link_without_a_preview_in_time_has_none(
+    monkeypatch: pytest.MonkeyPatch, page: TypeWebPage, tries: int
+):
+    monkeypatch.setattr(mtproto, 'PREVIEW_WAIT', 0)
+    reader, urls = previewer(*[page] * mtproto.PREVIEW_TRIES)
+    assert await reader.web_page('https://example.com') is None
+    assert len(urls) == tries
+
+
+async def test_the_media_of_a_link_preview_is_shown_and_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    data = jpeg()
+    reader, _ = previewer(PAGE, data=data)
+    result = await reader.page_media(PAGE.url, None, tmp_path / '1_3')
+    assert result == {
+        'content': [
+            {'type': 'text', 'text': 'Saved at ~/1_3.jpg.'},
+            {'type': 'image', 'data': base64.b64encode(data).decode(), 'mimeType': 'image/jpeg'},
+        ]
+    }
+
+
+async def test_a_link_preview_without_a_photo_has_no_media():
+    reader, _ = previewer(WebPage(1, 'https://a.example', 'a.example', 0, title='A'))
+    assert await reader.page_media('https://a.example', None, None) == {
+        'content': [{'type': 'text', 'text': 'The message has no media.'}],
+        'is_error': True,
     }
 
 

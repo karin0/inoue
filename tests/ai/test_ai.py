@@ -30,6 +30,7 @@ from telegram import (
     Chat,
     Document,
     InlineKeyboardMarkup,
+    LinkPreviewOptions,
     MessageOrigin,
     MessageOriginChannel,
     MessageOriginHiddenUser,
@@ -42,6 +43,8 @@ from telegram import (
 from telegram import Message as TgMessage
 from telegram.constants import ChatType, ReactionEmoji
 from telegram.error import RetryAfter
+from telethon.errors import RPCError
+from telethon.tl.types import WebPage
 
 from bot import MediaPayload, StickerPayload
 from inoue.ai import packs
@@ -367,7 +370,7 @@ async def test_an_idle_session_with_few_messages_closes_without_compacting(
 async def test_clear_retires_a_session_after_its_queued_turns(clients: list[FakeClient]):
     FakeClient.gate.clear()
     queued = asyncio.create_task(ask('a'))
-    await asyncio.sleep(0)
+    await spin()
     old = stored_session()
 
     rs, msg = guest('/clear')
@@ -657,6 +660,51 @@ class FakeMtproto:
     async def missed(self, after: int, before: int) -> tuple[list[dict], bool]:
         self.calls.append((self.chat_id, after, before))
         return [{'id': after + 1}], self.more
+
+
+class PageMtproto(FakeMtproto):
+    '''Gives `page` as the link preview of every link, or raises it.'''
+
+    def __init__(self, page: WebPage | Exception):
+        super().__init__()
+        self.page = page
+        self.urls: list[str] = []
+
+    async def web_page(self, url: str) -> WebPage:
+        self.urls.append(url)
+        if isinstance(self.page, Exception):
+            raise self.page
+        return self.page
+
+
+PAGE = WebPage(1, 'https://x.com/a/status/1', 'x.com/a/status/1', 0, description='post')
+
+
+async def ask_link(text: str) -> None:
+    rs, msg = guest(text)
+    msg.link_preview_options = LinkPreviewOptions(url='https://x.com/a/status/1')
+    await handle_ai(rs, msg, text)
+
+
+async def test_the_prompt_carries_the_link_preview_of_the_message(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'mtproto', mtproto := PageMtproto(PAGE))
+    await ask_link('look')
+    assert json.loads(clients[0].prompts[0])['message']['preview'] == {
+        'url': 'https://x.com/a/status/1',
+        'description': 'post',
+    }
+    assert mtproto.urls == ['https://x.com/a/status/1']
+
+
+async def test_a_turn_goes_on_without_the_link_preview_that_telegram_fails_to_give(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(ai, 'mtproto', PageMtproto(RPCError(None, 'FLOOD_WAIT_3', 420)))
+    await ask_link('look')
+    assert 'preview' not in json.loads(clients[0].prompts[0])['message']
+    assert [r.levelname for r in caplog.records if 'link preview' in r.getMessage()] == ['WARNING']
 
 
 async def ask_message(text: str) -> MagicMock:

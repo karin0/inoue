@@ -7,18 +7,23 @@ from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import tool
 from telethon import TelegramClient
+from telethon.tl.custom.file import File
 from telethon.tl.functions.channels import GetFullChannelRequest
-from telethon.tl.functions.messages import GetStickerSetRequest
+from telethon.tl.functions.messages import GetStickerSetRequest, GetWebPagePreviewRequest
 from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import (
     Channel,
+    Document,
     InputStickerSetID,
     InputStickerSetShortName,
     MessageActionTopicCreate,
     MessageMediaWebPage,
     MessageReplyHeader,
     PeerUser,
+    Photo,
     User,
+    WebPage,
+    WebPagePending,
 )
 from telethon.utils import (
     get_display_name,
@@ -61,16 +66,18 @@ if TYPE_CHECKING:
     from telegram import Sticker
     from telegram import StickerSet as BotStickerSet
     from telethon.hints import EntityLike
-    from telethon.tl.custom.file import File
     from telethon.tl.patched import Message
-    from telethon.tl.types import Document, TypeInputChannel
-    from telethon.tl.types.messages import StickerSet
+    from telethon.tl.types import TypeInputChannel
+    from telethon.tl.types.messages import StickerSet, WebPagePreview
 
     from .known import Known
 
 # Telegram returns at most this many messages per request.
 CHUNK = 100
 SCAN_CHUNKS = 10
+# Telegram may still be fetching a page, and returns a pending preview meanwhile.
+PREVIEW_TRIES = 6
+PREVIEW_WAIT = 0.5
 
 
 async def _download(m: Message) -> bytes:
@@ -105,6 +112,34 @@ def _sticker_set(m: Message) -> InputStickerSetID | None:
     return s if isinstance(s := f.sticker_set, InputStickerSetID) else None
 
 
+def _page_file(w: WebPage) -> Photo | Document | None:
+    return doc if isinstance(doc := w.photo or w.document, Photo | Document) else None
+
+
+def _page_kind(doc: Photo | Document) -> tuple[str, str | None]:
+    '''The kind and the MIME type of the file of a link preview.'''
+    return ('photo', 'image/jpeg') if isinstance(doc, Photo) else ('document', doc.mime_type)
+
+
+def page(w: WebPage) -> Fields:
+    '''The fields of the link preview `w`.'''
+    fields: Fields = {'url': w.url}
+    for k, v in (
+        ('site_name', w.site_name),
+        ('title', w.title),
+        ('description', w.description),
+        ('author', w.author),
+    ):
+        if v:
+            fields[k] = visible(v)
+    if (doc := _page_file(w)) is not None:
+        f = File(doc)
+        fields['media'] = media(
+            *_page_kind(doc), f.name, emoji=None, sticker=None, seconds=f.duration
+        )
+    return fields
+
+
 def topic_of(m: Message) -> int | None:
     '''The forum topic of `m`, whose id is that of the message that created it.'''
     if isinstance(m.action, MessageActionTopicCreate):
@@ -136,13 +171,17 @@ def _describe(m: Message, place: Fields | None, *, topics: bool = False) -> Fiel
             reply_to_msg_id=int(id), forum_topic=topic, reply_to_top_id=top
         ) if not topic or top is not None:
             fields['reply_to'] = id
-    if (f := m.file) is not None:
+    # Telethon gives the photo or the document of a link preview as the message's.
+    preview = None
+    if isinstance(m.media, MessageMediaWebPage):
+        if isinstance(w := m.media.webpage, WebPage):
+            preview = page(w)
+    elif (f := m.file) is not None:
         emoji, seconds = (f.emoji, None) if m.sticker else (None, f.duration)
         fields['media'] = media(
             _kind(m), _mime(m, f), f.name, emoji=emoji, sticker=place, seconds=seconds
         )
-    # A link preview repeats the text's link.
-    elif m.media is not None and not isinstance(m.media, MessageMediaWebPage):
+    elif m.media is not None:
         fields['content'] = raw(m.media.to_dict())
     if m.action is not None:
         fields['action'] = raw(m.action.to_dict())
@@ -150,6 +189,8 @@ def _describe(m: Message, place: Fields | None, *, topics: bool = False) -> Fiel
         fields['rich'] = raw(m.rich_message.to_dict())
     if m.message:
         fields['text'] = visible(m.message)
+    if preview is not None:
+        fields['preview'] = preview
     return fields
 
 
@@ -290,6 +331,47 @@ class Mtproto:
             return {'content': content}
 
         return profile
+
+    async def web_page(self, url: str) -> WebPage | None:
+        '''The link preview that Telegram makes for `url`, if any.'''
+        for _ in range(PREVIEW_TRIES):
+            r = cast('WebPagePreview', await self.client(GetWebPagePreviewRequest(url)))
+            match r.media:
+                case MessageMediaWebPage(webpage=WebPagePending()):
+                    await asyncio.sleep(PREVIEW_WAIT)
+                case MessageMediaWebPage(webpage=WebPage() as w):
+                    return w
+                case _:
+                    return None
+        return None
+
+    async def _file(
+        self, doc: Photo | Document, file: type[bytes] | str, thumb: int | None = None
+    ) -> bytes | str | None:
+        # Telethon also downloads a `Photo` or a `Document` itself, and returns
+        # its bytes for `file=bytes`, which its annotations leave out.
+        data = await self.client.download_media(doc, file, thumb=thumb)  # pyright: ignore[reportArgumentType]
+        return cast('bytes | str | None', data)
+
+    async def page_media(self, url: str, frames: int | None, save: Path | None) -> ToolResult:
+        '''Show the photo or the document of the link preview of `url` as the
+        media tool shows a file, and save it at `save` with its extension.'''
+        if (w := await self.web_page(url)) is None or (doc := _page_file(w)) is None:
+            return error('The message has no media.')
+        f = File(doc)
+
+        async def download() -> bytes:
+            if not isinstance(data := await self._file(doc, bytes), bytes):
+                raise RuntimeError(f'Telethon downloaded nothing from the preview of {url}')
+            return data
+
+        async def thumbnail() -> bytes | None:
+            return data if isinstance(data := await self._file(doc, bytes, -1), bytes) else None
+
+        shown = await show(*_page_kind(doc), f.size, download, thumbnail, frames)
+        if save is None:
+            return shown
+        return saved(await self._file(doc, f'{save}{f.ext}'), shown)
 
 
 class MtprotoChat:

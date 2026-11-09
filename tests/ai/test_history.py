@@ -758,3 +758,57 @@ async def test_only_media_that_the_bot_api_sends_by_its_file_id_is_sent_again():
         await record.payload(1)
     with pytest.raises(ValueError, match='animation of message 2 cannot be sent'):
         await record.payload(2)
+
+
+def link_entity(offset: int, length: int, **extra: object) -> dict[str, object]:
+    return {'type': 'url', 'offset': offset, 'length': length, **extra}
+
+
+@pytest.mark.parametrize(
+    ('extra', 'url'),
+    [
+        ({'entities': [link_entity(0, 15), link_entity(16, 15)]}, 'https://a.co/xy'),
+        (
+            {
+                'entities': [link_entity(0, 15), link_entity(16, 15)],
+                'link_preview_options': {'url': 'https://b.co/zw'},
+            },
+            'https://b.co/zw',
+        ),
+        (
+            {'entities': [link_entity(0, 3, type='text_link', url='https://c.co')]},
+            'https://c.co',
+        ),
+        ({}, None),
+    ],
+)
+def test_the_link_of_a_message_is_the_one_that_telegram_previews(
+    extra: dict[str, object], url: str | None
+):
+    m = Message.de_json(message(3, 'https://a.co/xy https://b.co/zw') | extra, None)
+    assert history.link(m) == url
+
+
+async def test_the_media_tool_shows_the_media_of_the_link_preview_of_a_text(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    receive(message(3, 'https://a.co/xy', entities=[link_entity(0, 15)]))
+    shown = {'content': []}
+    page_media = AsyncMock(return_value=shown)
+    monkeypatch.setattr(Mtproto, 'page_media', page_media)
+    reader = object.__new__(Mtproto)
+    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock(), lambda: 3)
+    media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
+    assert await media.handler({'message_id': 3, 'frames': 2}) is shown
+    page_media.assert_awaited_once_with('https://a.co/xy', 2, None)
+
+
+async def test_the_media_tool_fails_on_a_text_without_a_link():
+    receive(message(3, 'hi'))
+    reader = object.__new__(Mtproto)
+    server = history.Record(USER_ID, 0, reader).tools('/ai', AsyncMock(), lambda: 3)
+    media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
+    assert await media.handler({'message_id': 3}) == {
+        'content': [{'type': 'text', 'text': 'The message has no media.'}],
+        'is_error': True,
+    }

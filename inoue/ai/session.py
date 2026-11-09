@@ -43,6 +43,7 @@ from telegram import (
 )
 from telegram.constants import ChatAction, ChatType, MessageLimit, ParseMode, ReactionEmoji
 from telegram.error import RetryAfter, TelegramError
+from telethon.errors import RPCError
 
 from bot import (
     EditHandle,
@@ -69,6 +70,7 @@ from .history import (
     Record,
     agent_markup,
     describe,
+    link,
     packs_of,
     reply,
     since,
@@ -76,7 +78,7 @@ from .history import (
     thread,
 )
 from .known import QUOTE, Known, head, rewind_point
-from .mtproto import mtproto
+from .mtproto import mtproto, page
 from .packs import stickers_tool
 from .peers import Peers
 from .schedule import Task, quota, report, schedule_tool, tell_tool
@@ -1305,21 +1307,42 @@ def _chat(msg: Message) -> Fields:
 
 # Every name and text that people wrote stays inside a JSON string, where no
 # newline or quote of theirs can forge another message or role.
+async def _preview(m: Message) -> Fields | None:
+    '''The link preview of `m`, which the Bot API leaves out.'''
+    if mtproto is None or (url := link(m)) is None:
+        return None
+    try:
+        w = await mtproto.web_page(url)
+    except (RPCError, ConnectionError) as e:
+        log.warning('link preview: %s: %r', url, e)
+        return None
+    return None if w is None else page(w)
+
+
 async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -> Fields:
     r = reply(msg)
-    found = await packs_of((msg, *album, *(() if r is None else (r,))))
+    texts = [(msg, text), *((m, m.caption or '') for m in album)]
+    if r is not None:
+        texts.append((r, r.text or r.caption or ''))
+    msgs = [m for m, _ in texts]
+    found, previews = await asyncio.gather(packs_of(msgs), asyncio.gather(*map(_preview, msgs)))
+    described = [describe(m, t, found) for m, t in texts]
+    for fields, p in zip(described, previews, strict=True):
+        if p is not None:
+            fields['preview'] = p
+    message, *rest = described
     prompt: Fields = {
         'chat': _chat(msg),
         'bot': {'name': visible(bot.bot.first_name), 'username': bot.username},
         'date': stamp(msg.date),
-        'message': describe(msg, text, found),
+        'message': message,
     }
     if msg.chat_id != USER_ID:
         prompt['shell'] = shell
     if album:
-        prompt['album'] = [describe(m, m.caption or '', found) for m in album]
+        prompt['album'] = rest[: len(album)]
     if r is not None:
-        prompt['reply_to'] = describe(r, r.text or r.caption or '', found)
+        prompt['reply_to'] = rest[-1]
     if (q := msg.quote) is not None:
         prompt['quote'] = visible(q.text)
     return prompt

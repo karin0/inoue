@@ -17,6 +17,7 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    MessageEntity,
     MessageOrigin,
     MessageOriginChannel,
     MessageOriginChat,
@@ -224,6 +225,17 @@ def _dict(v: object) -> object:
             return v
 
 
+def link(m: Message) -> str | None:
+    '''The link of `m` whose preview Telegram shows, which is the first one
+    unless the sender chose another.'''
+    # The Bot API types `url` with the default value of a request's option.
+    if (o := m.link_preview_options) is not None and isinstance(url := o.url, str) and url:
+        return url
+    for e, text in m.parse_entities([MessageEntity.URL, MessageEntity.TEXT_LINK]).items():
+        return e.url or text
+    return None
+
+
 def thread(m: Message) -> int:
     '''The topic of `m`, or 0 in a chat without topics.'''
     return m.message_thread_id if m.is_topic_message and m.message_thread_id else 0
@@ -346,8 +358,13 @@ class Record:
         @tool('media', MEDIA_DESCRIPTION, MediaArgs)
         async def media(args: MediaArgs) -> ToolResult:
             m = self._message(args['message_id'])
+            save = save_dir / f'{self.chat_id}_{m.message_id}' if args.get('save') else None
+            if save is not None:
+                save_dir.mkdir(exist_ok=True)
             if (a := attachment(m)) is None:
-                return error('The message has no media.')
+                if self.mtproto is None or (url := link(m)) is None:
+                    return error('The message has no media.')
+                return await self.mtproto.page_media(url, args.get('frames'), save)
             kind, f = a
             thumb = None if isinstance(f, PhotoSize | Voice) else f.thumbnail
 
@@ -362,11 +379,10 @@ class Record:
                 thumbnail,
                 args.get('frames'),
             )
-            if not args.get('save'):
+            if save is None:
                 return shown
             file = await bot.get_file(f.file_id)
-            save_dir.mkdir(exist_ok=True)
-            path = save_dir / f'{self.chat_id}_{m.message_id}{Path(file.file_path or "").suffix}'
+            path = save.with_name(save.name + Path(file.file_path or '').suffix)
             return saved(await file.download_to_drive(path), shown)
 
         tools: list[Tool] = [chat, media]

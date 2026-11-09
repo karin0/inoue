@@ -222,7 +222,10 @@ describes an answer as one inline message, and it has no react tool.
 Each prompt is a JSON object that describes the message and the context around
 it, since a guest message carries no other context, and outside the private
 chat of `USER_ID` with the bot it states whether commands run and files are
-written in this turn. It also lists the latest messages
+written in this turn. The Bot API leaves out the link preview of a message, so
+the prompt and the media tool of that private chat ask Telegram for it over
+MTProto, since a preview can hold a page that a web fetch cannot read, such as a
+post on X. It also lists the latest messages
 of the chat since the one that the session's last successful turn answered,
 which `AiSession` records, so a turn that allows the shell reaches them too. The
 chat tools read the chat only up to the message that the turn answers, which
