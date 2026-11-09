@@ -1,7 +1,7 @@
 '''The tasks that the sessions of the private chat of `USER_ID` with the bot
 set for turns of their own, the texts that they send each other, the reactions that
-wait for the turns of the agents that wrote their messages, and the quota that the turns
-without a message of `USER_ID` learn of.'''
+wait for the turns of the agents that wrote their messages, and the quota that the CLI
+reports.'''
 
 import asyncio
 import json
@@ -160,11 +160,12 @@ class Quota:
     '''The latest quota that the CLI reported, and the time until which it is
     low for the turns without a message of `USER_ID`.'''
 
-    __slots__ = ('until', '_fields')
+    __slots__ = ('until', '_fields', '_text')
 
     def __init__(self):
         self.until: float = 0
         self._fields: Fields = {}
+        self._text = 'Quota: unknown until the next turn.'
 
     def see(self, info: RateLimitInfo):
         # `unifiedWindows` is an internal field of the CLI, which gives the
@@ -179,11 +180,16 @@ class Quota:
         was = self.low()
         self.until = max(holds, default=0)
         fields: Fields = {'status': info.status}
+        lines = [f'Quota at {_stamp(time.time())}: {info.status}']
         for name, w in windows.items():
-            fields[name] = {'used': f'{w["utilization"]:.0%}', 'resets': _stamp(w['resetsAt'])}
+            used, resets = f'{w["utilization"]:.0%}', _stamp(w['resetsAt'])
+            fields[name] = {'used': used, 'resets': resets}
+            lines.append(f'{name}: {used} used, resets {resets}')
         if not windows and info.resets_at is not None:
-            fields['resets'] = _stamp(info.resets_at)
+            fields['resets'] = resets = _stamp(info.resets_at)
+            lines.append(f'Resets {resets}')
         self._fields = fields
+        self._text = '\n'.join(lines)
         if self.low() != was:
             used = ', '.join(f'{name} {w["utilization"]:.0%}' for name, w in windows.items())
             state = f'low until {self.until:.0f}' if self.low() else 'enough'
@@ -196,6 +202,10 @@ class Quota:
         '''The `quota` of a turn without a message of `USER_ID`, which only a
         low quota gives.'''
         return self._fields if self.low() else None
+
+    def text(self) -> str:
+        '''The latest quota with the time that the CLI reported it.'''
+        return self._text
 
 
 def _stamp(t: float) -> str:

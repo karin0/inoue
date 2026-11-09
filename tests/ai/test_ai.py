@@ -53,7 +53,7 @@ from inoue.ai import packs
 from inoue.ai import session as ai
 from inoue.ai.history import agent_markup, record
 from inoue.ai.known import Known
-from inoue.ai.schedule import Task, report
+from inoue.ai.schedule import Quota, Task, report
 from inoue.ai.session import (
     handle_ai,
     handle_clear,
@@ -1446,8 +1446,9 @@ async def usage() -> str:
 async def test_usage_shows_the_context_of_the_latest_call_and_the_quota(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    monkeypatch.setattr(ai, '_quota', AsyncMock(return_value='Current session: 14% used'))
-    assert await usage() == 'No session in this chat.\n\nCurrent session: 14% used'
+    monkeypatch.setattr(ai, 'quota', Quota())
+    q = 'Quota: unknown until the next turn.'
+    assert await usage() == f'No session in this chat.\n\n{q}'
 
     await ask('a')
     sid = stored_session()
@@ -1467,28 +1468,12 @@ async def test_usage_shows_the_context_of_the_latest_call_and_the_quota(
     FakeClient.gate.clear()
     turn = asyncio.create_task(ask('b'))
     await spin()
-    assert await usage() == 'Context: 88002 tokens\n\nCurrent session: 14% used'
+    assert await usage() == f'Context: 88002 tokens\n\n{q}'
     FakeClient.gate.set()
     await turn
 
     transcript(tmp_path, ai.workdir(CHAT_ID), sid, call('claude', 88000), COMPACT)
-    assert await usage() == 'Context: unknown until the next turn.\n\nCurrent session: 14% used'
-
-
-async def test_the_quota_keeps_only_the_usage_lines(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    cli = tmp_path / 'claude'
-    # Like the CLI, which refuses `--restricted` in the mode that a managed
-    # settings file may make the default.
-    cli.write_text(
-        '#!/bin/sh\ncase "$*" in *"--permission-mode dontAsk"*) ;; *) exit 1;; esac\n'
-        "printf 'Plan\\n\\nCurrent session: 17%% used\\nCurrent week: 3%% used\\n"
-        "\\n  30%%  Trim ~/x/CLAUDE.md\\n'\n"
-    )
-    cli.chmod(0o755)
-    monkeypatch.setenv('PATH', f'{tmp_path}:{os.environ["PATH"]}')
-    assert await ai._quota() == 'Current session: 17% used\nCurrent week: 3% used'
+    assert await usage() == f'Context: unknown until the next turn.\n\n{q}'
 
 
 async def test_session_prints_the_command_that_forks_it_in_the_cli(clients: list[FakeClient]):

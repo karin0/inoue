@@ -270,3 +270,20 @@ def test_a_low_quota_without_windows_gives_the_reset_of_its_status():
     reset = int(time.time()) + DAY
     quota.see(RateLimitInfo('rejected', resets_at=reset, raw={}))
     assert quota.fields() == {'status': 'rejected', 'resets': stamp(datetime.fromtimestamp(reset))}
+
+
+def test_usage_shows_the_latest_quota_with_its_time(monkeypatch: pytest.MonkeyPatch):
+    quota = Quota()
+    assert quota.text() == 'Quota: unknown until the next turn.'
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now)
+    seen = stamp(datetime.fromtimestamp(now))
+    reset = stamp(datetime.fromtimestamp(now + DAY))
+    quota.see(info('allowed', five_hour=(0.02, DAY), seven_day=(0.44, DAY)))
+    assert quota.text() == (
+        f'Quota at {seen}: allowed\n'
+        f'five_hour: 2% used, resets {reset}\n'
+        f'seven_day: 44% used, resets {reset}'
+    )
+    quota.see(RateLimitInfo('rejected', resets_at=int(now) + DAY, raw={}))
+    assert quota.text() == f'Quota at {seen}: rejected\nResets {reset}'

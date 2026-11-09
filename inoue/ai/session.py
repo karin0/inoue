@@ -1771,35 +1771,6 @@ async def handle_compact(rs: Responder, msg: Message):
     await status.edit_text(f'Compacted {before} tokens to {after}.')
 
 
-async def _quota() -> str:
-    '''The usage lines of the CLI's own `/usage`, which alone reports the
-    subscription's quota. Its other lines, such as tips that name local files,
-    stay out of the chat.'''
-    proc = await asyncio.create_subprocess_exec(
-        'claude',
-        '-p',
-        '/usage',
-        '--restricted',
-        '--permission-mode',
-        'dontAsk',
-        '--no-session-persistence',
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-    )
-    try:
-        async with asyncio.timeout(CONNECT_SECS):
-            out, _ = await proc.communicate()
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise
-    if proc.returncode:
-        raise RuntimeError(f'claude -p /usage: exit status {proc.returncode}')
-    if not (lines := [line for line in out.decode().splitlines() if '% used' in line]):
-        raise RuntimeError(f'claude -p /usage: no usage in {out!r}')
-    return '\n'.join(lines)
-
-
 async def _usage_context(s: Session | None) -> str:
     if s is None:
         return 'No session in this chat.'
@@ -1810,5 +1781,5 @@ async def _usage_context(s: Session | None) -> str:
 
 @command
 async def handle_usage(rs: Responder, msg: Message):
-    context, usage = await asyncio.gather(_usage_context(_session(msg, create=False)), _quota())
-    await rs.reply_cached(f'{context}\n\n{usage}')
+    context = await _usage_context(_session(msg, create=False))
+    await rs.reply_cached(f'{context}\n\n{quota.text()}')
