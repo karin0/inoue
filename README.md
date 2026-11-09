@@ -282,8 +282,11 @@ what the session reads.
 These sessions also run turns without a message, whose prompt gives their cause
 and the time. Through `inoue/ai/schedule.py`, Claude sets, lists and cancels
 tasks of its topic, each of which starts a turn of its own at its time. Claude
-calls the session of each topic an agent, whose id is the topic's, and through
-the tell tool it may send a text to any agent whose id `USER_ID` tells it. Since
+calls the session of each topic an agent, and through the tell tool it may send
+a text to any agent whose id `USER_ID` tells it. `/name` in a topic gives its
+agent an id, which may change, and an agent without one has the id
+`topic-<topic>`. inoue keeps the topic in every record, such as a task or a
+button, and shows the id that the agent has when Claude reads the record. Since
 what an agent writes reaches only its own topic, that agent replies through the
 tell tool too. The
 bot posts the text in that agent's topic under a button that names the sender,

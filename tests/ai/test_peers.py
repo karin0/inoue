@@ -559,11 +559,11 @@ async def test_grants_lists_each_grant_by_agent_with_a_button_to_revoke_it(
     assert mode == 'HTML'
     assert str(text).split('\n\n') == [
         (
-            f'Agent <code>3</code>\n<code>{ids[0]}</code> A&amp;B (@over_bot)\n'
+            f'Agent <code>topic-3</code>\n<code>{ids[0]}</code> A&amp;B (@over_bot)\n'
             f'<code>{ids[1]}</code> Forum, topic 5'
         ),
         (
-            f'Agent <code>4</code>\n<code>{ids[2]}</code> Forum, all of its topics\n'
+            f'Agent <code>topic-4</code>\n<code>{ids[2]}</code> Forum, all of its topics\n'
             f'<code>{ids[3]}</code> 7, the General topic'
         ),
     ]
@@ -585,7 +585,9 @@ async def test_the_revoke_button_of_grants_revokes_its_grant_and_shows_the_rest(
     assert not db.has_ai_grant(3, 9, 6)
     assert db.has_ai_grant(3, 9, 5)
     [call] = handle.edit.await_args_list
-    assert call.args[0] == f'Agent <code>3</code>\n<code>{kept}</code> A&amp;B (@over_bot), topic 5'
+    assert call.args[0] == (
+        f'Agent <code>topic-3</code>\n<code>{kept}</code> A&amp;B (@over_bot), topic 5'
+    )
     [[button]] = call.args[2].inline_keyboard
     assert button.callback_data == f'grants_{kept}'
     query.answer.assert_awaited_once_with()

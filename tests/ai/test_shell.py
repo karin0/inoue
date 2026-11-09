@@ -97,15 +97,17 @@ async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs:
     assert stopped == []
 
 
-@pytest.mark.parametrize(('agent', 'shown'), [(0, '0'), (7, '7'), (None, 'unset')])
-async def test_a_command_sees_the_ids_of_its_session_and_agent_and_the_ai_env(
-    monkeypatch: pytest.MonkeyPatch, stopped: list[str], agent: int | None, shown: str
+async def test_a_command_sees_the_ids_of_its_session_and_its_agent_at_its_start_and_the_ai_env(
+    monkeypatch: pytest.MonkeyPatch, stopped: list[str]
 ):
     monkeypatch.setattr(shell, 'AI_ENV', {'GIT_CONFIG_GLOBAL': '/app/gitconfig'})
-    tool = shell.shell_tool('/', 42, 'sid', agent, lambda: True)
+    ids = iter(('topic-7', 'claw'))
+    tool = shell.shell_tool('/', 42, 'sid', lambda: next(ids), lambda: True)
+    bare = shell.shell_tool('/', 42, 'sid', None, lambda: True)
     command = 'echo "$INOUE_AI_SESSION_ID ${INOUE_AI_AGENT_ID-unset} $GIT_CONFIG_GLOBAL"'
-    out = await tool.handler({'command': command})
-    assert out['content'][0]['text'] == f'sid {shown} /app/gitconfig\n\n[exit status 0]'
+    for t, shown in ((tool, 'topic-7'), (tool, 'claw'), (bare, 'unset')):
+        out = await t.handler({'command': command})
+        assert out['content'][0]['text'] == f'sid {shown} /app/gitconfig\n\n[exit status 0]'
 
 
 @pytest.mark.parametrize('name', shell.FILE_TOOLS)

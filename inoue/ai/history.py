@@ -38,6 +38,7 @@ from inoue.env import USER_ID
 from inoue.text import visible
 
 from . import packs
+from .agents import agent_id
 from .chat_tools import (
     HISTORY_LIMIT,
     MEDIA_DESCRIPTION,
@@ -169,9 +170,11 @@ def _place(s: Sticker, found: Packs) -> Fields | None:
 
 
 def agent_markup(agent: int) -> InlineKeyboardMarkup:
-    '''The button that shows `USER_ID` the agent that sent a message of the bot,
-    which `describe` reads the agent from.'''
-    button = InlineKeyboardButton(f'From agent {agent}', callback_data=f'{AGENT_KEY}_{agent}')
+    '''The button that shows `USER_ID` the agent of the topic `agent` that sent a
+    message of the bot, which `describe` reads the topic from.'''
+    button = InlineKeyboardButton(
+        f'From agent {agent_id(agent)}', callback_data=f'{AGENT_KEY}_{agent}'
+    )
     return InlineKeyboardMarkup(((button,),))
 
 
@@ -204,7 +207,7 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     fields: Fields = {'id': m.message_id, 'from': person}
     key = 'text'
     if (agent := _agent(m)) is not None:
-        person['agent'] = agent
+        person['agent'] = agent_id(agent)
         # Another agent wrote the note, so it instructs no one as a `text` would.
         key = 'note'
     elif (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:

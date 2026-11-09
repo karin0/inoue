@@ -2,7 +2,7 @@ import atexit
 import json
 import logging
 
-from sqlite3 import connect
+from sqlite3 import IntegrityError, connect
 from typing import TYPE_CHECKING
 
 from .env import DB_FILE
@@ -65,8 +65,12 @@ class DataStore:
                     last_message_id INTEGER,
                     idle_at         INTEGER,
                     idle_digest     TEXT,
+                    agent_id        TEXT,
                     PRIMARY KEY (chat_id, thread_id)
                 );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS AiSession_agent_id
+                ON AiSession (chat_id, agent_id);
 
                 CREATE TABLE IF NOT EXISTS AiGrant (
                     id        INTEGER PRIMARY KEY NOT NULL,
@@ -355,13 +359,46 @@ class DataStore:
                 (at, digest, chat_id, thread_id),
             )
 
+    def get_ai_agent_id(self, chat_id: int, thread_id: int) -> str | None:
+        '''The agent id that `/name` gave the session of the topic.'''
+        row = self.conn.execute(
+            'SELECT agent_id FROM AiSession WHERE chat_id = ? AND thread_id = ?;',
+            (chat_id, thread_id),
+        ).fetchone()
+        return None if row is None else row[0]
+
+    def ai_agent_thread(self, chat_id: int, agent_id: str) -> int | None:
+        row = self.conn.execute(
+            'SELECT thread_id FROM AiSession WHERE chat_id = ? AND agent_id = ?;',
+            (chat_id, agent_id),
+        ).fetchone()
+        return None if row is None else row[0]
+
+    def set_ai_agent_id(self, chat_id: int, thread_id: int, cwd: str, agent_id: str) -> bool:
+        '''Gives the session of the topic the agent id, where a topic without a
+        session gets one that runs in `cwd`. Returns whether no other topic of
+        the chat has the agent id.'''
+        try:
+            with self.conn:
+                self.conn.execute(
+                    '''INSERT INTO AiSession (chat_id, thread_id, cwd, agent_id)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT (chat_id, thread_id) DO UPDATE SET
+                         agent_id = excluded.agent_id;''',
+                    (chat_id, thread_id, cwd, agent_id),
+                )
+        except IntegrityError:
+            return False
+        return True
+
     def ai_agents(self, chat_id: int) -> list[tuple[int, str | None, str]]:
         '''The topic, the session id and the directory of each session of the
-        private chat `chat_id` that has started or has a task.'''
+        private chat `chat_id` that has started, has a task or has an agent id.'''
         return self.conn.execute(
             '''SELECT thread_id, session_id, cwd FROM AiSession
                WHERE chat_id = ?
-                 AND (session_id IS NOT NULL OR thread_id IN (SELECT thread_id FROM AiTask))
+                 AND (session_id IS NOT NULL OR agent_id IS NOT NULL
+                      OR thread_id IN (SELECT thread_id FROM AiTask))
                ORDER BY thread_id;''',
             (chat_id,),
         ).fetchall()
@@ -384,7 +421,10 @@ class DataStore:
                 (chat_id, thread_id),
             ).fetchone()
             self.conn.execute(
-                'INSERT OR REPLACE INTO AiSession (chat_id, thread_id, cwd) VALUES (?, ?, ?);',
+                '''INSERT INTO AiSession (chat_id, thread_id, cwd) VALUES (?, ?, ?)
+                   ON CONFLICT DO UPDATE SET
+                     session_id = NULL, cwd = excluded.cwd, last_message_id = NULL,
+                     idle_at = NULL, idle_digest = NULL;''',
                 (chat_id, thread_id, cwd),
             )
             return ended is not None

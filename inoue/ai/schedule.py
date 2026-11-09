@@ -81,8 +81,8 @@ class Planner(Protocol):
 
     def cancel_task(self, id: int) -> bool: ...
 
-    def tell(self, agent: int, text: str):
-        '''Sends `text` to the session of the topic `agent`.'''
+    def tell(self, agent: str, text: str):
+        '''Sends `text` to the agent with the id `agent`.'''
         ...
 
 
@@ -93,7 +93,7 @@ class ScheduleArgs(TypedDict):
 
 
 class TellArgs(TypedDict):
-    agent: int
+    agent: str
     text: str
 
 

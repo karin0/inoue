@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import html
 import json
@@ -66,6 +67,7 @@ from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
 from . import shell
+from .agents import agent_id, thread_of, valid
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
 from .history import (
     AGENT_KEY,
@@ -344,8 +346,9 @@ def _options(
     if react is not None:
         chat_tools.append(react_tool(chat_id, react, agents=agent is not None))
     transcript = Transcript(session_id)
+    agent_ids = None if agent is None else functools.partial(agent_id, agent)
     hosted: dict[str, list[Tool]] = {
-        shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, agent, shell_allowed)],
+        shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, agent_ids, shell_allowed)],
         SERVER: [
             *chat_tools,
             send_tool(cwd, chat_id, history, shell_allowed, send, rich),
@@ -941,7 +944,7 @@ class Session:
         if task.source == task.thread_id:
             await self._unattended(client, fields, answers, attended=True)
         else:
-            await self._unattended(client, {**fields, 'agent': task.source}, answers)
+            await self._unattended(client, {**fields, 'agent': agent_id(task.source)}, answers)
 
     async def _unattended(
         self,
@@ -1053,12 +1056,12 @@ class Session:
     def add_task(self, at: int, note: str) -> int:
         return self._add(self._key[1], at, note)
 
-    def tell(self, agent: int, text: str):
-        if agent == self._key[1]:
-            raise ValueError(f'You are agent {agent}.')
-        if db.get_ai_session(USER_ID, agent) is None:
+    def tell(self, agent: str, text: str):
+        if (thread_id := thread_of(agent)) is None:
             raise ValueError(f'No agent {agent}.')
-        self._add(agent, int(time.time()), text)
+        if thread_id == self._key[1]:
+            raise ValueError(f'You are agent {agent}.')
+        self._add(thread_id, int(time.time()), text)
 
     def _add(self, thread_id: int, at: int, note: str) -> int:
         if unattended := not self._current().attended:
@@ -1169,7 +1172,9 @@ class Session:
             s._resume = self._id
             try:
                 await s._use(
-                    lambda client: s._unattended(client, {'event': 'fork', 'agent': self._key[1]})
+                    lambda client: s._unattended(
+                        client, {'event': 'fork', 'agent': agent_id(self._key[1])}
+                    )
                 )
             except Exception:
                 db.delete_ai_session(*k)
@@ -1629,11 +1634,30 @@ async def handle_session(rs: Responder, msg: Message):
     # The CLI finds a session by the directory it ran in, and a fork leaves
     # the transcript that inoue resumes untouched.
     text, mode = pre_block(f'cd {shlex.quote(row[1])} && claude --resume {sid} --fork-session')
-    # The schedule tool takes the topic of a session of the private chat as the
-    # id of its agent.
+    # The tell tool reaches a session of the private chat by the id of its agent.
     if k[0] == USER_ID:
-        text = f'Agent `{k[1]}`\n{text}'
+        text = f'Agent `{agent_id(k[1])}`\n{text}'
     await rs.reply_cached(text, mode)
+
+
+@command
+async def handle_name(rs: Responder, msg: Message):
+    '''Gives the agent of the topic the id that follows the command, or shows
+    its id.'''
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat names its agents.')
+    thread_id = key(msg)[1]
+    if not (arg := rs.get_arg()):
+        return await rs.reply_cached(f'This agent is {agent_id(thread_id)}.')
+    if not valid(arg):
+        return await rs.reply_cached(
+            'An agent id has up to 32 lowercase letters, digits and hyphens, starts with a '
+            'letter, and is not topic-<number>.'
+        )
+    if not db.set_ai_agent_id(USER_ID, thread_id, workdir(USER_ID), arg):
+        return await rs.reply_cached(f'Another agent is {arg}.')
+    log.info('ai: agent %d: %s', thread_id, arg)
+    await rs.reply_cached(f'This agent is {arg}.')
 
 
 def _clock(t: float) -> str:
@@ -1648,14 +1672,14 @@ def _task_line(task: Task) -> str:
     if task.message_id is not None:
         line = f'Reaction to {_code(task.message_id)}'
         if task.source != task.thread_id:
-            line += f' from agent {_code(task.source)}'
+            line += f' from agent {_code(agent_id(task.source))}'
     elif task.source == task.thread_id:
         line = f'Task {_code(task.id)} at {_clock(task.at)}'
         # A task whose turn runs has no timer.
         if task.id not in _timers:
             line += ', running'
     else:
-        line = f'Text from agent {_code(task.source)}'
+        line = f'Text from agent {_code(agent_id(task.source))}'
     if task.unattended:
         line += ', unattended'
     if task.note:
@@ -1681,8 +1705,8 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
     for k in keys:
         chat_id, thread_id = k
         if chat_id == USER_ID:
-            name = f'agent {thread_id}'
-            head = f'Agent {_code(thread_id)}'
+            name = f'agent {agent_id(thread_id)}'
+            head = f'Agent {_code(agent_id(thread_id))}'
         else:
             name = f'chat {chat_id}' + (f' topic {thread_id}' if thread_id else '')
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')

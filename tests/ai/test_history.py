@@ -64,6 +64,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     with db.conn:
         db.conn.execute('DELETE FROM Message;')
         db.conn.execute('DELETE FROM AiStickerNote;')
+        db.conn.execute('DELETE FROM AiSession;')
 
 
 def message(
@@ -232,8 +233,10 @@ async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
 
 async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn_held_it():
     receive(message(1, 'hi', sender=BOT, reply_markup=history.agent_markup(3).to_dict()))
+    # The entry shows the id that the agent has when it is read.
+    assert db.set_ai_agent_id(USER_ID, 3, '/ai', 'claw')
     [entry] = await read({})
-    assert entry['from'] == {'name': 'Bot', 'username': 'the_bot', 'role': 'bot', 'agent': 3}
+    assert entry['from'] == {'name': 'Bot', 'username': 'the_bot', 'role': 'bot', 'agent': 'claw'}
     assert entry['note'] == 'hi'
     assert 'text' not in entry
 

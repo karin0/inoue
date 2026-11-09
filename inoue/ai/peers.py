@@ -34,6 +34,7 @@ from inoue.env import USER_ID
 from inoue.log import log
 from inoue.text import tilde, visible
 
+from .agents import agent_id
 from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult, stamp
 from .mtproto import CHUNK, mtproto, topic_of
 
@@ -133,7 +134,7 @@ async def _grants() -> tuple[str, InlineKeyboardMarkup]:
     rows: list[list[InlineKeyboardButton]] = []
     for id, thread_id, chat_id, topic in grants:
         name = html.escape(_name(chat_id, chats[chat_id], topic))
-        blocks.setdefault(thread_id, [f'Agent <code>{thread_id}</code>']).append(
+        blocks.setdefault(thread_id, [f'Agent <code>{agent_id(thread_id)}</code>']).append(
             f'<code>{id}</code> {name}'
         )
         rows.append([InlineKeyboardButton(f'Revoke {id}', callback_data=f'grants_{id}')])

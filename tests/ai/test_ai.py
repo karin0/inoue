@@ -60,6 +60,7 @@ from inoue.ai.session import (
     handle_compact,
     handle_fork,
     handle_mode,
+    handle_name,
     handle_reaction,
     handle_rewind,
     handle_session,
@@ -1523,7 +1524,12 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
     idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
     db.add_ai_session(USER_ID, 9, 'closed', '/ai/closed')
     db.add_ai_session(USER_ID, 11, 'started', '/ai/started')
+    # An agent keeps its id through `/clear`, and an agent with only an id is listed.
+    assert db.set_ai_agent_id(USER_ID, 13, '/ai/named', 'napper')
     db.clear_ai_session(USER_ID, 13, '/ai/cleared')
+    assert db.set_ai_agent_id(USER_ID, 5, '/ai/unused', 'claw')
+    assert db.set_ai_agent_id(USER_ID, 15, '/ai/idle', 'idle')
+    assert not db.set_ai_agent_id(USER_ID, 3, '/ai/unused', 'claw')
 
     due = int(time.time()) + 3600
     tasks = [
@@ -1563,34 +1569,36 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
             f'<code>{group_id}</code>\n{group}'
         ),
         (
-            f'Agent <code>3</code>: wakes at {clock(idle[USER_ID, 3])}, {left} turns left\n'
+            f'Agent <code>topic-3</code>: wakes at {clock(idle[USER_ID, 3])}, {left} turns left\n'
             f'<code>{agent_id}</code>\n{agent}\n'
-            f'Text from agent <code>5</code>: {"stretch " * 5}...\n'
+            f'Text from agent <code>claw</code>: {"stretch " * 5}...\n'
             f'Task <code>{tasks[1].id}</code> at {clock(due)}, unattended: rest'
         ),
         (
-            f'Agent <code>5</code>: running, {left} turns left\n<code>{busy_id}</code>\n{busy}\n'
+            f'Agent <code>claw</code>: running, {left} turns left\n<code>{busy_id}</code>\n{busy}\n'
             f'Task <code>{tasks[2].id}</code> at {clock(due)}, running: run'
         ),
         (
-            f'Agent <code>9</code>: closed\n<code>closed</code>\n/ai/closed\n'
+            f'Agent <code>topic-9</code>: closed\n<code>closed</code>\n/ai/closed\n'
             f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;\n'
             'Reaction to <code>40</code>: 👍\n'
-            'Reaction to <code>41</code> from agent <code>3</code>, unattended: 🔥'
+            'Reaction to <code>41</code> from agent <code>topic-3</code>, unattended: 🔥'
         ),
-        'Agent <code>11</code>: closed\n<code>started</code>\n/ai/started',
+        'Agent <code>topic-11</code>: closed\n<code>started</code>\n/ai/started',
         (
-            f'Agent <code>13</code>: closed\n/ai/cleared\n'
+            f'Agent <code>napper</code>: closed\n/ai/cleared\n'
             f'Task <code>{tasks[4].id}</code> at {clock(due)}: nap'
         ),
+        'Agent <code>idle</code>: closed\n/ai/idle',
     ]
     assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
         [(f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0')],
-        [('Stop agent 3', f'stop_{USER_ID}_3'), ('Wake agent 3', 'wake_3')],
-        [('Stop agent 5', f'stop_{USER_ID}_5')],
-        [('Wake agent 9', 'wake_9')],
-        [('Wake agent 11', 'wake_11')],
-        [('Wake agent 13', 'wake_13')],
+        [('Stop agent topic-3', f'stop_{USER_ID}_3'), ('Wake agent topic-3', 'wake_3')],
+        [('Stop agent claw', f'stop_{USER_ID}_5')],
+        [('Wake agent topic-9', 'wake_9')],
+        [('Wake agent topic-11', 'wake_11')],
+        [('Wake agent napper', 'wake_13')],
+        [('Wake agent idle', 'wake_15')],
     ]
 
 
@@ -1604,10 +1612,9 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
     rs, msg = owner_chat('/sessions')
     await handle_sessions(rs, msg)
     [(text, _, markup)] = rs.replies
-    assert (
-        str(text).split('\n', 1)[0] == f'Agent <code>3</code>: closes at {clock(at)}, 0 turns left'
-    )
-    assert [[b.text for b in row] for row in markup.inline_keyboard] == [['Stop agent 3']]
+    head = f'Agent <code>topic-3</code>: closes at {clock(at)}, 0 turns left'
+    assert str(text).split('\n', 1)[0] == head
+    assert [[b.text for b in row] for row in markup.inline_keyboard] == [['Stop agent topic-3']]
     # A wake of the idle timer may have taken the last turn after the list.
     await ai.sessions[USER_ID, 3].wake()
     assert clients[0].texts == ['a']
@@ -1678,12 +1685,13 @@ async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[Fak
     left = ai.UNATTENDED_TURNS
     assert call.args[:2] == (
         (
-            f'Agent <code>3</code>: closed, {left} turns left\n'
+            f'Agent <code>topic-3</code>: closed, {left} turns left\n'
             f'<code>{session.id}</code>\n{tilde(session.cwd)}'
         ),
         'HTML',
     )
-    assert [[b.text for b in row] for row in call.args[2].inline_keyboard] == [['Wake agent 3']]
+    markup = call.args[2].inline_keyboard
+    assert [[b.text for b in row] for row in markup] == [['Wake agent topic-3']]
     query.answer.assert_awaited_once()
 
 
@@ -1712,7 +1720,34 @@ async def test_session_in_the_private_chat_also_prints_the_id_of_its_agent(
     rs, msg = owner_chat('/session', 3)
     await handle_session(rs, msg)
     [(text, mode, _)] = rs.replies
-    assert (str(text).split('\n', 1)[0], mode) == ('Agent `3`', 'MarkdownV2')
+    assert (str(text).split('\n', 1)[0], mode) == ('Agent `topic-3`', 'MarkdownV2')
+
+
+async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has():
+    async def name(text: str, thread: int | None = 3) -> str:
+        rs, msg = owner_chat(text, thread)
+        await handle_name(rs, msg)
+        [(reply, _, _)] = rs.replies
+        return str(reply)
+
+    rule = (
+        'An agent id has up to 32 lowercase letters, digits and hyphens, starts with a '
+        'letter, and is not topic-<number>.'
+    )
+    assert await name('/name') == 'This agent is topic-3.'
+    for bad in ('Claw', '1claw', 'topic-5', 'a' * 33, 'a b'):
+        assert await name(f'/name {bad}') == rule
+    assert await name('/name claw') == 'This agent is claw.'
+    assert await name('/name') == 'This agent is claw.'
+    assert await name('/name claw', 5) == 'Another agent is claw.'
+    assert await name('/name topic-3', 5) == rule
+    assert await name('/name main', None) == 'This agent is main.'
+    assert await name('/name claw-2') == 'This agent is claw-2.'
+    assert db.ai_agents(USER_ID) == [(0, None, ai.CWD), (3, None, ai.CWD)]
+    assert db.get_ai_agent_id(USER_ID, 5) is None
+    rs, msg = guest('/name claw')
+    await handle_name(rs, msg)
+    assert rs.replies[0][0] == 'Only the private chat names its agents.'
 
 
 async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
@@ -1918,7 +1953,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
             'event': 'fork',
             'date': unattended(copy)[0]['date'],
             'turns_left': ai.UNATTENDED_TURNS,
-            'agent': 3,
+            'agent': 'topic-3',
         }
     ]
     assert copy.texts == ['fork', 'b']
@@ -2479,11 +2514,12 @@ async def test_a_text_told_to_another_agent_runs_a_turn_there_as_a_message_of_th
 ):
     monkeypatch.setattr(ai.bot.bot, 'id', 7)
     db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
+    assert db.set_ai_agent_id(USER_ID, 3, '/ai/unused', 'claw')
     results: list[dict] = []
 
     async def hook(text: str):
         if text == 'a':
-            results.append(await tell({'agent': 3, 'text': 'hi'}))
+            results.append(await tell({'agent': 'claw', 'text': 'hi'}))
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     before = int(time.time())
@@ -2491,7 +2527,7 @@ async def test_a_text_told_to_another_agent_runs_a_turn_there_as_a_message_of_th
     [(_, thread_id, due, note, by_bot, source, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source) == (3, 'hi', False, 0)
     assert before <= due <= time.time()
-    assert answers(results) == [(False, 'Sent to agent 3.')]
+    assert answers(results) == [(False, 'Sent to agent claw.')]
     posts.assert_not_awaited()
 
     await spin()
@@ -2501,7 +2537,7 @@ async def test_a_text_told_to_another_agent_runs_a_turn_there_as_a_message_of_th
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
     assert prompt['message'] == {
         'id': 100,
-        'from': {'name': 'Bot', 'role': 'bot', 'agent': 0},
+        'from': {'name': 'Bot', 'role': 'bot', 'agent': 'topic-0'},
         'note': 'hi',
     }
     told, answered = posts.await_args_list
@@ -2522,12 +2558,17 @@ async def test_tell_refuses_an_unknown_agent_and_its_own_and_takes_no_turn_then(
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    assert db.set_ai_agent_id(USER_ID, 3, cast('str', ai.CWD), 'claw')
     results: list[dict] = []
 
     async def hook(text: str):
         if text == 'wake':
-            results.append(await tell({'agent': 4, 'text': 'hi'}))
-            results.append(await tell({'agent': 0, 'text': 'hi'}))
+            results.extend(
+                [
+                    await tell({'agent': a, 'text': 'hi'})
+                    for a in ('topic-4', 'nobody', 'topic-3', 'topic-0')
+                ]
+            )
             results.append(await schedule({'at': at(1), 'note': 'mine'}))
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
@@ -2536,8 +2577,10 @@ async def test_tell_refuses_an_unknown_agent_and_its_own_and_takes_no_turn_then(
     [(id, thread_id, _, note, by_bot, source, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source) == (0, 'mine', True, 0)
     assert answers(results) == [
-        (True, 'No agent 4.'),
-        (True, 'You are agent 0.'),
+        (True, 'No agent topic-4.'),
+        (True, 'No agent nobody.'),
+        (True, 'No agent topic-3.'),
+        (True, 'You are agent topic-0.'),
         (False, f'Set task {id}.'),
     ]
 
@@ -2558,14 +2601,14 @@ async def test_a_text_told_without_a_message_takes_a_turn(
         # The later wakes run in the session of agent 3, whose tools the
         # fixture holds by then.
         if text == 'wake' and not results:
-            results.append(await tell({'agent': 3, 'text': 'hi'}))
+            results.append(await tell({'agent': 'topic-3', 'text': 'hi'}))
             results.append(await schedule({'at': at(1), 'note': 'mine'}))
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
     await settle()
     assert answers(results) == [
-        (False, 'Sent to agent 3.'),
+        (False, 'Sent to agent topic-3.'),
         (True, 'No turn without a message of your owner is left.'),
     ]
 
@@ -2970,7 +3013,11 @@ def agents(monkeypatch: pytest.MonkeyPatch) -> None:
             51,
             5,
             None,
-            {'id': 51, 'from': {'name': 'Bot', 'role': 'bot', 'agent': 5}, 'note': 'from 5'},
+            {
+                'id': 51,
+                'from': {'name': 'Bot', 'role': 'bot', 'agent': 'topic-5'},
+                'note': 'from 5',
+            },
         ),
         (52, 3, 52, {'id': 52}),
     ],
@@ -3097,7 +3144,7 @@ async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_a
     await spin()
     await asyncio.gather(*fired)
     [prompt] = unattended(clients[1])
-    assert (prompt['event'], prompt['agent'], prompt['reaction']) == ('reaction', 3, ['👍'])
+    assert (prompt['event'], prompt['agent'], prompt['reaction']) == ('reaction', 'topic-3', ['👍'])
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
     assert cast('dict', prompt['message'])['note'] == 'from 5'
     assert db.ai_tasks() == []

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 class FakePlanner:
     def __init__(self):
         self.added: list[tuple[int, str]] = []
-        self.told: list[tuple[int, str]] = []
+        self.told: list[tuple[str, str]] = []
 
     def add_task(self, at: int, note: str) -> int:
         self.added.append((at, note))
@@ -34,7 +34,7 @@ class FakePlanner:
     def cancel_task(self, id: int) -> bool:
         return id <= len(self.added)
 
-    def tell(self, agent: int, text: str):
+    def tell(self, agent: str, text: str):
         self.told.append((agent, text))
 
 
@@ -94,9 +94,12 @@ async def tell(planner: FakePlanner, args: dict) -> tuple[bool, str]:
 
 async def test_tell_sends_a_stripped_text_and_refuses_an_empty_one():
     planner = FakePlanner()
-    assert await tell(planner, {'agent': 3, 'text': ' hi\n'}) == (False, 'Sent to agent 3.')
-    assert await tell(planner, {'agent': 3, 'text': ' '}) == (True, '`text` is empty.')
-    assert planner.told == [(3, 'hi')]
+    assert await tell(planner, {'agent': 'claw', 'text': ' hi\n'}) == (
+        False,
+        'Sent to agent claw.',
+    )
+    assert await tell(planner, {'agent': 'claw', 'text': ' '}) == (True, '`text` is empty.')
+    assert planner.told == [('claw', 'hi')]
 
 
 def test_only_a_task_set_in_a_turn_without_a_message_of_the_owner_is_unattended():
