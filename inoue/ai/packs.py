@@ -232,9 +232,9 @@ def stickers_tool(cwd: str, history: History | None, agent: int | None) -> SdkMc
         'it is true, or remove it from the saved packs when it is false, without showing '
         'it. With a '
         '`note` and either a `sticker` as `<pack>/<number>` or the `message_id` of a '
-        'message with a sticker, write your note that describes the sticker, in place of '
-        'your earlier one, or delete it with an empty `note`, and with a `query`, find the '
-        'notes that hold it.',
+        'message with a sticker, write your note that describes the sticker, which will '
+        'appear wherever the sticker does, beside its emoji, and in place of an earlier one, '
+        'or delete it with an empty `note`, and with a `query`, find the notes that hold it.',
         StickersArgs,
     )
     async def stickers(args: StickersArgs) -> ToolResult:
