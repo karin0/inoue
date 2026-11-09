@@ -164,7 +164,7 @@ async def test_reply_to_photo_that_chats_leaves_it_alone(
     monkeypatch: pytest.MonkeyPatch, make_sticker: AsyncMock
 ):
     search = AsyncMock()
-    monkeypatch.setattr(handlers, 'handle_rg', search)
+    monkeypatch.setattr(handlers, 'search', search)
     rs = reply_to('what is this', _photo())
     await handle_msg(rs)
     make_sticker.assert_not_called()
@@ -191,7 +191,7 @@ async def test_video_with_other_words_is_searched(
     monkeypatch: pytest.MonkeyPatch, run_ytdlp: AsyncMock, text: str
 ):
     search = AsyncMock()
-    monkeypatch.setattr(handlers, 'handle_rg', search)
+    monkeypatch.setattr(handlers, 'search', search)
     await handle_msg(_private(text))
     run_ytdlp.assert_not_called()
     search.assert_called_once()
@@ -402,7 +402,7 @@ def ai_mode() -> Generator[None]:
 @pytest.fixture
 def rg(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     rg = AsyncMock()
-    monkeypatch.setattr(handlers, 'handle_rg', rg)
+    monkeypatch.setattr(handlers, 'search', rg)
     return rg
 
 

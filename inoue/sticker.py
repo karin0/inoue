@@ -278,6 +278,7 @@ async def _make_sticker(rs: Responder, req: StickerRequest):
 
 @command(public=True)
 async def handle_sticker(rs: Responder, arg: MessageArg):
+    '''Converts between images and stickers'''
     if (media := rs.extract(sticker_media)) is None:
         return await rs.reply_cached(
             'Send or reply to a photo/animation to convert it into a sticker.'

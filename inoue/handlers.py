@@ -25,7 +25,7 @@ from .log import log
 from .merge import check_merge
 from .render import handle_render_doc, handle_render_group, handle_render_inline_query
 from .request import QUIET, classify, classify_link, remarks_on_media
-from .rg import handle_rg
+from .rg import search
 from .sticker import StickerRequest, make_sticker
 from .text import pre_block
 from .voice import VoiceRequest, convert
@@ -186,7 +186,7 @@ async def handle_msg(rs: Responder, direct: bool = True):
         return await dispatch_cmd(rs)
 
     if '\n' not in text:
-        return await handle_rg(rs, text)
+        return await search(rs, text)
 
     await rs.reply_cached(*pre_block(render_receipt(text)))
 

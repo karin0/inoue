@@ -5,6 +5,7 @@ from itertools import islice
 from typing import Protocol, TypeAliasType, cast, overload
 
 from telegram import Bot, CallbackQuery, Message
+from telegram.constants import BotCommandLimit
 
 from . import env
 from .app import bot
@@ -146,6 +147,11 @@ class Route[**P, T]:
     def __name__(self) -> str:
         return repr(self)
 
+    @property
+    def description(self) -> str:
+        '''The docstring of the handler in one line, which the command menu shows.'''
+        return ' '.join((inspect.getdoc(self._func) or '').split())
+
 
 def _wrap[**P, T](func: Handler[P, T], public: bool) -> tuple[Route[P, T], Decorated[P, T]]:
     route = Route(func, public=public)
@@ -189,6 +195,12 @@ def command[**P, T](
             raise ValueError(f'command: {name} already exists')
 
         route, func = _wrap(func, public)
+        if not (
+            BotCommandLimit.MIN_DESCRIPTION
+            <= len(route.description)
+            <= BotCommandLimit.MAX_DESCRIPTION
+        ):
+            raise ValueError(f'command: {name} needs a docstring of up to 256 characters')
         commands[name] = route
         return func
 

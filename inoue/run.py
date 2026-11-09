@@ -25,6 +25,7 @@ UPDATE_CWD = os.environ.get('UPDATE_CWD')
 
 @command
 def handle_run(rs: Responder, cmd: MessageArg):
+    '''Runs a shell command on the host'''
     if cmd:
         return handle_cmd(rs, cmd)
     return rs.reply_cached('Provide a command to run.')
@@ -32,6 +33,7 @@ def handle_run(rs: Responder, cmd: MessageArg):
 
 @command
 def handle_update(rs: Responder):
+    '''Runs the update script on the host'''
     return _handle_cmd(rs, './run.sh', cwd=UPDATE_CWD)
 
 

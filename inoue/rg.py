@@ -436,23 +436,12 @@ def render_query_menu(
     return fmt, markup
 
 
-@command('rg0')
-@command('rg2')
-@command('rg4')
-@command
-async def handle_rg(rs: Responder, arg: MessageArg):
-    if not arg:
+async def search(rs: Responder, keyword: str, suffix: str = '2'):
+    '''Searches the files of `CWD` with `suffix` for `keyword`.'''
+    if not keyword:
         return await rs.reply_cached('Provide a keyword.')
 
-    text = rs.get_text()
-    assert text
-    text = text.strip()
-    if len(bare := text.removeprefix('/rg')) != len(text):
-        off = ('' if c == '0' else c) if (c := bare[0]).isdigit() else '4'
-    else:
-        off = '2'
-
-    query = await _run_rg(arg, (CWD + off) if CWD else '.')
+    query = await _run_rg(keyword, (CWD + suffix) if CWD else '.')
 
     if not query.files:
         return await rs.reply_cached('No matches.')
@@ -460,3 +449,27 @@ async def handle_rg(rs: Responder, arg: MessageArg):
     idx = push_query(query)
     text, markup = render_query_menu(query, idx)
     query.message = await rs.reply_cached(text, parse_mode='HTML', reply_markup=markup)
+
+
+@command
+def handle_rg(rs: Responder, arg: MessageArg):
+    '''Searches files in RG_CWD4'''
+    return search(rs, arg, '4')
+
+
+@command
+def handle_rg0(rs: Responder, arg: MessageArg):
+    '''Searches files in RG_CWD'''
+    return search(rs, arg, '')
+
+
+@command
+def handle_rg2(rs: Responder, arg: MessageArg):
+    '''Searches files in RG_CWD2'''
+    return search(rs, arg, '2')
+
+
+@command
+def handle_rg4(rs: Responder, arg: MessageArg):
+    '''Searches files in RG_CWD4'''
+    return search(rs, arg, '4')

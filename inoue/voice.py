@@ -214,6 +214,7 @@ async def _convert(rs: Responder, req: VoiceRequest, *, finish: bool):
 
 @command(public=True)
 async def handle_voice(rs: Responder, arg: MessageArg):
+    '''Converts media or a link to a voice message'''
     source: Source | str | None = rs.extract(voice_media)
     if source is None and (parsed := extract_url(arg)) is not None:
         source, arg = parsed

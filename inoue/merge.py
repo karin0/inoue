@@ -90,6 +90,7 @@ async def send_media_items[T: GroupMedia](
 
 @command(public=True)
 async def handle_merge(rs: Responder, msg: Message, arg: MessageArg):
+    '''Merges media messages into an album'''
     if (key := session_key(msg)) is None:
         raise ValueError('handle_merge: no sender')
 

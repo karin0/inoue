@@ -1568,6 +1568,7 @@ async def stop():
 
 @command('ai')
 async def handle_mode(rs: Responder, msg: Message):
+    '''Agent: Toggles AI mode in this chat'''
     if msg.guest_query_id is not None or msg.chat.type not in (
         ChatType.PRIVATE,
         ChatType.SUPERGROUP,
@@ -1591,6 +1592,7 @@ def _directory(msg: Message, arg: str) -> str:
 
 @command
 async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
+    '''Agent: Clears the session'''
     k = key(msg)
     if arg:
         try:
@@ -1612,6 +1614,7 @@ async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
 
 @command
 async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
+    '''Agent: Forks the session into a new topic'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat forks a session.')
     if (s := _session(msg, create=False)) is None:
@@ -1631,6 +1634,7 @@ async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
 
 @command
 async def handle_session(rs: Responder, msg: Message):
+    '''Agent: Shows the CLI command to fork it'''
     if (row := db.get_ai_session(*(k := key(msg)))) is None or (sid := row[0]) is None:
         return await rs.reply_cached('No session in this chat.')
     # The CLI finds a session by the directory it ran in, and a fork leaves
@@ -1644,8 +1648,7 @@ async def handle_session(rs: Responder, msg: Message):
 
 @command
 async def handle_name(rs: Responder, msg: Message):
-    '''Gives the agent of the topic the id that follows the command, or shows
-    its id.'''
+    '''Agent: Sets or shows the agent id'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat names its agents.')
     thread_id = key(msg)[1]
@@ -1738,6 +1741,7 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
 
 @command
 async def handle_sessions(rs: Responder, msg: Message):
+    '''Agent: Lists the agent sessions'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat lists the sessions.')
     text, markup = _sessions()
@@ -1773,6 +1777,7 @@ async def handle_wake(rs: Responder, query: CallbackQuery, thread_id: int):
 
 @command
 async def handle_rewind(rs: Responder, msg: Message):
+    '''Agent: Rewinds the session to the reply'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat rewinds a session.')
     if (target := reply(msg)) is None:
@@ -1789,6 +1794,7 @@ async def handle_rewind(rs: Responder, msg: Message):
 
 @command
 async def handle_compact(rs: Responder, msg: Message):
+    '''Agent: Compacts the context'''
     if (s := _session(msg, create=False)) is None:
         return await rs.reply_cached('No session to compact.')
     r, status = await _status_reply(rs, msg)
@@ -1799,6 +1805,7 @@ async def handle_compact(rs: Responder, msg: Message):
 
 @command
 async def handle_usage(rs: Responder, msg: Message):
+    '''Agent: Shows the context size and quota'''
     s = _session(msg, create=False)
     tokens = None if s is None else await s.context()
     if rs.takes_widget():

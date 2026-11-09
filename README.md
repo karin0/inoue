@@ -42,7 +42,9 @@ only the names that `inoue/ai/__init__.py` exports.
 ## Commands as language functions
 
 There is one registry. `@command` puts a `Route` into `bot.dispatch.commands`,
-and `Bridge.exec` reaches the same dict through `reroute_cmd`. Before calling,
+and the docstring of the handler becomes the description that the command menu
+of Telegram shows beside it, so `@command` refuses a handler without one.
+`Bridge.exec` reaches the same dict through `reroute_cmd`. Before calling,
 `Responder.capture` installs a buffer. Each `reply` inside the command still
 reaches the chat, and its text is also appended to the buffer and handed back to
 the caller as a value. Capture ignores `cached` as well, keeping the command

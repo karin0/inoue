@@ -144,6 +144,7 @@ async def _grants() -> tuple[str, InlineKeyboardMarkup]:
 
 @command
 async def handle_grants(rs: Responder, msg: telegram.Message):
+    '''Agent: Lists the chat permissions'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat lists the grants.')
     text, markup = await _grants()

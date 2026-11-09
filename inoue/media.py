@@ -32,6 +32,7 @@ def extract_media(msg: Message) -> tuple[Message, str, str] | None:
 
 @command
 def handle_save(rs: Responder, arg: MessageArg):
+    '''Saves the replied media to the playlist'''
     if (info := rs.extract(extract_media)) is None:
         return rs.reply_cached(
             r'Send or reply to a media message with `/save [title]` to save it\.', 'MarkdownV2'
@@ -59,6 +60,7 @@ def render_media(chat_id: int, message_id: int, title: str) -> str:
 
 @command(public=True)
 def handle_play(rs: Responder, arg: MessageArg):
+    '''Plays a saved media, or a random one'''
     if arg:
         if not (media := db.get_media(int(arg))):
             return rs.reply_cached('Media not found.')
@@ -85,6 +87,7 @@ def _format_item(row: tuple[int, int, int, str, int]) -> str:
 
 @command
 def handle_playlist(rs: Responder):
+    '''Lists the saved media'''
     if not (text := '\n'.join(map(_format_item, db.iter_media()))):
         return rs.reply_cached('No saved media.')
 

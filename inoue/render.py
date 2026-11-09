@@ -309,6 +309,7 @@ def create_data(overrides: dict[str, Value]) -> OverriddenDict:
 
 @command(public=True)
 def handle_render(rs: Responder):
+    '''Renders a doc or a text'''
     if not (text := rs.get_effective_arg('\n')):
         return rs.reply_cached('Specify text or reply to a message to render.')
 
@@ -600,6 +601,7 @@ async def handle_render_doc(msg: Message):
 
 @command
 def handle_ls(rs: Responder, arg: MessageArg):
+    '''Lists the docs matching keywords'''
     keywords = arg.split()
 
     if not (docs := tuple(db.find_docs(keywords))):
@@ -615,6 +617,7 @@ def handle_ls(rs: Responder, arg: MessageArg):
 
 @command
 async def handle_rm(rs: Responder, arg: MessageArg):
+    '''Deletes docs by name'''
     names = arg.split()
     if not names:
         return await rs.reply_cached('Usage: /rm <name1> [name2 ...]')
@@ -624,6 +627,7 @@ async def handle_rm(rs: Responder, arg: MessageArg):
 
 @command
 async def handle_submit(rs: Responder, arg: MessageArg):
+    '''Publishes an override file as a doc'''
     if not DOC_OVERRIDE_DIR:
         return await rs.reply_cached('DOC_OVERRIDE_DIR is unset.')
 

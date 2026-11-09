@@ -489,16 +489,19 @@ async def download(
 
 @command(public=True)
 def handle_yt(rs: Responder):
+    '''Downloads a video from a link'''
     return _handle_yt(rs, '/yt', ChatAction.RECORD_VIDEO)
 
 
 @command(public=True)
 def handle_yta(rs: Responder):
+    '''Downloads a video from a link as audio'''
     return _handle_yt(rs, '/yta', ChatAction.RECORD_VOICE, audio_only=True)
 
 
 @command(public=True)
 def handle_ytn(rs: Responder, msg: Message):
+    '''Downloads a video from a link as a video note'''
     return _handle_yt(rs, '/ytn', ChatAction.RECORD_VIDEO_NOTE, video_note_to=msg)
 
 

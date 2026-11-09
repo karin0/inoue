@@ -118,3 +118,28 @@ async def test_edge_sections_disable_their_outward_button(
     assert prev_btn.text == ' '
     assert prev_btn.api_kwargs == {'disabled': {}}
     assert next_btn.text == 'Next'
+
+
+@pytest.mark.parametrize(
+    ('handler', 'cwd'),
+    [
+        (rg.handle_rg, '/notes4'),
+        (rg.handle_rg0, '/notes'),
+        (rg.handle_rg2, '/notes2'),
+        (rg.handle_rg4, '/notes4'),
+        (rg.search, '/notes2'),
+    ],
+)
+async def test_each_search_runs_in_its_directory(monkeypatch: pytest.MonkeyPatch, handler, cwd):
+    seen = []
+
+    async def run_rg(keyword: str, cwd: str) -> RGQuery:
+        seen.append((keyword, cwd))
+        return RGQuery([], cwd)
+
+    monkeypatch.setattr(rg, 'CWD', '/notes')
+    monkeypatch.setattr(rg, '_run_rg', run_rg)
+    rs = FakeResponder()
+    await handler(rs, 'word')
+    assert seen == [('word', cwd)]
+    assert rs.output == ['No matches.']

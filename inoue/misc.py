@@ -23,6 +23,7 @@ def parse_sort(arg: str) -> Iterable[int]:
 
 @command(public=True)
 def handle_sort(rs: Responder, arg: MessageArg):
+    '''Sorts a list of numbers'''
     if not arg:
         return rs.reply_cached('Usage: /sort 114 514 1919 810 ...')
     res = '\n'.join(str(x) for x in sorted(parse_sort(arg)))
@@ -31,6 +32,7 @@ def handle_sort(rs: Responder, arg: MessageArg):
 
 @command('fetch')
 def reply_file(rs: Responder, path: MessageArg):
+    '''Sends a file on the host'''
     if not path:
         return rs.reply_cached('Usage: /fetch <file path>')
 

@@ -12,8 +12,10 @@ from telegram import (
     BotCommandScopeDefault,
     User,
 )
+from telegram.constants import BotCommandLimit
 
 from bot import MessageArg, Responder, command, commands, escape
+from bot.text import shorten
 
 from .ctx import get_context
 from .db import db
@@ -30,6 +32,7 @@ except ImportError as e:
 
     @command(public=True)
     def handle_help(rs: Responder) -> Awaitable:  # pyright: ignore[reportRedeclaration]
+        '''Says hello to you'''
         return rs.reply_cached(f'Hello, {get_context().sender_name}!')
 
 
@@ -77,6 +80,7 @@ def dispatch_cmd(rs: Responder, depth: int = 0) -> Awaitable:
 
 @command
 async def handle_def(rs: Responder, arg: MessageArg, bot: Bot):
+    '''Defines, deletes or lists custom commands'''
     if not arg:
         cmds = []
         for name in db.iter_commands():
@@ -106,11 +110,14 @@ def set_commands(bot: Bot):
     public_cmds = []
 
     for name, route in commands.items():
-        cmds.append((name, name))
+        cmds.append(cmd := (name, route.description))
         if route.public or name == 'start':
-            public_cmds.append((name, name))
+            public_cmds.append(cmd)
 
-    cmds.extend((name, name) for name in db.iter_commands())
+    cmds.extend(
+        (name, shorten(db.get_command(name), BotCommandLimit.MAX_DESCRIPTION - 3))
+        for name in db.iter_commands()
+    )
 
     return asyncio.gather(
         bot.set_my_commands(public_cmds, BotCommandScopeDefault()),
@@ -143,11 +150,13 @@ def stats(me: User, header: str = ME) -> tuple[str, str]:
 
 @command
 async def handle_greet(rs: Responder, bot: Bot):
+    '''Shows a greeting and the database stats'''
     await rs.reply_cached(*stats(await bot.get_me()))
 
 
 @command
 def handle_start(rs: Responder):
+    '''Shows the help'''
     if (coro := rs.dispatch_start()) is not None:
         return coro
 
@@ -156,5 +165,6 @@ def handle_start(rs: Responder):
 
 @command(public=True)
 def handle_whoami(rs: Responder):
+    '''Shows your Telegram user info'''
     u = get_context().update.effective_user
     return rs.reply_cached(*pre_block(repr(u)))
