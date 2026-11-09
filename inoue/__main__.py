@@ -18,7 +18,7 @@ except RuntimeError:
 from bot import Responder, app, shorten
 
 from . import media, merge, misc, run  # noqa: F401
-from .ai import record
+from .ai import handle_reaction, record
 from .commands import handle_help
 from .ctx import Sender, use_context
 from .env import (
@@ -148,8 +148,26 @@ async def dispatch(update: Update, rs: Responder | None, sender: Sender | None, 
     elif (msg := update.guest_message) is not None:
         log.info('%s: guest message %s', src, shorten(msg.text))
         await handle_guest(_rs(), msg)
+    elif (reaction := update.message_reaction) is not None:
+        log.info('%s: reaction %s', src, reaction.message_id)
+        handle_reaction(reaction)
     else:
         log.warning('%s: unhandled: %s', src, update)
+
+
+# The updates that `dispatch` handles, where Telegram sends a reaction only when
+# the list names it.
+UPDATES = (
+    Update.MESSAGE,
+    Update.EDITED_MESSAGE,
+    Update.CHANNEL_POST,
+    Update.EDITED_CHANNEL_POST,
+    Update.CALLBACK_QUERY,
+    Update.INLINE_QUERY,
+    Update.CHOSEN_INLINE_RESULT,
+    Update.GUEST_MESSAGE,
+    Update.MESSAGE_REACTION,
+)
 
 
 class Handler(BaseHandler):
@@ -180,7 +198,7 @@ def main():
     log.info('Starting %s...', ME)
     get_lock()
     init_app()
-    app.run_polling()
+    app.run_polling(allowed_updates=UPDATES)
     log.info('%s is exiting.', ME)
     drop_lock()
 

@@ -168,7 +168,7 @@ async def test_send_takes_a_sticker_of_a_pack_by_its_number(
 
 async def test_react_takes_only_the_emoji_that_telegram_takes():
     react = AsyncMock()
-    handler = react_tool(42, react).handler
+    handler = react_tool(42, react, agents=False).handler
     result = await handler({'emoji': 'x'})
     assert result['is_error']
     assert '👍' in result['content'][0]['text']

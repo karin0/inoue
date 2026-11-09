@@ -1,5 +1,6 @@
 '''The tasks that the sessions of the private chat of `USER_ID` with the bot
-set for turns of their own, the texts that they send each other, and the quota that the turns
+set for turns of their own, the texts that they send each other, the reactions that
+wait for the turns of the agents that wrote their messages, and the quota that the turns
 without a message of `USER_ID` learn of.'''
 
 import asyncio
@@ -55,6 +56,10 @@ class Task:
     # The topic whose session set the task. A task for another topic is a text
     # that the tell tool sent, which waits in the task table until its turn runs.
     source: int
+    # The message that a reaction of the task is to, whose emoji the note holds.
+    # A reaction of `USER_ID` has its own topic as `source`, and that of another
+    # agent the topic of that agent.
+    message_id: int | None
 
     def fields(self) -> Fields:
         fields: Fields = {

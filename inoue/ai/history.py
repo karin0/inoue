@@ -187,6 +187,16 @@ def _agent(m: Message) -> int | None:
             return None
 
 
+def author(m: Message) -> int | None:
+    '''The agent that wrote `m`, which is the agent that a text of the tell tool
+    names, or the agent of the topic of another message of the bot.'''
+    if (agent := _agent(m)) is not None:
+        return agent
+    if m.forward_origin is None and m.from_user is not None and m.from_user.id == bot.bot.id:
+        return thread(m)
+    return None
+
+
 def describe(m: Message, text: str, found: Packs) -> Fields:
     '''`m` with the text `text`, whose sticker lies in a pack of `found`.'''
     sender = _sender(m)
@@ -266,6 +276,11 @@ async def _entries(rows: Iterable[str]) -> list[Fields]:
     return [_entry(m, found) for m in msgs]
 
 
+async def entry(m: Message) -> Fields:
+    '''`m` as the chat tool returns it.'''
+    return _entry(m, await packs_of((m,)))
+
+
 def _entry(m: Message, found: Packs) -> Fields:
     fields = describe(m, m.text or m.caption or '', found)
     fields['date'] = stamp(m.date)
@@ -277,6 +292,11 @@ def _entry(m: Message, found: Packs) -> Fields:
 def since(chat_id: int, thread_id: int, first: int) -> list[Message]:
     '''The recorded messages of the topic from the message `first` on.'''
     return [_load(data) for data in db.messages_from(chat_id, thread_id, first)]
+
+
+def recorded(message_id: int) -> Message | None:
+    '''The recorded message of the private chat of `USER_ID` with that id.'''
+    return None if (data := db.get_message(USER_ID, message_id)) is None else _load(data)
 
 
 def text_of(m: Message) -> str | None:

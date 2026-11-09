@@ -291,7 +291,16 @@ so that `USER_ID` sees where the turn comes from, and the turn carries the post
 as the message of another agent. `describe` reads the sender from the button, so
 the post keeps its sender wherever the chat tools show it, and shows its text as
 `note`, which the prompt leaves out of what instructs Claude. The text waits for
-its turn in the `AiTask` table like a task due at once. The
+its turn in the `AiTask` table like a task due at once. A reaction of `USER_ID`
+to a message of that chat starts a turn of the agent that wrote the message,
+which is the sender that the button names, or else the agent of the message's
+topic, and a reaction of an agent to a text of another agent starts a turn of
+that agent, so that the writer of a message learns how it was taken. Telegram
+gives a reaction without its topic, so inoue finds the message in the record of
+the chat. A reaction waits a few seconds in the `AiTask` table, where a newer
+reaction of the same sender to the same message replaces it, so that changing a
+reaction at once starts one turn, and the turn replies to the message when the
+message lies in its topic. The
 `AiTask` table keeps a task by the Unix time it falls due, so a change of the
 host's time zone moves no task, and a task that fell due while inoue was stopped
 runs once inoue starts. A session idle for most of the prompt cache's hour wakes
@@ -300,8 +309,8 @@ message, so the chat sees only what Claude writes and sends, and what it writes
 and sends replies to the post of another agent's text, or to no message, unless a
 text starts with `[[reply_to:<id>]]`. Claude Code asks a turn
 that ends without a text for one, so a text of only `[[silent]]` stays out of the
-chat. After each message of
-`USER_ID`, only a fixed number of wakes, and of tasks and texts that a turn
+chat. After each message or reaction of
+`USER_ID`, only a fixed number of wakes, and of tasks, texts and reactions that a turn
 without a message sets or sends, may run, where each counts once it is set, so a loop of
 turns that Claude keeps alive ends. The count and the wakes live in memory, and
 inoue restarts the count when it starts. A task that a turn about a message of

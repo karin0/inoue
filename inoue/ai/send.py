@@ -119,13 +119,20 @@ def send_tool(
     return send
 
 
+_AGENT_REACTION = (
+    ' A reaction to a message of another agent starts a turn of that agent, and in a '
+    'turn without a message of your owner it takes one of `turns_left`.'
+)
+
+
 def react_tool(
-    chat_id: int, react: Callable[[int | None, str | None], Awaitable[None]]
+    chat_id: int, react: Callable[[int | None, str | None], Awaitable[None]], *, agents: bool
 ) -> SdkMcpTool[ReactArgs]:
     @tool(
         'react',
         'React to a message of the chat by its `message_id`, or to the message of the turn '
-        'without it, with an `emoji`, or take your reaction away without one.',
+        'without it, with an `emoji`, or take your reaction away without one.'
+        + (_AGENT_REACTION if agents else ''),
         ReactArgs,
     )
     async def react_(args: ReactArgs) -> ToolResult:

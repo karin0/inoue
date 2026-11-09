@@ -39,6 +39,8 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    MessageReactionUpdated,
+    ReactionTypeEmoji,
     ReplyParameters,
 )
 from telegram.constants import ChatAction, ChatType, MessageLimit, ParseMode, ReactionEmoji
@@ -69,9 +71,12 @@ from .history import (
     AGENT_KEY,
     Record,
     agent_markup,
+    author,
     describe,
+    entry,
     link,
     packs_of,
+    recorded,
     reply,
     since,
     text_of,
@@ -149,6 +154,8 @@ SILENT = '[[silent]]'
 # Telegram sends each message of an album as its own update, so a turn answers
 # an album once this time passes without another of its messages.
 ALBUM_SECS = 1
+# A reaction waits this long for the one that replaces it.
+REACTION_SECS = 3
 
 
 def _guide(text: str) -> str:
@@ -200,13 +207,15 @@ as a photo.'''
 _UNATTENDED = f'''A turn may also come without a message of your owner: with the \
 `message` of another agent, or with an `event` that is `wake` when no turn has run for \
 {IDLE_SECS // 60} minutes, `task` when a `task` that you set with the schedule tool falls \
-due, `pre-compact` right before your context is compacted, or `fork` in a new agent that \
-you were copied into, whose `agent` is the id of the original. A `pre-compact` turn runs \
+due, `pre-compact` right before your context is compacted, `fork` in a new agent that \
+you were copied into, whose `agent` is the id of the original, or `reaction` when your \
+owner, or the agent whose id is `agent`, reacts with the emoji of `reaction` to `message`, \
+a message of your chat or a text that you sent another agent. A `pre-compact` turn runs \
 in a copy of this session that is discarded after the turn, and the compaction that \
 follows writes the summary. Its `instructions` are the `PRE-COMPACT.md` of your working \
 directory, when it exists. \
 `turns_left` counts the turns without a message that may still run before your owner \
-writes again, and each wake takes one. Such a turn also carries `quota` while the \
+writes or reacts again, and each wake takes one. Such a turn also carries `quota` while the \
 subscription that runs you has little quota left.'''
 
 _PRIVATE = f'''You are driving a Telegram bot that answers your owner in your private chat.
@@ -333,7 +342,7 @@ def _options(
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
     chat_tools += private
     if react is not None:
-        chat_tools.append(react_tool(chat_id, react))
+        chat_tools.append(react_tool(chat_id, react, agents=agent is not None))
     transcript = Transcript(session_id)
     hosted: dict[str, list[Tool]] = {
         shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, agent, shell_allowed)],
@@ -578,13 +587,17 @@ class Reply:
             await self._seen.wait_for(lambda: args in self._sends)
             self._sends.remove(args)
 
-    async def react(self, message_id: int | None, emoji: str | None):
-        '''Reacts to the message `message_id`, or to the one this reply answers,
-        with `emoji`, or takes the reaction away without it.'''
-        if message_id is None:
-            if self._answers is None:
-                raise ValueError('This turn answers no message, so give a `message_id`.')
-            message_id = self._answers
+    def target(self, message_id: int | None) -> int:
+        '''The message `message_id`, or the one this reply answers.'''
+        if message_id is not None:
+            return message_id
+        if self._answers is None:
+            raise ValueError('This turn answers no message, so give a `message_id`.')
+        return self._answers
+
+    async def react(self, message_id: int, emoji: str | None):
+        '''Reacts to the message `message_id` with `emoji`, or takes the reaction
+        away without it.'''
         await bot.set_message_reaction(self._chat_id, message_id, emoji)
         self._sent = True
 
@@ -893,6 +906,8 @@ class Session:
             self._options, self._prefix = self._configure(fork.session_id)
 
     async def run(self, task: Task):
+        if (message_id := task.message_id) is not None:
+            return await self._use(lambda client: self._reaction(client, task, message_id))
         if task.source == task.thread_id:
             return await self._use(
                 lambda client: self._unattended(client, {'event': 'task', 'task': task.fields()})
@@ -911,19 +926,47 @@ class Session:
             )
         )
 
+    async def _reaction(self, client: ClaudeSDKClient, task: Task, message_id: int):
+        '''Runs a turn about the reaction of `task` to the message `message_id`,
+        which replies to that message when it lies in this topic.'''
+        m = recorded(message_id)
+        fields: Fields = {
+            'event': 'reaction',
+            'reaction': task.note.split(),
+            'message': {'id': message_id}
+            if m is None
+            else (await self.known()).fold(await entry(m)),
+        }
+        answers = message_id if m is not None and thread(m) == self._key[1] else None
+        if task.source == task.thread_id:
+            await self._unattended(client, fields, answers, attended=True)
+        else:
+            await self._unattended(client, {**fields, 'agent': task.source}, answers)
+
     async def _unattended(
-        self, client: ClaudeSDKClient, fields: Fields, answers: int | None = None
+        self,
+        client: ClaudeSDKClient,
+        fields: Fields,
+        answers: int | None = None,
+        *,
+        attended: bool = False,
     ):
         '''Runs a turn without a message of `USER_ID` about the `event` or the
-        `message` of another agent in `fields`, whose id `answers` gives.'''
+        `message` of another agent in `fields`, whose id `answers` gives. An
+        `attended` turn is about a reaction of `USER_ID`, which counts as a
+        message of `USER_ID` for `turns_left`.'''
         log.info('ai: %s: %s, %d turns left', self._id, fields.get('event', 'message'), self._left)
-        prompt: Fields = {**fields, 'date': stamp(datetime.now()), 'turns_left': self._left}
-        if (q := quota.fields()) is not None:
-            prompt['quota'] = q
+        prompt: Fields = {**fields, 'date': stamp(datetime.now())}
+        if attended:
+            self._left = UNATTENDED_TURNS
+        else:
+            prompt['turns_left'] = self._left
+            if (q := quota.fields()) is not None:
+                prompt['quota'] = q
         reply = Reply(*self._key, answers)
         latest = db.last_message_id(*self._key) or 0
         await self._converse(
-            client, prompt, _Turn(reply, latest, allows_shell=True, attended=False)
+            client, prompt, _Turn(reply, latest, allows_shell=True, attended=attended)
         )
         await reply.finish()
 
@@ -985,8 +1028,24 @@ class Session:
     def _send_rich(self, args: Mapping[str, object], markdown: str) -> Awaitable[Message | None]:
         return self._current().reply.send_rich(args, markdown)
 
-    def _react(self, message_id: int | None, emoji: str | None) -> Awaitable[None]:
-        return self._current().reply.react(message_id, emoji)
+    async def _react(self, message_id: int | None, emoji: str | None):
+        '''Reacts as the react tool asks, and passes a reaction to the message of
+        another agent to that agent like a text of the tell tool.'''
+        turn = self._current()
+        message_id = turn.reply.target(message_id)
+        m = recorded(message_id) if self._key[0] == USER_ID else None
+        if (agent := None if m is None else author(m)) == self._key[1] or not _is_agent(agent):
+            agent = None
+        counts = agent is not None and emoji is not None and not turn.attended
+        if counts and not self._left:
+            raise ValueError('No turn without a message of your owner is left.')
+        await turn.reply.react(message_id, emoji)
+        if agent is not None:
+            if counts:
+                self._left -= 1
+            pass_reaction(
+                agent, message_id, self._key[1], emoji or '', unattended=not turn.attended
+            )
 
     def _answered(self) -> int:
         return self._current().latest
@@ -1006,12 +1065,14 @@ class Session:
             if not self._left:
                 raise ValueError('No turn without a message of your owner is left.')
             self._left -= 1
-        id = db.add_ai_task(thread_id, at, note, unattended, self._key[1])
-        _arm(Task(id, thread_id, at, note, unattended, self._key[1]), at)
+        id = db.add_ai_task(thread_id, at, note, unattended, self._key[1], None)
+        _arm(Task(id, thread_id, at, note, unattended, self._key[1], None), at)
         return id
 
     def tasks(self) -> list[Task]:
-        return [t for t in _tasks() if t.thread_id == t.source == self._key[1]]
+        return [
+            t for t in _tasks() if t.thread_id == t.source == self._key[1] and t.message_id is None
+        ]
 
     def cancel_task(self, id: int) -> bool:
         if not db.delete_ai_task(id, self._key[1]):
@@ -1264,6 +1325,37 @@ async def _due(task: Task):
         db.delete_ai_task(task.id, task.thread_id)
         raise
     db.delete_ai_task(task.id, task.thread_id)
+
+
+def pass_reaction(agent: int, message_id: int, source: int, emoji: str, *, unattended: bool):
+    '''Replaces the reaction of `source` to `message_id` that waits for the turn
+    of `agent` with `emoji`, or takes it away when `emoji` is empty. The turn
+    waits a while for a reaction that replaces this one.'''
+    for id in db.ai_reactions(agent, message_id, source):
+        # A reaction whose turn runs has no timer.
+        if (timer := _timers.pop(id, None)) is not None:
+            timer.cancel()
+            db.delete_ai_task(id, agent)
+    if emoji:
+        at = int(time.time()) + REACTION_SECS
+        id = db.add_ai_task(agent, at, emoji, unattended, source, message_id)
+        _arm(Task(id, agent, at, emoji, unattended, source, message_id), at)
+
+
+def handle_reaction(r: MessageReactionUpdated):
+    '''Passes the reaction of `USER_ID` to a message of its private chat with
+    the bot to the agent that wrote the message, or to the agent of its topic.'''
+    if CWD is None or r.chat.id != USER_ID or (m := recorded(r.message_id)) is None:
+        return
+    if (agent := author(m)) is None:
+        agent = thread(m)
+    if _is_agent(agent):
+        emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
+        pass_reaction(agent, r.message_id, agent, emoji, unattended=False)
+
+
+def _is_agent(thread_id: int | None) -> bool:
+    return thread_id is not None and db.get_ai_session(USER_ID, thread_id) is not None
 
 
 @callback_query(AGENT_KEY)
@@ -1553,7 +1645,11 @@ def _code(v: object) -> str:
 
 
 def _task_line(task: Task) -> str:
-    if task.source == task.thread_id:
+    if task.message_id is not None:
+        line = f'Reaction to {_code(task.message_id)}'
+        if task.source != task.thread_id:
+            line += f' from agent {_code(task.source)}'
+    elif task.source == task.thread_id:
         line = f'Task {_code(task.id)} at {_clock(task.at)}'
         # A task whose turn runs has no timer.
         if task.id not in _timers:

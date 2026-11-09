@@ -35,7 +35,9 @@ from telegram import (
     MessageOriginChannel,
     MessageOriginHiddenUser,
     MessageOriginUser,
+    MessageReactionUpdated,
     PhotoSize,
+    ReactionTypeEmoji,
     Sticker,
     StickerSet,
     User,
@@ -58,6 +60,7 @@ from inoue.ai.session import (
     handle_compact,
     handle_fork,
     handle_mode,
+    handle_reaction,
     handle_rewind,
     handle_session,
     handle_sessions,
@@ -1072,7 +1075,7 @@ async def test_a_turn_can_answer_with_a_reaction_alone(monkeypatch: pytest.Monke
     monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
     rs, msg = guest('a')
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
-    await reply.react(None, '👍')
+    await reply.react(reply.target(None), '👍')
     await reply.react(9, None)
     await reply.finish()
     assert [c.args for c in react.call_args_list] == [
@@ -1536,12 +1539,22 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
 
     due = int(time.time()) + 3600
     tasks = [
-        Task(db.add_ai_task(3, due, 'stretch ' * 10, False, 5), 3, due, 'stretch ' * 10, False, 5),
-        Task(db.add_ai_task(3, due, 'rest', True, 3), 3, due, 'rest', True, 3),
-        Task(db.add_ai_task(5, due, 'run', False, 5), 5, due, 'run', False, 5),
-        Task(db.add_ai_task(9, due, '<b>', False, 9), 9, due, '<b>', False, 9),
-        Task(db.add_ai_task(13, due, 'nap', False, 13), 13, due, 'nap', False, 13),
+        Task(
+            db.add_ai_task(3, due, 'stretch ' * 10, False, 5, None),
+            3,
+            due,
+            'stretch ' * 10,
+            False,
+            5,
+            None,
+        ),
+        Task(db.add_ai_task(3, due, 'rest', True, 3, None), 3, due, 'rest', True, 3, None),
+        Task(db.add_ai_task(5, due, 'run', False, 5, None), 5, due, 'run', False, 5, None),
+        Task(db.add_ai_task(9, due, '<b>', False, 9, None), 9, due, '<b>', False, 9, None),
+        Task(db.add_ai_task(13, due, 'nap', False, 13, None), 13, due, 'nap', False, 13, None),
     ]
+    db.add_ai_task(9, due, '👍', False, 9, 40)
+    db.add_ai_task(9, due, '🔥', True, 3, 41)
     for t in (tasks[0], tasks[1], tasks[3], tasks[4]):
         ai._arm(t, due)
     rs, msg = owner_chat('/sessions')
@@ -1573,7 +1586,9 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
         ),
         (
             f'Agent <code>9</code>: closed\n<code>closed</code>\n/ai/closed\n'
-            f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;'
+            f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;\n'
+            'Reaction to <code>40</code>: 👍\n'
+            'Reaction to <code>41</code> from agent <code>3</code>, unattended: 🔥'
         ),
         'Agent <code>11</code>: closed\n<code>started</code>\n/ai/started',
         (
@@ -2407,7 +2422,7 @@ async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
-    [(id, thread_id, due, note, by_bot, _)] = db.ai_tasks()
+    [(id, thread_id, due, note, by_bot, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot) == (0, 'stretch', False)
     assert ai.stamp(datetime.fromtimestamp(due, UTC)) == when
     timer = ai._timers[id]
@@ -2422,12 +2437,13 @@ async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
     assert timer.cancelled()
 
 
-async def test_the_schedule_tool_lists_no_text_that_another_agent_sent(
+async def test_the_schedule_tool_lists_no_text_that_another_agent_sent_or_reaction(
     monkeypatch: pytest.MonkeyPatch, schedule: Callable[[dict], Awaitable[dict]]
 ):
     later = int(time.time()) + 3600
-    db.add_ai_task(0, later, 'sent', False, 3)
-    mine = db.add_ai_task(0, later, 'mine', False, 0)
+    db.add_ai_task(0, later, 'sent', False, 3, None)
+    db.add_ai_task(0, later, '👍', False, 0, 40)
+    mine = db.add_ai_task(0, later, 'mine', False, 0, None)
     results: list[dict] = []
 
     async def hook(_: str):
@@ -2458,7 +2474,7 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     await owner('a')
     await settle()
     assert clients[0].texts == ['a', 'wake']
-    [(id, _, _, note, by_bot, _)] = db.ai_tasks()
+    [(id, _, _, note, by_bot, _, _)] = db.ai_tasks()
     assert (note, by_bot) == ('first', True)
     assert answers(results) == [
         (False, f'Set task {id}.'),
@@ -2484,7 +2500,7 @@ async def test_a_text_told_to_another_agent_runs_a_turn_there_as_a_message_of_th
     monkeypatch.setattr(FakeClient, 'hook', hook)
     before = int(time.time())
     await owner('a')
-    [(_, thread_id, due, note, by_bot, source)] = db.ai_tasks()
+    [(_, thread_id, due, note, by_bot, source, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source) == (3, 'hi', False, 0)
     assert before <= due <= time.time()
     assert answers(results) == [(False, 'Sent to agent 3.')]
@@ -2529,7 +2545,7 @@ async def test_tell_refuses_an_unknown_agent_and_its_own_and_takes_no_turn_then(
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
     await settle()
-    [(id, thread_id, _, note, by_bot, source)] = db.ai_tasks()
+    [(id, thread_id, _, note, by_bot, source, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source) == (0, 'mine', True, 0)
     assert answers(results) == [
         (True, 'No agent 4.'),
@@ -2570,7 +2586,7 @@ async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
     clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
 ):
     due = int(time.time()) - 60
-    id = db.add_ai_task(3, due, 'stretch', False, 3)
+    id = db.add_ai_task(3, due, 'stretch', False, 3, None)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -2602,9 +2618,9 @@ async def test_only_a_failed_task_of_the_owner_reaches_the_chat_with_or_without_
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     due = int(time.time()) - 60
-    noted = db.add_ai_task(0, due, 'fail', False, 0)
-    db.add_ai_task(0, due + 1, 'fail', True, 0)
-    blank = db.add_ai_task(0, due + 2, '', False, 0)
+    noted = db.add_ai_task(0, due, 'fail', False, 0, None)
+    db.add_ai_task(0, due + 1, 'fail', True, 0, None)
+    blank = db.add_ai_task(0, due + 2, '', False, 0, None)
     await ai.start()
     await spin()
     results = await asyncio.gather(*fired, return_exceptions=True)
@@ -2624,7 +2640,7 @@ async def test_a_task_of_the_owner_stays_when_its_note_fails_to_reach_the_chat(
     posts: AsyncMock, fired: list[asyncio.Task]
 ):
     posts.side_effect = TimeoutError
-    db.add_ai_task(0, int(time.time()) - 60, 'fail', False, 0)
+    db.add_ai_task(0, int(time.time()) - 60, 'fail', False, 0, None)
     await ai.start()
     await spin()
     with pytest.raises(TimeoutError):
@@ -2641,8 +2657,8 @@ async def test_a_task_runs_with_the_quota_while_the_quota_is_low(
     monkeypatch.setattr(ai.quota, '_fields', low := {'status': 'allowed_warning'})
     ai.quota.until = time.time() + 100
     due = int(time.time()) - 60
-    db.add_ai_task(0, due, 'unattended', True, 0)
-    db.add_ai_task(0, due, 'owned', False, 0)
+    db.add_ai_task(0, due, 'unattended', True, 0, None)
+    db.add_ai_task(0, due, 'owned', False, 0, None)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -2655,7 +2671,7 @@ async def test_a_task_runs_with_the_quota_while_the_quota_is_low(
 
 
 async def test_stop_cancels_the_timers_of_the_tasks():
-    db.add_ai_task(0, int(time.time()) + 3600, 'later', False, 0)
+    db.add_ai_task(0, int(time.time()) + 3600, 'later', False, 0, None)
     await ai.start()
     [timer] = ai._timers.values()
     await ai.stop()
@@ -2680,7 +2696,7 @@ async def test_a_turn_without_a_message_replies_to_no_message(posts: AsyncMock):
     media.send.assert_awaited_once_with(USER_ID, message_thread_id=3, reply_to=None)
 
     with pytest.raises(ValueError, match='message_id'):
-        await reply.react(None, '👍')
+        reply.target(None)
     await reply.finish()
 
 
@@ -2706,7 +2722,7 @@ async def test_a_turn_about_a_message_without_a_responder_replies_to_it(
     rich.assert_awaited_once_with(USER_ID, '# hi', message_thread_id=3, reply_to=9)
 
     monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
-    await reply.react(None, '👍')
+    await reply.react(reply.target(None), '👍')
     react.assert_awaited_once_with(USER_ID, 9, '👍')
     await reply.finish()
 
@@ -2907,3 +2923,223 @@ def test_a_rewind_leaves_a_topic_that_left_its_session():
     assert db.get_ai_session(USER_ID, 3) == ('new', '/ai', None)
     db.rewind_ai_session(USER_ID, 3, 'new', 'fork', 1)
     assert db.get_ai_session(USER_ID, 3) == ('fork', '/ai', 1)
+
+
+def told(id: int, agent: int, thread: int) -> TgMessage:
+    '''The post of a text that `agent` told the agent of `thread`.'''
+    return TgMessage.de_json(
+        {
+            **topic_message(id, f'from {agent}', BOT_SENDER, thread).to_dict(),
+            'reply_markup': agent_markup(agent).to_dict(),
+        },
+        None,
+    )
+
+
+def reacted(message_id: int, *emoji: str) -> MessageReactionUpdated:
+    '''The reaction of the owner to `message_id` with `emoji`.'''
+    return MessageReactionUpdated(
+        Chat(USER_ID, ChatType.PRIVATE),
+        message_id,
+        datetime.now(UTC),
+        (),
+        tuple(map(ReactionTypeEmoji, emoji)),
+        user=User(USER_ID, 'Host', is_bot=False),
+    )
+
+
+# The CLI names a transcript by a UUID.
+SID3 = str(uuid.uuid4())
+
+
+@pytest.fixture
+def agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    '''Agents 3 and 5, where topic 3 records an answer 50 of agent 3, a text 51
+    that agent 5 told it, a message 52 of the owner and another text 53 of agent
+    5, and topic 7 of no agent records a message 70 of the owner and 71 of the
+    bot.'''
+    monkeypatch.setattr(ai, 'mtproto', None)
+    monkeypatch.setattr(ai.bot.bot, 'id', 7)
+    db.add_ai_session(USER_ID, 3, SID3, cast('str', ai.CWD))
+    db.add_ai_session(USER_ID, 5, str(uuid.uuid4()), cast('str', ai.CWD))
+    for m in (
+        topic_message(50, 'A', BOT_SENDER, 3),
+        told(51, 5, 3),
+        topic_message(52, 'b', SENDER, 3),
+        told(53, 5, 3),
+        topic_message(70, 'c', SENDER, 7),
+        topic_message(71, 'C', BOT_SENDER, 7),
+    ):
+        record(m)
+
+
+@pytest.mark.usefixtures('agents')
+@pytest.mark.parametrize(
+    ('message_id', 'agent', 'replies', 'message'),
+    [
+        (50, 3, 50, {'id': 50, 'from': {'name': 'Bot', 'role': 'bot'}, 'text': 'A'}),
+        (
+            51,
+            5,
+            None,
+            {'id': 51, 'from': {'name': 'Bot', 'role': 'bot', 'agent': 5}, 'note': 'from 5'},
+        ),
+        (52, 3, 52, {'id': 52}),
+    ],
+)
+async def test_a_reaction_of_the_owner_runs_a_turn_of_the_agent_that_wrote_the_message(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+    message_id: int,
+    agent: int,
+    replies: int | None,
+    message: dict[str, object],
+):
+    monkeypatch.setattr(ai, 'REACTION_SECS', 0)
+    # The context of agent 3 holds the message of the owner.
+    transcript(tmp_path, cast('str', ai.CWD), SID3, ('user', prompt_of(52, 'b')))
+    session = ai._load((USER_ID, agent), guest=False)
+    session._left = 0
+    handle_reaction(reacted(message_id, '👍', '🔥'))
+    [(_, thread_id, _, note, by_bot, source, reaction_to)] = db.ai_tasks()
+    assert (thread_id, note, by_bot, source, reaction_to) == (
+        agent,
+        '👍 🔥',
+        False,
+        agent,
+        message_id,
+    )
+
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[0])
+    assert prompt['event'] == 'reaction'
+    assert prompt['reaction'] == ['👍', '🔥']
+    assert {k: v for k, v in cast('dict', prompt['message']).items() if k != 'date'} == message
+    assert 'turns_left' not in prompt
+    assert 'agent' not in prompt
+    assert session.left == ai.UNATTENDED_TURNS
+    answered = posts.await_args
+    assert answered is not None
+    assert answered.kwargs['message_thread_id'] == agent
+    assert getattr(answered.kwargs.get('reply_parameters'), 'message_id', None) == replies
+    assert db.ai_tasks() == []
+
+
+@pytest.mark.usefixtures('agents')
+async def test_a_reaction_of_the_owner_waits_for_the_one_that_replaces_it():
+    handle_reaction(reacted(52, '👍'))
+    [(first, *_)] = db.ai_tasks()
+    timer = ai._timers[first]
+    handle_reaction(reacted(52, '🔥'))
+    [(second, _, _, note, *_)] = db.ai_tasks()
+    assert note == '🔥'
+    assert timer.cancelled()
+    assert list(ai._timers) == [second]
+    handle_reaction(reacted(52))
+    assert db.ai_tasks() == []
+    assert ai._timers == {}
+
+
+@pytest.mark.usefixtures('agents')
+@pytest.mark.parametrize(
+    ('update', 'chat_id'),
+    [
+        (reacted(70, '👍'), USER_ID),
+        (reacted(71, '👍'), USER_ID),
+        (reacted(99, '👍'), USER_ID),
+        (reacted(52, '👍'), CHAT_ID),
+    ],
+)
+async def test_a_reaction_outside_the_recorded_topics_of_agents_runs_no_turn(
+    update: MessageReactionUpdated, chat_id: int
+):
+    update = MessageReactionUpdated(
+        Chat(chat_id, ChatType.PRIVATE), update.message_id, update.date, (), update.new_reaction
+    )
+    handle_reaction(update)
+    assert db.ai_tasks() == []
+    assert db.get_ai_session(USER_ID, 7) is None
+
+
+@pytest.fixture
+def reacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[int, Callable[[int | None, str | None], Awaitable[None]]]:
+    '''The react callback of the session of each topic of the private chat.'''
+    reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]] = {}
+
+    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+        reacts[cast('int', args[13])] = cast(
+            'Callable[[int | None, str | None], Awaitable[None]]', args[8]
+        )
+        return fake_options(*args)
+
+    monkeypatch.setattr(ai, '_options', options)
+    return reacts
+
+
+@pytest.mark.usefixtures('agents')
+async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+    reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]],
+):
+    monkeypatch.setattr(ai, 'REACTION_SECS', 0)
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', set_reaction := AsyncMock())
+
+    async def hook(text: str):
+        if text == 'a':
+            for id in (50, 52, 71, 51):
+                await reacts[3](id, '👍')
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await handle_ai(*owner_chat('a', 3), 'a')
+    [(_, thread_id, _, note, by_bot, source, reaction_to)] = db.ai_tasks()
+    assert (thread_id, note, by_bot, source, reaction_to) == (5, '👍', False, 3, 51)
+    assert [c.args for c in set_reaction.await_args_list] == [
+        (USER_ID, id, '👍') for id in (50, 52, 71, 51)
+    ]
+
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[1])
+    assert (prompt['event'], prompt['agent'], prompt['reaction']) == ('reaction', 3, ['👍'])
+    assert prompt['turns_left'] == ai.UNATTENDED_TURNS
+    assert cast('dict', prompt['message'])['note'] == 'from 5'
+    assert db.ai_tasks() == []
+
+
+@pytest.mark.usefixtures('agents')
+async def test_a_reaction_of_an_agent_without_a_message_takes_a_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]],
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    monkeypatch.setattr(ai, 'REACTION_SECS', 3600)
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', set_reaction := AsyncMock())
+    errors: list[str] = []
+
+    async def hook(text: str):
+        if text == 'wake' and not errors:
+            await reacts[3](51, '👍')
+            try:
+                await reacts[3](53, '👍')
+            except ValueError as e:
+                errors.append(str(e))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await handle_ai(*owner_chat('a', 3), 'a')
+    await settle()
+    assert errors == ['No turn without a message of your owner is left.']
+    [(_, thread_id, _, note, by_bot, source, reaction_to)] = db.ai_tasks()
+    assert (thread_id, note, by_bot, source, reaction_to) == (5, '👍', True, 3, 51)
+    set_reaction.assert_awaited_once_with(USER_ID, 51, '👍')

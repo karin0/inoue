@@ -98,7 +98,8 @@ class DataStore:
                     at         INTEGER NOT NULL,
                     note       TEXT    NOT NULL,
                     unattended INTEGER NOT NULL,
-                    source     INTEGER NOT NULL
+                    source     INTEGER NOT NULL,
+                    message_id INTEGER
                 );
 
                 CREATE TABLE IF NOT EXISTS Message (
@@ -504,22 +505,42 @@ class DataStore:
             ).fetchall()
         )
 
-    def add_ai_task(self, thread_id: int, at: int, note: str, unattended: bool, source: int) -> int:
+    def add_ai_task(
+        self,
+        thread_id: int,
+        at: int,
+        note: str,
+        unattended: bool,
+        source: int,
+        message_id: int | None,
+    ) -> int:
         with self.conn:
             r = self.conn.execute(
-                'INSERT INTO AiTask (thread_id, at, note, unattended, source) '
-                'VALUES (?, ?, ?, ?, ?) RETURNING id;',
-                (thread_id, at, note, unattended, source),
+                'INSERT INTO AiTask (thread_id, at, note, unattended, source, message_id) '
+                'VALUES (?, ?, ?, ?, ?, ?) RETURNING id;',
+                (thread_id, at, note, unattended, source, message_id),
             )
             return r.fetchone()[0]
 
-    def ai_tasks(self) -> list[tuple[int, int, int, str, bool, int]]:
-        '''The id, topic, time, note, whether an unattended turn set it, and
-        the topic that set it, of each task, earliest first.'''
+    def ai_tasks(self) -> list[tuple[int, int, int, str, bool, int, int | None]]:
+        '''The id, topic, time, note, whether an unattended turn set it, the
+        topic that set it, and the message of its reaction, of each task,
+        earliest first.'''
         return [
-            (id, thread_id, at, note, bool(unattended), source)
-            for id, thread_id, at, note, unattended, source in self.conn.execute(
-                'SELECT id, thread_id, at, note, unattended, source FROM AiTask ORDER BY at, id;'
+            (id, thread_id, at, note, bool(unattended), source, message_id)
+            for id, thread_id, at, note, unattended, source, message_id in self.conn.execute(
+                'SELECT id, thread_id, at, note, unattended, source, message_id FROM AiTask '
+                'ORDER BY at, id;'
+            )
+        ]
+
+    def ai_reactions(self, thread_id: int, message_id: int, source: int) -> list[int]:
+        '''The ids of the reactions of `source` to `message_id` for the topic.'''
+        return [
+            id
+            for (id,) in self.conn.execute(
+                'SELECT id FROM AiTask WHERE thread_id = ? AND message_id = ? AND source = ?;',
+                (thread_id, message_id, source),
             )
         ]
 
