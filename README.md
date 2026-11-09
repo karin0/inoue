@@ -186,9 +186,10 @@ or closes, and its tasks and the texts that wait for it. Its buttons stop an
 open session, interrupting its turn and closing it until its next turn, and
 wake an agent at once, which shows what it does while `USER_ID` is away without
 a message of `USER_ID` in its topic.
-The session runs in Claude Code's restricted mode, which loads no
-settings or `CLAUDE.md` file by itself, and inoue passes it the settings file
-of `AI_SETTINGS`, whose hooks can record the session for `USER_ID` to audit. Its tools search and fetch the web, read and search the
+The session runs in Claude Code's restricted mode, which loads by itself
+only the managed settings of the host and no `CLAUDE.md` file, and inoue passes
+it the settings file of `AI_SETTINGS`. The hooks of either can record the
+session for `USER_ID` to audit. Its tools search and fetch the web, read and search the
 chat, read files with Claude Code's Read tool, write files with its Write and
 Edit tools, and run commands through
 `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
