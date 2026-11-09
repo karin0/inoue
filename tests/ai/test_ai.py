@@ -1145,6 +1145,10 @@ def test_claude_code_gets_the_ai_env(monkeypatch: pytest.MonkeyPatch):
     assert ai._cli_options('/ai').env == {'GIT_CONFIG_GLOBAL': '/app/gitconfig'}
 
 
+def test_every_claude_code_runs_in_a_mode_that_restricted_mode_takes():
+    assert ai._cli_options('/ai').permission_mode == 'dontAsk'
+
+
 def test_claude_code_gets_the_settings_of_the_deployment(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, 'SETTINGS', '/app/settings.json')
     assert ai._cli_options('/ai/chats/42').settings == '/app/settings.json'

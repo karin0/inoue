@@ -351,7 +351,6 @@ def _options(
         mcp_servers=servers,
         strict_mcp_config=True,
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
-        permission_mode='dontAsk',
         include_partial_messages=True,
         hooks={
             'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
@@ -377,6 +376,9 @@ def _cli_options(cwd: str) -> ClaudeAgentOptions:
         # would find by itself, and keeps the settings passed here.
         settings=SETTINGS,
         extra_args={'restricted': None},
+        # `--restricted` refuses to start in some modes, such as the
+        # `bypassPermissions` that a managed settings file may make the default.
+        permission_mode='dontAsk',
         env=dict(AI_ENV),
     )
 
