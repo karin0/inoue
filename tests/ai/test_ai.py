@@ -1479,8 +1479,11 @@ async def test_the_quota_keeps_only_the_usage_lines(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     cli = tmp_path / 'claude'
+    # Like the CLI, which refuses `--restricted` in the mode that a managed
+    # settings file may make the default.
     cli.write_text(
-        "#!/bin/sh\nprintf 'Plan\\n\\nCurrent session: 17%% used\\nCurrent week: 3%% used\\n"
+        '#!/bin/sh\ncase "$*" in *"--permission-mode dontAsk"*) ;; *) exit 1;; esac\n'
+        "printf 'Plan\\n\\nCurrent session: 17%% used\\nCurrent week: 3%% used\\n"
         "\\n  30%%  Trim ~/x/CLAUDE.md\\n'\n"
     )
     cli.chmod(0o755)

@@ -1780,6 +1780,8 @@ async def _quota() -> str:
         '-p',
         '/usage',
         '--restricted',
+        '--permission-mode',
+        'dontAsk',
         '--no-session-persistence',
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
