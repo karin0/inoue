@@ -203,8 +203,8 @@ the send tool sends reach the chat at once as a message of their own. Each of th
 replies to the message of the turn, and a text that starts with `[[reply_to:<id>]]` \
 replies to the message with that id instead. `{SILENT}` as an answer sends no message.'''
 _INLINE_REPLY = '''Your answer is one inline message under your owner's message, which \
-joins every text that you write and carries at most one media, where a sticker appears \
-as a photo.'''
+joins every text that you write as plain text and carries at most one media, where a \
+sticker appears as a photo.'''
 
 _UNATTENDED = f'''A turn may also come without a message of your owner: with the \
 `message` of another agent, or with an `event` that is `wake` when no turn has run for \
@@ -576,7 +576,7 @@ class Reply:
                 reply_to=self._answers,
             )
         elif not o.rs.takes_rich():
-            raise ValueError('This answer is one inline message, which cannot be rich.')
+            raise ValueError('This answer is one inline message of plain text.')
         else:
             sent = (await o.rs.reply_rich(markdown)).get_message()
         self._sent = True
