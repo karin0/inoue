@@ -38,6 +38,7 @@ from bot import (
     VoicePayload,
     command,
     create_task,
+    disabled_button,
 )
 
 from .ctx import get_context
@@ -509,9 +510,7 @@ def _article(kind: str, url: str, text: str) -> InlineQueryResultArticle:
         id='yt_' + kind,
         title=LABEL[kind],
         input_message_content=InputTextMessageContent(url),
-        reply_markup=InlineKeyboardMarkup.from_button(
-            InlineKeyboardButton(text, callback_data='noop')
-        ),
+        reply_markup=InlineKeyboardMarkup.from_button(disabled_button(text)),
     )
 
 

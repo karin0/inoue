@@ -110,11 +110,11 @@ async def test_edge_sections_disable_their_outward_button(
     prev_btn, _, next_btn = rs.handle.edits[-1][2].inline_keyboard[0]
     assert prev_btn.text == 'Prev'
     assert next_btn.text == ' '
-    assert next_btn.callback_data == 'noop'
+    assert next_btn.api_kwargs == {'disabled': {}}
 
     await do_show(rs, 0, 0, 1, None)
     assert len(rs.handle.edits) == 2
     prev_btn, _, next_btn = rs.handle.edits[-1][2].inline_keyboard[0]
     assert prev_btn.text == ' '
-    assert prev_btn.callback_data == 'noop'
+    assert prev_btn.api_kwargs == {'disabled': {}}
     assert next_btn.text == 'Next'

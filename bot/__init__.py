@@ -1,4 +1,5 @@
 from .app import UPLOAD_LIMIT, app, bot, create_task
+from .button import disabled_button
 from .dispatch import (
     CallbackData,
     MessageArg,
@@ -34,6 +35,7 @@ __all__ = [
     'create_task',
     'Responder',
     'send_rich',
+    'disabled_button',
     'EditHandle',
     'escape',
     'html_escape',

@@ -257,7 +257,7 @@ async def handle_guest(rs: Responder, msg: Message):
 
 async def handle_callback_query(rs: Responder | None, query: CallbackQuery):
     log.debug('inline callback: %r', query)
-    if not (data := query.data) or data == 'noop':
+    if not (data := query.data):
         return await query.answer()
 
     try:

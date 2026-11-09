@@ -16,6 +16,7 @@ from bot import (
     Responder,
     callback_query,
     command,
+    disabled_button,
     escape,
     start,
     truncate_text,
@@ -244,12 +245,12 @@ def do_show(rs: Responder, i: int, j: int, k: int | None, alt_off: int | None):
             parse_mode = 'MarkdownV2'
 
     prev_btn = (
-        InlineKeyboardButton(text=' ', callback_data='noop')
+        disabled_button(' ')
         if sect.end >= file_size
         else InlineKeyboardButton(text='Prev', callback_data=f'rg_show_{i}_{j}_{sect.prev_offset}')
     )
     next_btn = (
-        InlineKeyboardButton(text=' ', callback_data='noop')
+        disabled_button(' ')
         if sect.start <= 0
         else InlineKeyboardButton(text='Next', callback_data=f'rg_show_{i}_{j}_{sect.next_offset}')
     )
@@ -369,7 +370,7 @@ def render_page(query: RGQuery, idx: int, page_num: int = 0) -> str:
     return result
 
 
-def button(text: str, callback_data: str = 'noop') -> InlineKeyboardButton:
+def button(text: str, callback_data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=callback_data)
 
 
@@ -419,14 +420,14 @@ def render_query_menu(
         if page_num > 0:
             row.append(button('Prev', f'rg_page_{idx}_{page_num - 1}'))
         else:
-            row.append(button(' '))
+            row.append(disabled_button(' '))
 
         row.append(button(f'{total} / {query.match_cnt} ({page_num})', f'rg_list_{idx}'))
 
         if total < query.match_cnt:
             row.append(button('Next', f'rg_page_{idx}_{page_num + 1}'))
         else:
-            row.append(button(' '))
+            row.append(disabled_button(' '))
 
         markup = InlineKeyboardMarkup.from_row(row)
     else:
