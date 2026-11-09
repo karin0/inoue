@@ -268,7 +268,8 @@ the replies to it. Since what Claude reads there can steer what it posts as
 `USER_ID`, the session reaches a chat, or one topic of it, only after `USER_ID`
 allows it with a button that the bot sends when Claude first asks for it. The
 `AiGrant` table keeps each grant until `USER_ID` revokes it with the button that
-replaces the first one, or until the session ends with `/clear`. Only the
+replaces the first one or with the button of the grant in `/grants`, which lists
+the grants of every agent, or until the session ends with `/clear`. Only the
 buttons show the answer, and the text stays the request, since Claude reads the
 request in the record of the chat and could take an answer there for the state
 of its grant. The other chats lack these tools, since their members could read

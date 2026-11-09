@@ -1,15 +1,21 @@
 '''The tools that read and post in other chats as `USER_ID` over MTProto, in the
-chats and topics that `USER_ID` grants to a session, each with a button.'''
+chats and topics that `USER_ID` grants to a session, each with a button, and
+`/grants`, which lists the grants of every session.'''
 
 import asyncio
+import html
 import itertools
 import json
 
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
+import telegram
+
 from claude_agent_sdk import tool
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ParseMode
+from telethon.errors import RPCError
 from telethon.events import MessageEdited, NewMessage, UserUpdate
 from telethon.tl.functions.messages import GetForumTopicsRequest, SearchRequest
 from telethon.tl.types import (
@@ -22,14 +28,14 @@ from telethon.tl.types import (
 )
 from telethon.utils import get_display_name, get_peer_id
 
-from bot import bot, callback_query
+from bot import Responder, bot, callback_query, command
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.log import log
 from inoue.text import tilde, visible
 
 from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult, stamp
-from .mtproto import CHUNK, topic_of
+from .mtproto import CHUNK, mtproto, topic_of
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -92,6 +98,66 @@ def _forum(entity: object) -> bool:
             return False
 
 
+def _name(chat_id: int, entity: object | None, topic: int) -> str:
+    '''The name of the topic of the chat that a grant covers, where topic 0 is
+    the whole chat, and `entity` is the chat or None when it is unknown.'''
+    if entity is None:
+        name = str(chat_id)
+    else:
+        name = visible(get_display_name(entity))
+        if username := getattr(entity, 'username', None):
+            name += f' (@{username})'
+    if topic == GENERAL:
+        return f'{name}, the General topic'
+    if topic:
+        return f'{name}, topic {topic}'
+    return f'{name}, all of its topics' if _forum(entity) else name
+
+
+async def _entity(chat_id: int) -> object | None:
+    if mtproto is None:
+        return None
+    try:
+        return await mtproto.client.get_entity(await mtproto.entity(chat_id))
+    except ValueError, RPCError:
+        log.warning('ai: grants: no chat %d', chat_id, exc_info=True)
+        return None
+
+
+async def _grants() -> tuple[str, InlineKeyboardMarkup]:
+    '''The text of `/grants` in HTML, with a button that revokes each grant.'''
+    grants = db.ai_grants()
+    ids = list({chat_id: None for _, _, chat_id, _ in grants})
+    chats = dict(zip(ids, await asyncio.gather(*map(_entity, ids)), strict=True))
+    blocks: dict[int, list[str]] = {}
+    rows: list[list[InlineKeyboardButton]] = []
+    for id, thread_id, chat_id, topic in grants:
+        name = html.escape(_name(chat_id, chats[chat_id], topic))
+        blocks.setdefault(thread_id, [f'Agent <code>{thread_id}</code>']).append(
+            f'<code>{id}</code> {name}'
+        )
+        rows.append([InlineKeyboardButton(f'Revoke {id}', callback_data=f'grants_{id}')])
+    text = '\n\n'.join('\n'.join(lines) for lines in blocks.values()) or 'No grant.'
+    return text, InlineKeyboardMarkup(rows)
+
+
+@command
+async def handle_grants(rs: Responder, msg: telegram.Message):
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat lists the grants.')
+    text, markup = await _grants()
+    await rs.reply_cached(text, ParseMode.HTML, markup)
+
+
+@callback_query('grants')
+async def handle_revoke(rs: Responder, query: CallbackQuery, id: int):
+    db.delete_ai_grant(id)
+    text, markup = await _grants()
+    if (handle := rs.as_edit_handle()) is not None:
+        await handle.edit(text, ParseMode.HTML, markup, allow_not_modified=True)
+    await query.answer()
+
+
 @callback_query('grant')
 async def handle_grant(query: CallbackQuery, action: str, n: int):
     match action:
@@ -124,16 +190,7 @@ class Peers:
         chat_id = get_peer_id(peer)
         if db.has_ai_grant(self._thread_id, chat_id, topic):
             return
-        entity = await self._mtproto.client.get_entity(peer)
-        name = visible(get_display_name(entity))
-        if username := getattr(entity, 'username', None):
-            name += f' (@{username})'
-        if topic == GENERAL:
-            name += ', the General topic'
-        elif topic:
-            name += f', topic {topic}'
-        elif _forum(entity):
-            name += ', all of its topics'
+        name = _name(chat_id, await self._mtproto.client.get_entity(peer), topic)
         text = f'{bot.bot.first_name} asks to read and post as you in {name}.'
         n = next(_numbers)
         _requests[n] = answer = asyncio.get_running_loop().create_future()

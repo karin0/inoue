@@ -413,6 +413,13 @@ class DataStore:
             )
             return r.fetchone()[0]
 
+    def ai_grants(self) -> list[tuple[int, int, int, int]]:
+        '''The id, the topic of the session, the chat and the topic of the chat
+        of each grant, by the topic of the session.'''
+        return self.conn.execute(
+            'SELECT id, thread_id, chat_id, topic_id FROM AiGrant ORDER BY thread_id, id;'
+        ).fetchall()
+
     def copy_ai_grants(self, source: int, thread_id: int):
         with self.conn:
             self.conn.execute(

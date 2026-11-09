@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from telegram import Message
+from telegram import InlineKeyboardMarkup, Message
 from telethon import events
 from telethon.tl import patched
 from telethon.tl.functions.messages import GetForumTopicsRequest, SearchRequest
@@ -29,6 +29,8 @@ from telethon.tl.types.messages import ForumTopics, Messages
 
 from inoue.ai import chat_tools, mtproto, peers
 from inoue.db import db
+from inoue.env import USER_ID
+from tests.fakes import FakeResponder
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -511,3 +513,91 @@ async def test_a_post_in_a_topic_replies_only_within_it(
         with pytest.raises(ValueError, match='outside topic 5'):
             await post
         client.send_message.assert_not_called()
+
+
+@pytest.fixture
+def lookups(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    '''The client that `/grants` looks up the chats 9 and 8, a forum, with, which
+    knows no other chat. The other grants of the shared database are cleared.'''
+    with db.conn:
+        db.conn.execute('DELETE FROM AiGrant;')
+    chats = {
+        9: User(9, first_name='A&B', username='over_bot'),
+        8: User(8, first_name='Forum', bot_forum_view=True),
+    }
+
+    async def input_entity(id: int) -> int:
+        if id not in chats:
+            raise ValueError(id)
+        return id
+
+    reader = object.__new__(mtproto.Mtproto)
+    reader.client = client = MagicMock(
+        get_input_entity=AsyncMock(side_effect=input_entity),
+        get_entity=AsyncMock(side_effect=chats.__getitem__),
+        get_dialogs=AsyncMock(),
+    )
+    monkeypatch.setattr(peers, 'mtproto', reader)
+    return client
+
+
+def chat(chat_id: int = USER_ID) -> FakeResponder:
+    rs = FakeResponder('/grants')
+    # `FakeResponder` wraps a `MagicMock` specced as a `Message`.
+    cast('MagicMock', rs.get_message()).chat_id = chat_id
+    return rs
+
+
+async def test_grants_lists_each_grant_by_agent_with_a_button_to_revoke_it(
+    lookups: MagicMock, caplog: pytest.LogCaptureFixture
+):
+    ids = [db.add_ai_grant(3, 9, 0), db.add_ai_grant(3, 8, 5)]
+    ids += [db.add_ai_grant(4, 8, 0), db.add_ai_grant(4, 7, peers.GENERAL)]
+    rs = chat()
+    await peers.handle_grants(rs, rs.get_message())
+    [(text, mode, markup)] = rs.replies
+    assert mode == 'HTML'
+    assert str(text).split('\n\n') == [
+        (
+            f'Agent <code>3</code>\n<code>{ids[0]}</code> A&amp;B (@over_bot)\n'
+            f'<code>{ids[1]}</code> Forum, topic 5'
+        ),
+        (
+            f'Agent <code>4</code>\n<code>{ids[2]}</code> Forum, all of its topics\n'
+            f'<code>{ids[3]}</code> 7, the General topic'
+        ),
+    ]
+    assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
+        [(f'Revoke {id}', f'grants_{id}')] for id in ids
+    ]
+    assert lookups.get_entity.await_count == 2
+    assert [r.getMessage() for r in caplog.records] == ['ai: grants: no chat 7']
+
+
+async def test_the_revoke_button_of_grants_revokes_its_grant_and_shows_the_rest(
+    lookups: MagicMock,
+):
+    revoked, kept = db.add_ai_grant(3, 9, 0), db.add_ai_grant(3, 9, 5)
+    rs = MagicMock()
+    rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())
+    query = MagicMock(answer=AsyncMock())
+    await peers.handle_revoke(rs, query, revoked)
+    assert not db.has_ai_grant(3, 9, 6)
+    assert db.has_ai_grant(3, 9, 5)
+    [call] = handle.edit.await_args_list
+    assert call.args[0] == f'Agent <code>3</code>\n<code>{kept}</code> A&amp;B (@over_bot), topic 5'
+    [[button]] = call.args[2].inline_keyboard
+    assert button.callback_data == f'grants_{kept}'
+    query.answer.assert_awaited_once_with()
+
+
+async def test_grants_lists_only_in_the_private_chat(lookups: MagicMock):
+    db.add_ai_grant(3, 9, 0)
+    rs = chat(0)
+    await peers.handle_grants(rs, rs.get_message())
+    assert rs.replies == [('Only the private chat lists the grants.', None, None)]
+    with db.conn:
+        db.conn.execute('DELETE FROM AiGrant;')
+    rs = chat()
+    await peers.handle_grants(rs, rs.get_message())
+    assert rs.replies == [('No grant.', 'HTML', InlineKeyboardMarkup([]))]
