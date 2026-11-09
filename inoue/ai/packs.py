@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import io
 import json
+import time
 
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
@@ -18,7 +20,8 @@ from inoue.db import db
 from inoue.log import log
 from inoue.text import visible
 
-from .chat_tools import IMAGE_SIDE, ToolResult, error, image
+from .agents import agent_id
+from .chat_tools import IMAGE_SIDE, ToolResult, error, image, stamp
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -71,13 +74,30 @@ async def fetch(names: Iterable[str]) -> dict[str, StickerSet | None]:
     return dict(zip(unique, await asyncio.gather(*map(pack, unique)), strict=True))
 
 
+def _note(agent: int | None, at: int | None, text: str) -> Fields:
+    '''A note with the id of the agent that wrote it, which is None when the
+    author is unknown.'''
+    note: Fields = {'agent': None if agent is None else agent_id(agent)}
+    if at is not None:
+        note['at'] = stamp(datetime.fromtimestamp(at))
+    note['note'] = text
+    return note
+
+
+def _notes(file_unique_ids: Iterable[str]) -> dict[str, list[Fields]]:
+    return {
+        unique_id: [_note(*n) for n in notes]
+        for unique_id, notes in db.ai_sticker_notes_of(file_unique_ids).items()
+    }
+
+
 def place(name: str, number: int | None, unique_id: str | None) -> Fields:
     '''The address of the sticker numbered `number` in the pack `name`, or the
-    pack alone without the number, with the note of the sticker whose unique id
+    pack alone without the number, with the notes of the sticker whose unique id
     is `unique_id`.'''
     fields: Fields = {'sticker': f'{name}/{number}'} if number is not None else {'pack': name}
-    if unique_id is not None and (note := db.ai_sticker_notes_of((unique_id,)).get(unique_id)):
-        fields['note'] = note
+    if unique_id is not None and (notes := _notes((unique_id,)).get(unique_id)):
+        fields['notes'] = notes
     return fields
 
 
@@ -130,12 +150,12 @@ async def _grid_of(cwd: str, s: StickerSet) -> bytes:
 
 
 async def _show(cwd: str, s: StickerSet, *, grid: bool) -> ToolResult:
-    notes = db.ai_sticker_notes_of(x.file_unique_id for x in s.stickers)
+    notes = _notes(x.file_unique_id for x in s.stickers)
     entries: list[Fields] = []
     for i, x in enumerate(s.stickers):
         entry: Fields = {'number': i, 'emoji': x.emoji}
-        if (note := notes.get(x.file_unique_id)) is not None:
-            entry['note'] = note
+        if (n := notes.get(x.file_unique_id)) is not None:
+            entry['notes'] = n
         entries.append(entry)
     listing = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
     content = [{'type': 'text', 'text': json.dumps(listing, ensure_ascii=False)}]
@@ -164,23 +184,27 @@ async def _noted(query: str) -> ToolResult:
         except TelegramError as e:
             return e
 
-    names = list({name: None for _, name, _ in notes})
+    names = list({name: None for _, name, *_ in notes})
     packs = dict(zip(names, await asyncio.gather(*map(pack, names)), strict=True))
     entries: list[Fields] = []
-    for unique_id, name, note in notes:
+    for unique_id, name, agent, at, text in notes:
+        note = _note(agent, at, text)
         match packs[name]:
             case TelegramError() as e:
-                entries.append({'pack': name, 'note': note, 'error': str(e)})
+                entries.append({'pack': name, **note, 'error': str(e)})
             case s:
                 found = [(i, x) for i, x in enumerate(s.stickers) if x.file_unique_id == unique_id]
                 if not found:
-                    entries.append({'pack': name, 'note': note, 'error': 'gone from its pack'})
+                    entries.append({'pack': name, **note, 'error': 'gone from its pack'})
                 for i, x in found:
-                    entries.append({'sticker': f'{s.name}/{i}', 'emoji': x.emoji, 'note': note})
+                    entries.append({'sticker': f'{s.name}/{i}', 'emoji': x.emoji, **note})
     return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
 
-def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]:
+def stickers_tool(cwd: str, history: History | None, agent: int | None) -> SdkMcpTool[StickersArgs]:
+    '''The stickers tool, whose notes `agent` writes, which is the topic of an
+    agent of the private chat of `USER_ID` or None for any other chat.'''
+
     async def of_message(message_id: int) -> Sticker:
         if history is None:
             raise ValueError('This chat has no history to read.')
@@ -193,7 +217,11 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
     async def note(s: Sticker, text: str) -> ToolResult:
         if s.set_name is None:
             raise ValueError('The sticker belongs to no pack.')
-        db.set_ai_sticker_note(s.file_unique_id, s.set_name, text)
+        if not text:
+            if not db.delete_ai_sticker_note(s.file_unique_id, agent):
+                return error('You have no note on the sticker.')
+            return {'content': [{'type': 'text', 'text': 'Deleted your note.'}]}
+        db.set_ai_sticker_note(s.file_unique_id, s.set_name, agent, int(time.time()), text)
         return {'content': [{'type': 'text', 'text': 'Noted.'}]}
 
     @tool(
@@ -204,8 +232,9 @@ def stickers_tool(cwd: str, history: History | None) -> SdkMcpTool[StickersArgs]
         'it is true, or remove it from the saved packs when it is false, without showing '
         'it. With a '
         '`note` and either a `sticker` as `<pack>/<number>` or the `message_id` of a '
-        'message with a sticker, write a note that describes the sticker, in place of its '
-        'earlier one, and with a `query`, find the stickers whose notes hold it.',
+        'message with a sticker, write your note that describes the sticker, in place of '
+        'your earlier one, or delete it with an empty `note`, and with a `query`, find the '
+        'notes that hold it.',
         StickersArgs,
     )
     async def stickers(args: StickersArgs) -> ToolResult:

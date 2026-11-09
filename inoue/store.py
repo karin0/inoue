@@ -90,11 +90,18 @@ class DataStore:
                     name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE
                 );
 
+                -- `agent` is the topic of the agent that wrote the note, and
+                -- a note of an unknown author has none.
                 CREATE TABLE IF NOT EXISTS AiStickerNote (
-                    file_unique_id TEXT PRIMARY KEY NOT NULL,
-                    pack           TEXT NOT NULL,
-                    note           TEXT NOT NULL
+                    file_unique_id TEXT    NOT NULL,
+                    pack           TEXT    NOT NULL,
+                    agent          INTEGER,
+                    at             INTEGER,
+                    note           TEXT    NOT NULL
                 );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS AiStickerNote_author
+                ON AiStickerNote (file_unique_id, ifnull(agent, -1));
 
                 CREATE TABLE IF NOT EXISTS AiTask (
                     id         INTEGER PRIMARY KEY NOT NULL,
@@ -518,32 +525,49 @@ class DataStore:
             r = self.conn.execute('DELETE FROM AiStickerPack WHERE name = ?;', (name,))
             return r.rowcount > 0
 
-    def set_ai_sticker_note(self, file_unique_id: str, pack: str, note: str):
+    def set_ai_sticker_note(
+        self, file_unique_id: str, pack: str, agent: int | None, at: int, note: str
+    ):
+        '''Writes the note of `agent` on the sticker in place of its earlier one.'''
         with self.conn:
             self.conn.execute(
-                'INSERT OR REPLACE INTO AiStickerNote (file_unique_id, pack, note) '
-                'VALUES (?, ?, ?);',
-                (file_unique_id, pack, note),
+                'INSERT OR REPLACE INTO AiStickerNote (file_unique_id, pack, agent, at, note) '
+                'VALUES (?, ?, ?, ?, ?);',
+                (file_unique_id, pack, agent, at, note),
             )
 
-    def ai_sticker_notes(self, query: str) -> list[tuple[str, str, str]]:
-        '''The file unique id, the pack and the note of each sticker whose note
-        holds `query`, in any case of ASCII letters.'''
+    def delete_ai_sticker_note(self, file_unique_id: str, agent: int | None) -> bool:
+        with self.conn:
+            return (
+                self.conn.execute(
+                    'DELETE FROM AiStickerNote WHERE file_unique_id = ? AND agent IS ?;',
+                    (file_unique_id, agent),
+                ).rowcount
+                > 0
+            )
+
+    def ai_sticker_notes(self, query: str) -> list[tuple[str, str, int | None, int | None, str]]:
+        '''The file unique id, the pack, the agent, the time and the text of each
+        note that holds `query`, in any case of ASCII letters.'''
         return self.conn.execute(
-            'SELECT file_unique_id, pack, note FROM AiStickerNote '
+            'SELECT file_unique_id, pack, agent, at, note FROM AiStickerNote '
             'WHERE instr(lower(note), lower(?)) ORDER BY rowid;',
             (query,),
         ).fetchall()
 
-    def ai_sticker_notes_of(self, file_unique_ids: Iterable[str]) -> dict[str, str]:
-        '''The note of each sticker of `file_unique_ids` that has one.'''
-        return dict(
-            self.conn.execute(
-                'SELECT file_unique_id, note FROM AiStickerNote '
-                'WHERE file_unique_id IN (SELECT value FROM json_each(?));',
-                (json.dumps(list(file_unique_ids)),),
-            ).fetchall()
-        )
+    def ai_sticker_notes_of(
+        self, file_unique_ids: Iterable[str]
+    ) -> dict[str, list[tuple[int | None, int | None, str]]]:
+        '''The agent, the time and the text of each note on each sticker of
+        `file_unique_ids` that has one.'''
+        notes: dict[str, list[tuple[int | None, int | None, str]]] = {}
+        for unique_id, agent, at, note in self.conn.execute(
+            'SELECT file_unique_id, agent, at, note FROM AiStickerNote '
+            'WHERE file_unique_id IN (SELECT value FROM json_each(?)) ORDER BY rowid;',
+            (json.dumps(list(file_unique_ids)),),
+        ):
+            notes.setdefault(unique_id, []).append((agent, at, note))
+        return notes
 
     def add_ai_task(
         self,

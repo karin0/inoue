@@ -201,8 +201,12 @@ which keeps the tool results that a compaction leaves out of the context. The
 CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
 records its directory, which every session of one working directory shares, and
 a fork of the session searches the session's transcript. The `AiStickerPack` table keeps the packs that Claude saves for
-every chat, and `AiStickerNote` keeps the note that Claude writes about a sticker
-by the sticker's unique id and pack, which the stickers tool searches or lists for a pack. A prompt or the history gives a sticker with its number in its pack and its note, and fetches the pack again for every listing, since a pack's stickers can change. The tools stay the same in every
+every chat, and `AiStickerNote` keeps the notes that Claude writes about a sticker
+by the sticker's unique id and pack, which the stickers tool searches or lists for a pack.
+Each agent of the private chat of `USER_ID` writes only its own note on a sticker and
+reads the notes of every agent, so the agents share what a sticker shows while each note
+tells whose experience it records. Every other session writes the note of an unknown author.
+A prompt or the history gives a sticker with its number in its pack and its notes, and fetches the pack again for every listing, since a pack's stickers can change. The tools stay the same in every
 turn, since a change in them would invalidate the prompt cache, so commands run,
 files are written, and a file outside the session's directory is read or sent, only in every turn of the private chat
 of `USER_ID` with the bot, where nobody else writes, and in a turn of another chat whose text starts with `!` or

@@ -666,8 +666,8 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     assert await read({}, known=known) == [{'id': 2}]
 
 
-async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note():
-    db.set_ai_sticker_note('s', 'cats_by_bot', 'a cat')
+async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes():
+    db.set_ai_sticker_note('s', 'cats_by_bot', None, 1794199560, 'a cat')
     receive(message(1, sticker=STICKER))
     (entry,) = await read({})
     assert entry['media'] == {
@@ -675,7 +675,7 @@ async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note(
         'mime': 'image/webp',
         'emoji': '🥰',
         'sticker': 'cats_by_bot/1',
-        'note': 'a cat',
+        'notes': [{'agent': None, 'at': '2026-11-09 13:46 +0900', 'note': 'a cat'}],
     }
 
 

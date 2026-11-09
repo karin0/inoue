@@ -352,7 +352,7 @@ def _options(
         SERVER: [
             *chat_tools,
             send_tool(cwd, chat_id, history, shell_allowed, send, rich),
-            stickers_tool(CWD, history),
+            stickers_tool(CWD, history, agent),
             transcript.tool(),
         ],
     }

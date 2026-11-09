@@ -14,6 +14,7 @@ from telegram.error import BadRequest
 from bot import MediaPayload, PhotoPayload, StickerPayload
 from inoue.ai import chat_tools, packs
 from inoue.db import db
+from inoue.env import USER_ID
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -70,6 +71,9 @@ PACKS = {
     ),
 }
 FILES = {'t0': webp('red'), 'f1': webp('blue')}
+# The time of every note, 2026-11-09 13:46 in the zone of the tests.
+NOW = 1794199560
+AT = '2026-11-09 13:46 +0900'
 
 
 @pytest.fixture(autouse=True)
@@ -81,11 +85,13 @@ def telegram(monkeypatch: pytest.MonkeyPatch) -> Generator[AsyncMock]:
         return s
 
     monkeypatch.setattr(packs.bot, 'get_sticker_set', get_sticker_set)
+    monkeypatch.setattr(packs.time, 'time', lambda: NOW)
     monkeypatch.setattr(packs, 'download', download := AsyncMock(side_effect=FILES.get))
     yield download
     with db.conn:
         db.conn.execute('DELETE FROM AiStickerPack;')
         db.conn.execute('DELETE FROM AiStickerNote;')
+        db.conn.execute('DELETE FROM AiSession;')
 
 
 def text(result: dict[str, Any]) -> str:
@@ -106,7 +112,7 @@ def pixel(im: Image.Image, xy: tuple[int, int]) -> tuple[int, int, int]:
 
 
 async def test_the_tool_saves_and_removes_packs_by_their_names(tmp_path: Path):
-    tool = packs.stickers_tool(str(tmp_path), None)
+    tool = packs.stickers_tool(str(tmp_path), None, None)
     assert json.loads(text(await run(tool, {}))) == []
     assert text(await run(tool, {'name': 'Cats_by_bot', 'save': True})) == 'Saved Cats.'
     assert (await run(tool, {'name': 'cats_by_bot', 'save': True}))['is_error']
@@ -124,14 +130,14 @@ async def test_the_tool_saves_and_removes_packs_by_their_names(tmp_path: Path):
 
 async def test_the_list_shows_the_error_of_a_pack_that_telegram_no_longer_has(tmp_path: Path):
     db.add_ai_sticker_pack('gone_by_bot')
-    tool = packs.stickers_tool(str(tmp_path), None)
+    tool = packs.stickers_tool(str(tmp_path), None, None)
     assert json.loads(text(await run(tool, {}))) == [
         {'name': 'gone_by_bot', 'error': 'Stickerset_invalid'}
     ]
 
 
 async def test_a_pack_shows_as_a_grid_that_is_drawn_once(tmp_path: Path, telegram: AsyncMock):
-    tool = packs.stickers_tool(str(tmp_path), None)
+    tool = packs.stickers_tool(str(tmp_path), None, None)
     result = await run(tool, {'name': 'cats_by_bot'})
     assert json.loads(text(result))['pack'] == 'cats_by_bot'
     shown = result['content'][1]
@@ -171,7 +177,7 @@ async def test_the_grid_of_a_large_pack_shrinks_its_cells_to_fill_the_side_that_
     monkeypatch.setitem(
         PACKS, 'big_by_bot', StickerSet('big_by_bot', 'Big', stickers, Sticker.REGULAR)
     )
-    result = await run(packs.stickers_tool(str(tmp_path), None), {'name': 'big_by_bot'})
+    result = await run(packs.stickers_tool(str(tmp_path), None, None), {'name': 'big_by_bot'})
     grid = Image.open(io.BytesIO(base64.b64decode(result['content'][1]['data'])))
     rows = -(-count // packs.COLUMNS)
     cell = grid.width // packs.COLUMNS - packs.GAP
@@ -195,46 +201,75 @@ class History:
 
 
 async def test_a_note_finds_its_sticker_at_its_number_in_its_pack(tmp_path: Path):
-    tool = packs.stickers_tool(str(tmp_path), cast('ChatHistory', History()))
+    tool = packs.stickers_tool(str(tmp_path), cast('ChatHistory', History()), None)
     assert text(await run(tool, {'note': 'Hugs', 'sticker': 'cats_by_bot/0'})) == 'Noted.'
     assert text(await run(tool, {'note': 'crying hug', 'message_id': 1})) == 'Noted.'
     await run(tool, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
     assert json.loads(text(await run(tool, {'query': 'HUG'}))) == [
-        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'note': 'Hugs'},
-        {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'note': 'crying hug'},
+        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'agent': None, 'at': AT, 'note': 'Hugs'},
+        {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'agent': None, 'at': AT, 'note': 'crying hug'},
     ]
-    # A note replaces the earlier note of its sticker.
+    # A note replaces the earlier note of its author on its sticker.
     await run(tool, {'note': 'sobbing', 'message_id': 1})
     assert json.loads(text(await run(tool, {'query': 'hug'}))) == [
-        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'note': 'Hugs'}
+        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'agent': None, 'at': AT, 'note': 'Hugs'}
     ]
 
 
-async def test_a_pack_lists_its_stickers_with_their_notes_without_a_grid(
+async def test_each_agent_writes_only_its_own_note_and_reads_every_note(
     tmp_path: Path, telegram: AsyncMock
 ):
-    tool = packs.stickers_tool(str(tmp_path), None)
-    await run(tool, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
-    await run(tool, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
-    result = await run(tool, {'name': 'cats_by_bot', 'text_only': True})
+    assert db.set_ai_agent_id(USER_ID, 5, '/ai', 'claw')
+    main, claw, guest = (packs.stickers_tool(str(tmp_path), None, a) for a in (3, 5, None))
+    # A note written before notes had authors has no author and no time.
+    with db.conn:
+        db.conn.execute(
+            'INSERT INTO AiStickerNote (file_unique_id, pack, note) '
+            "VALUES ('u0', 'cats_by_bot', 'old');"
+        )
+    await run(main, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
+    await run(claw, {'note': 'sobbing', 'sticker': 'cats_by_bot/2'})
+    await run(main, {'note': 'weeping', 'sticker': 'cats_by_bot/2'})
+    await run(guest, {'note': 'sniff', 'sticker': 'cats_by_bot/2'})
+    await run(guest, {'note': 'tears', 'sticker': 'cats_by_bot/2'})
+    await run(claw, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
+    result = await run(main, {'name': 'cats_by_bot', 'text_only': True})
     assert len(result['content']) == 1
     assert json.loads(text(result)) == {
         'pack': 'cats_by_bot',
         'title': 'Cats',
         'stickers': [
-            {'number': 0, 'emoji': '🥰'},
+            {'number': 0, 'emoji': '🥰', 'notes': [{'agent': None, 'note': 'old'}]},
             {'number': 1, 'emoji': None},
-            {'number': 2, 'emoji': '😭', 'note': 'crying'},
+            {
+                'number': 2,
+                'emoji': '😭',
+                'notes': [
+                    {'agent': 'claw', 'at': AT, 'note': 'sobbing'},
+                    {'agent': 'topic-3', 'at': AT, 'note': 'weeping'},
+                    {'agent': None, 'at': AT, 'note': 'tears'},
+                ],
+            },
         ],
     }
     telegram.assert_not_called()
     assert not (tmp_path / packs.GRID_DIR).exists()
+    weeping = {'agent': 'topic-3', 'at': AT, 'note': 'weeping'}
+    tears = {'agent': None, 'at': AT, 'note': 'tears'}
+    assert packs.place('cats_by_bot', 2, 'u2') == {
+        'sticker': 'cats_by_bot/2',
+        'notes': [{'agent': 'claw', 'at': AT, 'note': 'sobbing'}, weeping, tears],
+    }
+
+    assert text(await run(claw, {'note': '', 'sticker': 'cats_by_bot/2'})) == 'Deleted your note.'
+    assert (await run(claw, {'note': '', 'sticker': 'cats_by_bot/2'}))['is_error']
+    assert packs.place('cats_by_bot', 2, 'u2')['notes'] == [weeping, tears]
 
 
 async def test_a_note_of_a_sticker_that_left_its_pack_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    tool = packs.stickers_tool(str(tmp_path), None)
+    tool = packs.stickers_tool(str(tmp_path), None, None)
     await run(tool, {'note': 'hug', 'sticker': 'cats_by_bot/0'})
     await run(tool, {'note': 'dog hug', 'sticker': 'dogs_by_bot/0'})
     cats = PACKS['cats_by_bot']
@@ -245,8 +280,20 @@ async def test_a_note_of_a_sticker_that_left_its_pack_says_so(
     )
     monkeypatch.delitem(PACKS, 'dogs_by_bot')
     assert json.loads(text(await run(tool, {'query': 'hug'}))) == [
-        {'pack': 'cats_by_bot', 'note': 'hug', 'error': 'gone from its pack'},
-        {'pack': 'dogs_by_bot', 'note': 'dog hug', 'error': 'Stickerset_invalid'},
+        {
+            'pack': 'cats_by_bot',
+            'agent': None,
+            'at': AT,
+            'note': 'hug',
+            'error': 'gone from its pack',
+        },
+        {
+            'pack': 'dogs_by_bot',
+            'agent': None,
+            'at': AT,
+            'note': 'dog hug',
+            'error': 'Stickerset_invalid',
+        },
     ]
 
 
@@ -258,7 +305,7 @@ async def test_a_note_of_a_sticker_that_left_its_pack_says_so(
     ],
 )
 async def test_a_note_needs_a_sticker(tmp_path: Path, args: StickersArgs, message: str):
-    tool = packs.stickers_tool(str(tmp_path), cast('ChatHistory', History()))
+    tool = packs.stickers_tool(str(tmp_path), cast('ChatHistory', History()), None)
     with pytest.raises(ValueError, match=message):
         await run(tool, args)
     assert db.ai_sticker_notes('') == []
@@ -266,7 +313,7 @@ async def test_a_note_needs_a_sticker(tmp_path: Path, args: StickersArgs, messag
 
 async def test_a_note_by_a_message_needs_the_history_of_the_chat(tmp_path: Path):
     with pytest.raises(ValueError, match='no history'):
-        await run(packs.stickers_tool(str(tmp_path), None), {'note': 'x', 'message_id': 1})
+        await run(packs.stickers_tool(str(tmp_path), None, None), {'note': 'x', 'message_id': 1})
 
 
 @pytest.mark.parametrize(
@@ -279,6 +326,6 @@ async def test_a_note_by_a_message_needs_the_history_of_the_chat(tmp_path: Path)
     ],
 )
 async def test_the_tool_takes_one_use_at_a_time(tmp_path: Path, args: StickersArgs):
-    result = await run(packs.stickers_tool(str(tmp_path), None), args)
+    result = await run(packs.stickers_tool(str(tmp_path), None, None), args)
     assert result['is_error']
     assert text(result).startswith('Give')

@@ -741,14 +741,14 @@ def sticker_reader(*messages: MagicMock) -> mtproto.Mtproto:
     return reader
 
 
-async def test_a_history_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note(
+async def test_a_history_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
     stickers = (MagicMock(file_unique_id='u4'), MagicMock(file_unique_id='u5'))
     get = AsyncMock(return_value=MagicMock(stickers=stickers))
     monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
-    db.set_ai_sticker_note('u5', 'cats_by_bot', 'a cat')
+    db.set_ai_sticker_note('u5', 'cats_by_bot', None, 1794199560, 'a cat')
     reader = sticker_reader(sticker_message(4, CATS), sticker_message(5, CATS))
     try:
         missed, _ = await reader.chat(42).missed(0, 6)
@@ -758,7 +758,11 @@ async def test_a_history_entry_shows_a_sticker_by_its_number_in_its_pack_with_it
     sticker = {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰'}
     assert [m['media'] for m in missed] == [
         sticker | {'sticker': 'cats_by_bot/0'},
-        sticker | {'sticker': 'cats_by_bot/1', 'note': 'a cat'},
+        sticker
+        | {
+            'sticker': 'cats_by_bot/1',
+            'notes': [{'agent': None, 'at': '2026-11-09 13:46 +0900', 'note': 'a cat'}],
+        },
     ]
     (call,) = cast('MagicMock', reader.client).call_args_list
     assert call.args[0].stickerset == CATS
