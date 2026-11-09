@@ -104,7 +104,7 @@ async def test_a_command_sees_the_ids_of_its_session_and_its_agent_at_its_start_
     ids = iter(('topic-7', 'claw'))
     tool = shell.shell_tool('/', 42, 'sid', lambda: next(ids), lambda: True)
     bare = shell.shell_tool('/', 42, 'sid', None, lambda: True)
-    command = 'echo "$INOUE_AI_SESSION_ID ${INOUE_AI_AGENT_ID-unset} $GIT_CONFIG_GLOBAL"'
+    command = 'echo "$INOUE_SESSION_ID ${INOUE_AGENT_ID-unset} $GIT_CONFIG_GLOBAL"'
     for t, shown in ((tool, 'topic-7'), (tool, 'claw'), (bare, 'unset')):
         out = await t.handler({'command': command})
         assert out['content'][0]['text'] == f'sid {shown} /app/gitconfig\n\n[exit status 0]'

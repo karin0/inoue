@@ -161,7 +161,7 @@ def shell_tool(
 ) -> SdkMcpTool[ShellArgs]:
     '''The shell tool, whose commands find the id of their agent, which may change
     between commands, through `agent`.'''
-    base = {**os.environ, **AI_ENV, 'INOUE_AI_SESSION_ID': session_id}
+    base = {**os.environ, **AI_ENV, 'INOUE_SESSION_ID': session_id}
 
     @tool(
         'shell',
@@ -183,7 +183,7 @@ def shell_tool(
         if not 0 < secs <= MAX_SECS:
             return _result(f'timeout must be between 1 and {MAX_SECS}.', error=True)
         t0 = time.monotonic()
-        env = base if agent is None else {**base, 'INOUE_AI_AGENT_ID': agent()}
+        env = base if agent is None else {**base, 'INOUE_AGENT_ID': agent()}
         out = await run(command, secs, cwd, env)
         log.info('shell: %d: %s (%.1fs)\n%s', chat_id, command, time.monotonic() - t0, out)
         return _result(out)
