@@ -136,8 +136,10 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
 def tell_tool(planner: Planner) -> SdkMcpTool[TellArgs]:
     @tool(
         'tell',
-        'Send `text` to the agent with the id `agent`, which gets it in a turn of its own. '
-        'In a turn without a message of your owner, each call takes one of `turns_left`.',
+        'Send `text` to the agent with the id `agent`, which gets it as a message in a turn '
+        'of its own. What an agent writes reaches only its own chat, so a reply is also sent '
+        'through this tool and arrives in a later turn. In a turn without a message of your '
+        'owner, each call takes one of `turns_left`.',
         TellArgs,
     )
     async def tell(args: TellArgs) -> ToolResult:
