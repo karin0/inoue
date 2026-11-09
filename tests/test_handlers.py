@@ -415,6 +415,13 @@ async def test_host_text_in_ai_mode_goes_to_claude(claude: AsyncMock, rg: AsyncM
 
 
 @pytest.mark.usefixtures('ai_mode')
+async def test_skip_mark_in_ai_mode_goes_to_claude(claude: AsyncMock):
+    rs = _private(f'what is {SKIP_MARK}')
+    await handle_msg(rs)
+    claude.assert_awaited_once_with(rs, rs.get_message(), f'what is {SKIP_MARK}')
+
+
+@pytest.mark.usefixtures('ai_mode')
 @pytest.mark.parametrize('rs', [_private(URL), voice_with_caption('nc 10-')])
 async def test_host_text_in_ai_mode_asks_for_no_conversion(
     run_ytdlp: AsyncMock, convert: AsyncMock, claude: AsyncMock, rs: FakeResponder

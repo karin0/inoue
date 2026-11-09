@@ -107,17 +107,18 @@ async def handle_msg(rs: Responder, direct: bool = True):
         log.debug('Via bot: %s', msg)
         return None
 
-    if SKIP_MARK in (text := rs.get_text().strip()):
-        return None
-
     # When `AI_CWD` is set, the host's text in a guest message goes to Claude
     # unless it asks for a conversion, and in a chat or topic in AI mode, where
     # only commands convert, every message with content goes to Claude. A reply
     # to an answer continues the conversation, so it goes to Claude as well. An
     # edit leaves the turn that answered the message as it was.
+    text = rs.get_text().strip()
     host = AI_CWD is not None and context.sender_is_host()
     guest = host and msg.guest_query_id is not None
     ai_mode = host and not guest and db.is_ai_chat(msg.chat_id, thread(msg))
+    # The skip mark keeps a message from a conversion, which AI mode never runs.
+    if SKIP_MARK in text and not ai_mode:
+        return None
     request = None if ai_mode else classify(msg, text, chatting=guest)
     content = bool(text) or msg.effective_attachment is not None
     if (guest or ai_mode) and (
