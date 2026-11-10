@@ -266,7 +266,7 @@ so keep all the entries there under the same headings (except Next step), \
 updated by the current conversation, and leave out only entries \
 that are shown to be false. Never refer to that summary. \
 Note that your latest reply may be missing from the conversation currently, but the \
-compaction will keep it verbatim after the summary, so a message that no reply follows \
+compaction will keep it verbatim after the summary, so a turn that no reply follows \
 here may still have been answered.
 
 People: who takes part in the chat, what each of them is like and prefers, and how \
@@ -279,10 +279,11 @@ Findings: what you learned from messages, tool results, web pages, commands or \
 elsewhere, marking what you verified, what you only assumed, and where a user corrected \
 you, which attempts failed and what worked instead, and the files that you saved or \
 changed, by their paths.
-User messages: every message that you answered, in order, each with its id and its \
-text at the length its content needs. Give a media its `kind` and the other useful \
-fields, with a description if you saw it. Your notes on a message may go beside it, \
-such as your reaction or its context when its text alone is not clear enough.
+User messages: every message of a turn in order, each with its id, its \
+text at the length its content needs, your reaction to it, and a description of its \
+media, such as its content, notes or kind. Annotate a message with its meaning in the \
+context whenever that is unclear on its own. A message from another agent is included \
+as well, and an `event` is also listed when it matters in the context.
 Next step: what you were about to do, such as the rest of something that the \
 compaction interrupted, with what of it you had done, or that nothing was pending, \
 since a step made up here misleads you after the compaction.
