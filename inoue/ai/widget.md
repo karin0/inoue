@@ -12,9 +12,10 @@ The rest of the page explains each rule at length.
 - The send tool sends the HTML file at `widget.path` as a widget, and
   `widget.data` becomes its chat state, which the script reads as
   `TelegramWidget.chatData`. The widget has no shared state.
-- Without `widget.on_request`, the widget is static: `TelegramWidget.request`
-  rejects every call with `NOT_ALLOWED`, and the chat state stays as it was
-  sent.
+- The edit tool replaces the chat state of a widget of the chat, and so may the
+  `widget.on_request` below.
+- Without `widget.on_request`, `TelegramWidget.request` rejects every call with
+  `NOT_ALLOWED`.
 - The send tool sends a widget only to the private chat of your owner with the
   bot, where Telegram keeps it from being forwarded, and only your owner can
   send its requests.
@@ -36,8 +37,8 @@ the later requests are answered.
   optional string fields. `data` replaces the chat state, or clears it when
   empty. `result` becomes the `result` of the widget's request. `notify` starts
   a turn of yours with the `event` `widget`.
-- The bot answers the requests one at a time, so each one reads the previous
-  chat state.
+- The bot answers the requests and runs the edits one at a time, so each one
+  reads the previous chat state.
 - When the file fails, prints anything else, or Telegram refuses its `data` or
   its `result`, the request resolves with a null `result`, the chat state stays,
   and your owner sees a warning with its stderr.

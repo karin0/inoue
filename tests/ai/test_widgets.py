@@ -76,13 +76,6 @@ def requests(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 @pytest.fixture
-def notified(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, str]]:
-    notified: list[tuple[int, int, str]] = []
-    monkeypatch.setattr(widgets, 'pass_notify', lambda *args: notified.append(args))
-    return notified
-
-
-@pytest.fixture
 def handler(tmp_path: Path) -> Generator[Path]:
     '''The `on_request` of the recorded widget, which starts as a counter.'''
     (path := tmp_path / 'handler').write_text(f'#!{sys.executable}\n{COUNTER}')
@@ -97,7 +90,7 @@ def calls(request: AsyncMock) -> list[tuple[str, dict[str, object]]]:
     return [(c.args[0], c.args[1]) for c in request.await_args_list]
 
 
-def answer(request: str, data: str | None) -> tuple[str, dict[str, object]]:
+def answered(request: str, data: str | None) -> tuple[str, dict[str, object]]:
     return 'answerWidgetQuery', {'widget_query_id': f'q-{request}', 'data': data}
 
 
@@ -107,33 +100,30 @@ def edit(data: str) -> tuple[str, dict[str, object]]:
 
 @pytest.mark.usefixtures('handler')
 async def test_requests_write_the_chat_data_one_at_a_time_and_get_their_results(
-    requests: AsyncMock, notified: list[tuple[int, int, str]]
+    requests: AsyncMock,
 ):
-    await asyncio.gather(
-        widgets.handle_widget_query(query('a')), widgets.handle_widget_query(query('b'))
-    )
-    assert calls(requests) == [edit('1'), answer('a', 'a:1'), edit('2'), answer('b', 'b:2')]
+    notified = await asyncio.gather(widgets.answer(query('a')), widgets.answer(query('b')))
+    assert calls(requests) == [edit('1'), answered('a', 'a:1'), edit('2'), answered('b', 'b:2')]
     m = recorded(WIDGET)
     assert m is not None
     assert m.api_kwargs['widget'] == {'html': '<p>a</p>', 'chat_data': '2'}
     assert (await entry(m))['widget'] == {'data': '2'}
-    assert notified == [(THREAD, WIDGET, 'two')]
+    assert notified[0] is None
+    assert notified[1] is not None
+    assert (notified[1][0].api_kwargs['widget'], notified[1][1]) == (m.api_kwargs['widget'], 'two')
 
 
-async def test_a_request_that_keeps_the_chat_data_edits_nothing(
-    handler: Path, requests: AsyncMock, notified: list[tuple[int, int, str]]
-):
+async def test_a_request_that_keeps_the_chat_data_edits_nothing(handler: Path, requests: AsyncMock):
     handler.write_text(f'#!{sys.executable}\nimport sys\nprint(\'{{"data": "", "result": "x"}}\')')
-    await widgets.handle_widget_query(query())
-    assert calls(requests) == [answer('tap', 'x')]
-    assert notified == []
+    assert await widgets.answer(query()) is None
+    assert calls(requests) == [answered('tap', 'x')]
 
 
 async def test_an_empty_chat_data_clears_it(handler: Path, requests: AsyncMock):
     record(widget_message('5'))
     handler.write_text(f'#!{sys.executable}\nprint(\'{{"data": ""}}\')')
-    await widgets.handle_widget_query(query())
-    assert calls(requests) == [edit(''), answer('tap', None)]
+    await widgets.answer(query())
+    assert calls(requests) == [edit(''), answered('tap', None)]
     m = recorded(WIDGET)
     assert m is not None
     assert m.api_kwargs['widget'] == {'html': '<p>a</p>'}
@@ -151,22 +141,20 @@ async def test_an_empty_chat_data_clears_it(handler: Path, requests: AsyncMock):
 async def test_a_failed_request_writes_nothing_and_gets_an_answer_without_a_result(
     handler: Path,
     requests: AsyncMock,
-    notified: list[tuple[int, int, str]],
     caplog: pytest.LogCaptureFixture,
     script: str,
     reason: str,
 ):
     handler.write_text(f'#!{sys.executable}\n{script}')
-    await widgets.handle_widget_query(query())
-    assert calls(requests) == [answer('tap', None)]
+    assert await widgets.answer(query()) is None
+    assert calls(requests) == [answered('tap', None)]
     assert f'widget: {WIDGET}: ' in caplog.text
     assert reason in caplog.text
-    assert notified == []
 
 
 @pytest.mark.usefixtures('handler')
 async def test_a_request_whose_chat_data_telegram_refuses_gets_an_answer_without_a_result(
-    requests: AsyncMock, notified: list[tuple[int, int, str]], caplog: pytest.LogCaptureFixture
+    requests: AsyncMock, caplog: pytest.LogCaptureFixture
 ):
     async def request(endpoint: str, _: dict[str, object]) -> bool:
         if endpoint == 'editMessageWidgetData':
@@ -174,8 +162,8 @@ async def test_a_request_whose_chat_data_telegram_refuses_gets_an_answer_without
         return True
 
     requests.side_effect = request
-    await widgets.handle_widget_query(query())
-    assert calls(requests) == [edit('1'), answer('tap', None)]
+    await widgets.answer(query())
+    assert calls(requests) == [edit('1'), answered('tap', None)]
     assert 'Data is too long' in caplog.text
     m = recorded(WIDGET)
     assert m is not None
@@ -185,9 +173,41 @@ async def test_a_request_whose_chat_data_telegram_refuses_gets_an_answer_without
 @pytest.mark.usefixtures('handler')
 async def test_a_request_from_another_user_or_widget_runs_nothing(requests: AsyncMock):
     with pytest.raises(ValueError, match='Unknown widget query'):
-        await widgets.handle_widget_query(query(sender=USER_ID + 1))
+        await widgets.answer(query(sender=USER_ID + 1))
     with pytest.raises(ValueError, match='Unknown widget query'):
-        await widgets.handle_widget_query({**query(), 'message_id': WIDGET + 1})
+        await widgets.answer({**query(), 'message_id': WIDGET + 1})
+    assert calls(requests) == []
+
+
+@pytest.mark.usefixtures('handler')
+async def test_the_edit_tool_replaces_the_chat_data_after_a_running_request(requests: AsyncMock):
+    tool = widgets.edit_tool()
+    await asyncio.gather(
+        widgets.answer(query('a')), tool.handler({'message_id': WIDGET, 'data': '9'})
+    )
+    assert calls(requests) == [edit('1'), answered('a', 'a:1'), edit('9')]
+    m = recorded(WIDGET)
+    assert m is not None
+    assert m.api_kwargs['widget'] == {'html': '<p>a</p>', 'chat_data': '9'}
+
+
+@pytest.mark.usefixtures('handler')
+async def test_the_edit_tool_edits_only_a_widget_whose_data_it_changes(requests: AsyncMock):
+    tool = widgets.edit_tool()
+    record(widget_message('5'))
+    with pytest.raises(ValueError, match='already has this data'):
+        await tool.handler({'message_id': WIDGET, 'data': '5'})
+    with pytest.raises(ValueError, match='no widget of this chat'):
+        await tool.handler({'message_id': WIDGET + 1, 'data': '5'})
+    record(
+        Message.de_json(
+            {'message_id': WIDGET + 2, 'date': 0, 'chat': {'id': USER_ID, 'type': 'private'}},
+            None,
+        )
+    )
+    with pytest.raises(ValueError, match='no widget of this chat'):
+        await tool.handler({'message_id': WIDGET + 2, 'data': '5'})
+    db.delete_message(USER_ID, WIDGET + 2)
     assert calls(requests) == []
 
 

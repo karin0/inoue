@@ -92,6 +92,7 @@ from .peers import Peers
 from .schedule import Task, quota, report, schedule_tool, tell_tool
 from .send import WidgetSender, react_tool, send_tool
 from .transcript import Transcript
+from .widgets import answer, edit_tool
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -807,7 +808,7 @@ class Session:
         # Only `USER_ID` reads the answers in its private chat with the bot.
         private: list[Tool] = []
         if key[0] == USER_ID:
-            private += (schedule_tool(self), tell_tool(self))
+            private += (schedule_tool(self), tell_tool(self), edit_tool())
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
         prompt = system_prompt(key[0], cwd, guest=guest)
@@ -1469,10 +1470,12 @@ def handle_reaction(r: MessageReactionUpdated):
         pass_reaction(agent, r.message_id, agent, emoji, unattended=False)
 
 
-def pass_notify(thread_id: int, message_id: int, text: str):
-    '''Passes the `notify` text of the widget of the message `message_id` to the
-    agent of its topic.'''
-    create_task(_load((USER_ID, thread_id), guest=False).notify(message_id, text))
+async def handle_widget_query(query: object):
+    '''Answers a request of a widget, and passes the `notify` text that its
+    `on_request` returns to the agent of its topic.'''
+    if (notified := await answer(query)) is not None:
+        m, text = notified
+        create_task(_load((USER_ID, thread(m)), guest=False).notify(m.message_id, text))
 
 
 def _is_agent(thread_id: int | None) -> bool:

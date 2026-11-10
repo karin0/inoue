@@ -38,6 +38,7 @@ TOOLS = tuple(
     f'mcp__{SERVER}__{name}'
     for name in (
         'chat',
+        'edit',
         'media',
         'post',
         'profile',

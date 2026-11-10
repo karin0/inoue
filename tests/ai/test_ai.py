@@ -1867,7 +1867,7 @@ async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     assert [c.options.cwd for c in clients] == [f'{ai.CWD}/chats/{CHAT_ID}', ai.CWD]
 
 
-async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chats(
+async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts_in_other_chats(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     private: list[list[str]] = []
@@ -1881,7 +1881,7 @@ async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chat
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [[], ['schedule', 'tell', 'read', 'post']]
+    assert private == [[], ['schedule', 'tell', 'edit', 'read', 'post']]
 
 
 async def test_only_the_private_chat_sends_widgets(
@@ -3475,12 +3475,15 @@ async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_a
 
 
 async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
-    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
 ):
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
     widget = {'html': '<p>a</p>', 'chat_data': '{"n":2}'}
     record(
-        TgMessage.de_json(
+        m := TgMessage.de_json(
             {
                 'message_id': 80,
                 'date': 0,
@@ -3493,7 +3496,11 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
             None,
         )
     )
-    ai.pass_notify(3, 80, 'two')
+    query = {'id': 'q'}
+    answer = AsyncMock(return_value=(m, 'two'))
+    monkeypatch.setattr(ai, 'answer', answer)
+    await ai.handle_widget_query(query)
+    answer.assert_awaited_once_with(query)
     await spin()
     await asyncio.gather(*fired)
     [prompt] = unattended(clients[0])
