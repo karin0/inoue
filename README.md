@@ -202,9 +202,11 @@ they send a file of the host, the media of a message, a sticker, which
 and react to a message with an emoji. In the private chat of `USER_ID`, they
 also send a widget from an HTML file, and the send tool points Claude to
 `inoue/ai/widget.md` for how to write one, and edit the chat data of such a
-widget. The `AiWidget` table keeps the executable that answers the requests of
-such a widget, which `inoue/ai/widgets.py` runs like a shell command for each
-`widget_query`, so that a request needs no turn.
+widget. The media tool shows a widget as a screenshot in headless Chromium from
+`inoue/ai/screenshot.py`. The `AiWidget` table keeps
+the executable that answers the requests of such a widget, which
+`inoue/ai/widgets.py` runs like a shell command for each `widget_query`, so that
+a request needs no turn.
 Through `inoue/ai/transcript.py`, they search the session's own transcript,
 which keeps the tool results that a compaction leaves out of the context. The
 CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
@@ -450,7 +452,8 @@ replaces the default `/help`.
 `gifski` for animated stickers, `bash` for `/run`, `sh` for the
 `system` and `communicate` builtins, a `run.sh` in `UPDATE_CWD` for
 `/update`, and `claude` and `systemd-run` with a running systemd user instance
-for Claude. A command of `/run` or `/update` that prints a line
+for Claude, and the headless Chromium of Playwright with a color emoji font
+for the screenshots of widgets. A command of `/run` or `/update` that prints a line
 `INOUE_SEND_FILE=<path>` has the bot send that file.
 
 ## Running
@@ -461,8 +464,9 @@ arrived while it was stopped, since running them at once would answer requests
 that have gone stale, and a Bot API server that the bot never logged out of
 keeps the updates that another server has handled.
 
-`uv sync --all-extras` prepares the tree, and `.github/workflows/ci.yml` runs
+`uv sync --all-extras` and `uv run playwright install --only-shell chromium`
+prepare the tree, and `.github/workflows/ci.yml` runs
 ruff check, ruff format, pyright and pytest over it.
 `render_core/test_render.py` covers the language and `tests/` covers the bot.
 The BPM detection tests and the tests of the frames that the media tool shows
-call `ffmpeg`.
+call `ffmpeg`, and the tests of the screenshots of widgets call Chromium.

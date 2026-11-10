@@ -4,6 +4,7 @@ import io
 import json
 import math
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,13 +18,14 @@ from telethon.tl.types import InputPeerUser
 from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
-from inoue.ai import chat_tools, frames, history, packs
+from inoue.ai import chat_tools, frames, history, packs, screenshot
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
 from inoue.ai.send import send_tool
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.ffmpeg import capture_ffmpeg
+from inoue.text import tilde
 from tests.fakes import tgs
 
 if TYPE_CHECKING:
@@ -385,6 +387,35 @@ async def test_the_media_tool_saves_the_file_beside_what_it_shows(
     ]
     assert content[0] == {'type': 'text', 'text': f'Saved at ~/media/{USER_ID}_1.jpg.'}
     assert content[1]['type'] == 'image'
+
+
+async def test_the_media_tool_shows_and_saves_a_screenshot_of_a_widget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    times: list[str] = []
+
+    async def shoot(html: str, data: str | None, time: str) -> bytes:
+        times.append(time)
+        return await screenshot.screenshot(html, data, time)
+
+    monkeypatch.setattr(history, 'screenshot', shoot)
+    html = '<script>document.documentElement.style.background = TelegramWidget.chatData</script>'
+    m = message(1, sender=BOT, widget={'html': html, 'chat_data': '#ff0000'})
+    receive(m)
+    media = tools(cwd=str(tmp_path))['media']
+    content = (await media.handler({'message_id': 1, 'save': True}))['content']
+    saved = tmp_path / 'media' / f'{USER_ID}_1.png'
+    assert content[:2] == [
+        {'type': 'text', 'text': f'Saved at {tilde(str(saved))}.'},
+        {'type': 'text', 'text': screenshot.SCREENSHOT},
+    ]
+    png = base64.b64decode(content[2]['data'])
+    assert saved.read_bytes() == png
+    with Image.open(io.BytesIO(png)) as im:
+        assert im.convert('RGB').getpixel((0, 0)) == (255, 0, 0)
+    assert (await media.handler({'message_id': 1, 'frames': 2}))['is_error']
+    # The app shows the time of the message in the owner's zone.
+    assert times == [f'{datetime.fromtimestamp(cast("int", m["date"])):%H:%M}']
 
 
 COLORS = ('red', 'lime', 'blue', 'white')

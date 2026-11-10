@@ -9,6 +9,7 @@ jobs:
         with:
           python-version: '3.14'
       - run: uv sync --all-extras --locked
+      - run: uv run playwright install --with-deps --only-shell chromium
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pyright .

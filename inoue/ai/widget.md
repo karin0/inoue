@@ -21,6 +21,9 @@ The rest of the page explains each rule at length.
   send its requests.
 - A later read of the message shows its current `data`, and leaves out its
   HTML.
+- The media tool shows a screenshot of the widget in headless Chromium. Unlike
+  Telegram, Chromium draws what the widget profile lacks, enforces none of the
+  limits, and refuses every request.
 - `usage.html` beside this file is the widget of `/usage`, which draws the
   quota and the context of a session from its chat state.
 

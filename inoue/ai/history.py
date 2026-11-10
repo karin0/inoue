@@ -50,6 +50,7 @@ from .chat_tools import (
     Tool,
     ToolResult,
     error,
+    image,
     listing,
     media,
     named,
@@ -58,6 +59,7 @@ from .chat_tools import (
     show,
     stamp,
 )
+from .screenshot import SCREENSHOT, screenshot
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -388,6 +390,23 @@ class Record:
             save = save_dir / f'{self.chat_id}_{m.message_id}' if args.get('save') else None
             if save is not None:
                 save_dir.mkdir(exist_ok=True)
+            if (w := m.api_kwargs.get('widget')) is not None:
+                if args.get('frames') is not None:
+                    return error('A widget has no frames.')
+                png = await screenshot(
+                    w['html'], w.get('chat_data'), f'{m.date.astimezone():%H:%M}'
+                )
+                shown = {
+                    'content': [
+                        {'type': 'text', 'text': SCREENSHOT},
+                        *image(png, 'image/png')['content'],
+                    ]
+                }
+                if save is None:
+                    return shown
+                path = save.with_name(save.name + '.png')
+                path.write_bytes(png)
+                return saved(path, shown)
             if (a := attachment(m)) is None:
                 if self.mtproto is None or (url := link(m)) is None:
                     return error('The message has no media.')
