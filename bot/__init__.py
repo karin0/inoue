@@ -1,4 +1,4 @@
-from .app import UPLOAD_LIMIT, app, bot, create_task
+from .app import UPLOAD_LIMIT, app, bot
 from .button import disabled_button
 from .dispatch import (
     CallbackData,
@@ -23,6 +23,7 @@ from .payload import (
 )
 from .responder import EditHandle, Responder
 from .rich import send_rich
+from .tasks import create_task
 from .text import escape, html_escape, shorten, truncate_text
 from .widget import send_widget
 

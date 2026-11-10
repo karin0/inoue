@@ -54,7 +54,7 @@ from .render_context import LRUDict
 from .voice_args import VOICE, VoiceArgs
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Sequence
+    from collections.abc import Sequence
 
     from yt_dlp import YoutubeDL
 
@@ -314,10 +314,10 @@ class Output:
             path, duration=duration, filename=name, thumbnail=thumbnail, cover=raw_thumbnail
         )
 
-    def finish(
+    async def finish(
         self, rs: Responder, *, audio_only: bool = False, caption: str | None = None
-    ) -> Awaitable[EditHandle | None]:
-        return rs.reply(caption, media=self._payload(audio_only))
+    ) -> EditHandle | None:
+        return await rs.reply(caption, media=self._payload(audio_only))
 
     async def finish_video_note(self, msg: Message) -> Message:
         dst = await encode_video_note(self.path, self.duration)

@@ -6,7 +6,7 @@ from aiohttp import ClientTimeout
 from ptbcontrib.aiohttp_request import AiohttpRequest
 from telegram.ext import Application, ApplicationBuilder, ContextTypes
 
-from . import env
+from . import env, tasks
 from .env import log
 from .request import Request
 
@@ -22,7 +22,7 @@ async def _post_init(app: Application):
 
 
 async def _post_stop(_: Application):
-    await env.driver.post_stop()
+    await tasks.stop()
 
 
 async def handle_error(update, context: ContextTypes.DEFAULT_TYPE):
@@ -60,7 +60,6 @@ def _build_app() -> Application:
 app = _build_app()
 
 bot: Bot = app.bot
-create_task = app.create_task
 
 # A Bot API server lifts the 50 MB limit only when it runs with `--local`.
 UPLOAD_LIMIT = (2000 if bot.local_mode else 50) << 20

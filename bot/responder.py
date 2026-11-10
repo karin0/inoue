@@ -12,8 +12,9 @@ from telegram import (
 )
 from telegram.constants import ChatAction
 
-from .app import bot, create_task
+from .app import bot
 from .env import log
+from .tasks import create_task
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator

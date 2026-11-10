@@ -49,7 +49,7 @@ from telegram.error import RetryAfter
 from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
-from bot import MediaPayload, StickerPayload
+from bot import MediaPayload, StickerPayload, tasks
 from inoue.ai import packs
 from inoue.ai import session as ai
 from inoue.ai.history import agent_markup, record
@@ -73,6 +73,7 @@ from inoue.ai.session import (
     remember_answer,
 )
 from inoue.db import db
+from inoue.driver import DriverImpl
 from inoue.env import USER_ID
 from inoue.text import tilde
 from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, settle, transcript
@@ -1901,23 +1902,16 @@ async def test_a_forwarded_message_names_its_origin_when_another_person_wrote_it
     assert {k: v for k, v in reply_to.items() if 'text' in k} == {text: 'news'}
 
 
-async def test_the_application_waits_for_no_task_of_an_idle_session(
+async def test_the_bot_waits_for_no_task_of_an_idle_session(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    # The application's stop awaits every task of its `create_task`.
-    tracked: list[asyncio.Task] = []
-
-    def track(coro: Coroutine[None, None, None]) -> asyncio.Task:
-        tracked.append(task := asyncio.create_task(coro))
-        return task
-
-    monkeypatch.setattr(ai, 'create_task', track)
     monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
+    # The driver's own stop also closes the database.
+    monkeypatch.setattr(DriverImpl, 'post_stop', staticmethod(ai.stop))
     await ask('a')
     await spin()
-    assert all(t.done() for t in tracked)
-
-    await ai.stop()
+    async with asyncio.timeout(1):
+        await tasks.stop()
     assert clients[0].disconnected
     assert clients[0].texts == ['a']
 

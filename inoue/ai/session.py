@@ -1225,8 +1225,8 @@ class Session:
         # A client or a restart has set the digest.
         assert self._digest is not None
         db.set_ai_idle(*self._key, (int(at), self._digest))
-        # The application's stop waits for every task of its own
-        # `create_task`, and this one sleeps for most of an hour.
+        # The bot waits for every task of `create_task` before it exits, and
+        # this one sleeps for most of an hour.
         self._idle = asyncio.create_task(self._expire(at))
 
     @classmethod
