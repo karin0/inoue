@@ -2389,27 +2389,33 @@ async def test_a_restart_compacts_a_large_idle_session_at_its_time(
 
 @pytest.mark.parametrize('guest_query', [None, 'guest'])
 @pytest.mark.parametrize(
-    ('ahead', 'cli', 'restored'),
+    ('ahead', 'cli', 'dropped'),
     [
-        (60, {}, True),
-        (60, {'version': '2.2.0'}, False),
-        (60, {'model': 'claude-sonnet-5-5'}, False),
-        (0, {}, False),
+        (60, {}, None),
+        (60, {'version': '2.2.0'}, 'prefix changed'),
+        (60, {'model': 'claude-sonnet-5-5'}, 'prefix changed'),
+        (0, {}, 'passed while stopped'),
     ],
 )
 async def test_a_restart_restores_an_idle_session_only_while_its_cache_may_hold(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     guest_query: str | None,
     ahead: int,
     cli: dict[str, str],
-    restored: bool,
+    dropped: str | None,
 ):
     rs, msg = guest('a')
     msg.guest_query_id = guest_query
     await handle_ai(rs, msg, 'a')
     await restart(monkeypatch, ahead=ahead, cli=cli)
+    restored = dropped is None
     assert ((CHAT_ID, 0) in ai.sessions) == restored
     assert len(db.ai_idle_sessions()) == restored
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == 'WARNING']
+    assert warnings == (
+        [] if restored else [f'ai: {stored_session()}: idle timer dropped: {dropped}']
+    )
     await ai.stop()
 
 

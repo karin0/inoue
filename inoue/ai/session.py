@@ -1194,14 +1194,16 @@ class Session:
         armed again while the prompt cache may still hold its context. That needs
         `at` to lie ahead and the CLI that `cli` describes to give the prefix of
         `digest` to the session that a guest message or another message loads.'''
+        s = cls(key, guest=False)
         if at <= time.time():
+            log.warning('ai: %s: idle timer dropped: passed while stopped', s.id)
             return None
-        for guest in (False, True):
-            s = cls(key, guest=guest)
+        for s in (s, cls(key, guest=True)):
             if s._idle_digest(cli) == digest:
                 s._digest = digest
                 s._arm_idle(at)
                 return s
+        log.warning('ai: %s: idle timer dropped: prefix changed', s.id)
         return None
 
     async def fork(self, thread_id: int, cwd: str | None):
