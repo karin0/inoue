@@ -222,9 +222,13 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     for t in MessageType:
         if t not in _SHOWN and (v := getattr(m, t)):
             fields[t.value] = raw(_dict(v))
-    # python-telegram-bot lacks `rich_message` of Bot API 10.1.
+    # python-telegram-bot lacks `rich_message` of Bot API 10.1 and `widget` of
+    # 10.4.
     if (rich := m.api_kwargs.get('rich_message')) is not None:
         fields['rich'] = raw(rich)
+    if (widget := m.api_kwargs.get('widget')) is not None:
+        # The HTML of a widget draws its chat data, which holds what it shows.
+        fields['widget'] = raw({'data': widget['chat_data']} if 'chat_data' in widget else {})
     return fields
 
 

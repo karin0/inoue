@@ -579,6 +579,11 @@ LOCATION = {'latitude': 35.7, 'longitude': 139.7}
             {'rich_message': {'blocks': [{'type': 'paragraph', 'text': 'H\u200bi'}]}},
             {'rich': {'blocks': [{'type': 'paragraph', 'text': 'Hi'}]}},
         ),
+        (
+            {'widget': {'html': '<b>Usage</b>', 'chat_data': '{"context":1\u200b2}'}},
+            {'widget': {'data': '{"context":12}'}},
+        ),
+        ({'widget': {'html': '<b>Usage</b>'}}, {'widget': {}}),
     ],
 )
 def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
