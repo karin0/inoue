@@ -84,7 +84,7 @@ from .history import (
     text_of,
     thread,
 )
-from .known import QUOTE, Known, head, rewind_point
+from .known import QUOTE, Known, Rewind, head, rewind_point
 from .mtproto import mtproto, page
 from .packs import stickers_tool
 from .peers import Peers
@@ -910,16 +910,8 @@ class Session:
         '''Removes from the context the turns from the earliest one that holds one
         of `gone`, the messages from `first` on, by moving the session to a copy of
         its transcript that ends before that turn. The transcript stays.'''
-        texts = {m.message_id: text_of(m) for m in gone}
-        answers = {
-            head(t)
-            for m in gone
-            if (u := m.from_user) is not None and u.id == bot.bot.id and (t := m.text or m.caption)
-        }
         async with self._lock:
-            last = row[2] if (row := db.get_ai_session(*self._key)) is not None else None
-            entries = await asyncio.to_thread(get_session_messages, self._id, self._cwd)
-            if (point := rewind_point(entries, first, texts, answers, last)) is None:
+            if (point := await self._rewind_point(first, gone)) is None:
                 return
             await self._disconnect()
             fork = await asyncio.to_thread(fork_session, self._id, self._cwd, point.entry)
@@ -928,6 +920,24 @@ class Session:
             db.rewind_ai_session(*self._key, self._id, fork.session_id, point.answered)
             self._id = self._resume = fork.session_id
             self._options, self._prefix = self._configure(fork.session_id)
+
+    async def lacks(self, first: int, gone: Sequence[Message]):
+        '''Raises ValueError when the context holds one of `gone`, the messages
+        from `first` on, once the running turn ends.'''
+        async with self._lock:
+            if await self._rewind_point(first, gone) is not None:
+                raise ValueError('The context holds some of them, which /rewind removes.')
+
+    async def _rewind_point(self, first: int, gone: Sequence[Message]) -> Rewind | None:
+        texts = {m.message_id: text_of(m) for m in gone}
+        answers = {
+            head(t)
+            for m in gone
+            if (u := m.from_user) is not None and u.id == bot.bot.id and (t := m.text or m.caption)
+        }
+        last = row[2] if (row := db.get_ai_session(*self._key)) is not None else None
+        entries = await asyncio.to_thread(get_session_messages, self._id, self._cwd)
+        return rewind_point(entries, first, texts, answers, last)
 
     async def run(self, task: Task):
         if (message_id := task.message_id) is not None:
@@ -1840,12 +1850,31 @@ async def handle_rewind(rs: Responder, msg: Message):
     '''Agent: Rewinds the session to the reply'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat rewinds a session.')
+    await _remove(rs, msg, Session.rewind)
+
+
+@command
+async def handle_forget(rs: Responder, msg: Message):
+    '''Agent: Removes the reply and later messages from the chat history'''
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat forgets messages.')
+    await _remove(rs, msg, Session.lacks)
+
+
+async def _remove(
+    rs: Responder,
+    msg: Message,
+    prepare: Callable[[Session, int, Sequence[Message]], Awaitable[None]],
+):
+    '''Removes from the record the message that `msg` replies to, every later one
+    of its topic and `msg`, once `prepare` has readied the session of the topic,
+    unless it raises ValueError.'''
     if (target := reply(msg)) is None:
         return await rs.reply_cached('Reply to the earliest message to remove.')
     gone = since(*key(msg), target.message_id)
     if (s := _session(msg, create=False)) is not None:
         try:
-            await s.rewind(target.message_id, gone)
+            await prepare(s, target.message_id, gone)
         except ValueError as e:
             return await rs.reply_cached(str(e))
     db.delete_messages(USER_ID, {m.message_id for m in gone} | {msg.message_id})

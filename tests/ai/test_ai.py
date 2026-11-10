@@ -60,6 +60,7 @@ from inoue.ai.session import (
     handle_btw,
     handle_clear,
     handle_compact,
+    handle_forget,
     handle_fork,
     handle_mode,
     handle_name,
@@ -2877,13 +2878,15 @@ def topic_message(id: int, text: str, sender: dict[str, object], thread: int) ->
     )
 
 
-def rewind_to(target: TgMessage, id: int) -> tuple[FakeResponder, MagicMock]:
-    '''A `/rewind` with the id `id` that replies to `target` in its topic.'''
-    rs, msg = owner_chat('/rewind', target.message_thread_id)
+def rewind_to(
+    target: TgMessage, id: int, command: str = '/rewind'
+) -> tuple[FakeResponder, MagicMock]:
+    '''A `command` with the id `id` that replies to `target` in its topic.'''
+    rs, msg = owner_chat(command, target.message_thread_id)
     msg.message_id = id
     msg.reply_to_message = target
     msg.set_reaction = AsyncMock()
-    record(topic_message(id, '/rewind', SENDER, cast('int', target.message_thread_id)))
+    record(topic_message(id, command, SENDER, cast('int', target.message_thread_id)))
     return rs, msg
 
 
@@ -3046,6 +3049,99 @@ async def test_rewind_waits_for_the_running_turn(
     assert clients[0].texts == ['a', 'b']
     assert (row := db.get_ai_session(USER_ID, 3)) is not None
     assert row[0] != old
+
+
+async def test_forget_removes_only_the_record_of_messages_that_the_context_lacks(
+    clients: list[FakeClient], topic: list[TgMessage], tmp_path: Path
+):
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    old = write_turns(tmp_path, *TURNS[:2])
+    rs, msg = rewind_to(topic[2], 5, '/forget')
+    await handle_forget(rs, msg)
+    assert rs.replies == []
+    msg.set_reaction.assert_awaited_once_with(ReactionEmoji.RED_HEART)
+    assert db.get_ai_session(USER_ID, 3) == (old, ai.CWD, 1)
+    assert recorded(3) == [1, 2]
+    assert len(entry_texts(old)) == 2
+
+
+@pytest.mark.parametrize(
+    ('turns', 'first', 'error'),
+    [
+        (TURNS, 3, 'The context holds some of them, which /rewind removes.'),
+        (
+            (('user', prompt_of(1, 'a')), COMPACT, *TURNS[2:]),
+            2,
+            'Message 2 may lie in the context before its last compaction.',
+        ),
+    ],
+)
+async def test_forget_refuses_messages_that_the_context_holds(
+    clients: list[FakeClient],
+    topic: list[TgMessage],
+    tmp_path: Path,
+    turns: tuple[tuple[str, object], ...],
+    first: int,
+    error: str,
+):
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    old = write_turns(tmp_path, *turns)
+    rs, msg = rewind_to(topic[first - 1], 5, '/forget')
+    await handle_forget(rs, msg)
+    assert rs.replies == [(error, None, None)]
+    msg.set_reaction.assert_not_awaited()
+    assert db.get_ai_session(USER_ID, 3) == (old, ai.CWD, 1)
+    assert recorded(3) == [1, 2, 3, 4, 5]
+    assert len(clients) == 1
+
+
+async def test_forget_in_a_topic_without_a_session_changes_only_the_record(
+    topic: list[TgMessage],
+):
+    rs, msg = rewind_to(topic[2], 5, '/forget')
+    await handle_forget(rs, msg)
+    msg.set_reaction.assert_awaited_once_with(ReactionEmoji.RED_HEART)
+    assert recorded(3) == [1, 2]
+
+
+async def test_forget_takes_a_reply_in_the_private_chat():
+    rs, msg = owner_chat('/forget', 3)
+    await handle_forget(rs, msg)
+    rs2, msg = guest('/forget')
+    await handle_forget(rs2, msg)
+    assert rs.replies + rs2.replies == [
+        ('Reply to the earliest message to remove.', None, None),
+        ('Only the private chat forgets messages.', None, None),
+    ]
+
+
+async def test_forget_waits_for_the_running_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    topic: list[TgMessage],
+    tmp_path: Path,
+):
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    write_turns(tmp_path, *TURNS[:2])
+    FakeClient.gate.clear()
+    rs, msg = owner_chat('b', 3)
+    msg.message_id = 2
+    turn = asyncio.create_task(handle_ai(rs, msg, 'b'))
+    await spin()
+    rs, msg = rewind_to(topic[2], 5, '/forget')
+    forget = asyncio.ensure_future(handle_forget(rs, msg))
+    await spin()
+    assert not forget.done()
+    FakeClient.gate.set()
+    await asyncio.gather(turn, forget)
+    assert recorded(3) == [1, 2]
 
 
 def test_a_rewind_leaves_a_topic_that_left_its_session():

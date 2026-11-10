@@ -259,7 +259,7 @@ profile over MTProto by its id, which Telethon resolves only from its cache, so
 an account missing from the cache resolves by its username or after fetching
 the dialogs. inoue records there every message of that
 chat that the bot receives, sends or edits, from the request layer of
-`bot/request.py`, and keeps it until the bot deletes it or `/rewind` removes it. The record holds no message from before inoue
+`bot/request.py`, and keeps it until the bot deletes it or `/rewind` or `/forget` removes it. The record holds no message from before inoue
 started recording, and it keeps a message that `USER_ID` deleted, since the bot
 learns of no deletion in a private chat. Sent in reply to a message of a topic,
 `/rewind` removes that message, every later one of the topic and the command
@@ -268,7 +268,10 @@ that ends right before the earliest turn that holds one of them as its prompt,
 as an answer or in full. The copy comes from `fork_session` of
 claude-agent-sdk, which leaves the transcript itself for `claude --resume`.
 Since the SDK reads a transcript only from its last compaction on, `/rewind`
-refuses a message that the summary of that compaction may hold. The messages
+refuses a message that the summary of that compaction may hold. `/forget` removes
+the same messages from the record alone, so that no later turn of the session
+reads them, as it would read the command and the answers of `/btw`. It refuses
+when the context holds one of them, which only `/rewind` can remove. The messages
 stay in the chat, and the bot reacts to the command once it has removed them. It misses the messages of a downtime
 longer than a day, for which Telegram keeps no updates, and a message that the
 bot copies, such as one that `/play` replays, since `copyMessage` returns only
