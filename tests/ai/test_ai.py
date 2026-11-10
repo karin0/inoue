@@ -1271,7 +1271,7 @@ async def test_every_compaction_summarizes_the_chat():
     assert await hook(MagicMock(), None, MagicMock()) == {'systemMessage': ai.COMPACT_INSTRUCTIONS}
     before.assert_awaited_once()
     # The CLI waits for the hook as long as the turn before the compaction runs.
-    assert cast('int', matcher.timeout) > ai.PRE_COMPACT_SECS
+    assert cast('int', matcher.timeout) > ai.CONNECT_SECS + ai.TURN_SECS
 
 
 @pytest.mark.parametrize(('chat_id', 'agent'), [(USER_ID, 0), (CHAT_ID, None)])
@@ -2254,7 +2254,7 @@ async def test_a_failed_turn_before_a_compaction_leaves_the_compaction_to_go_on(
             await asyncio.sleep(1)
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
-    monkeypatch.setattr(ai, 'PRE_COMPACT_SECS', 0.01)
+    monkeypatch.setattr(ai, 'TURN_SECS', 0.1)
     monkeypatch.setattr(FakeClient, 'tokens', 800)
     await owner('a')
     rs = await owner('full')
@@ -2267,6 +2267,29 @@ async def test_a_failed_turn_before_a_compaction_leaves_the_compaction_to_go_on(
     assert compactions(caplog) == [
         'ai: sid: compacted (auto): 800 tokens of context -> 400 tokens of messages'
     ]
+    assert answer(rs) == 'answer to full'
+
+
+async def test_a_turn_spends_none_of_its_time_limit_on_the_turn_before_its_compaction(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    # The copy takes longer to connect and answer than the time limit of a turn,
+    # though each step keeps within its own limit.
+    async def connect(self: FakeClient):
+        if self.options.fork_session:
+            await asyncio.sleep(0.3)
+
+    async def hook(text: str):
+        if text == 'pre-compact':
+            await asyncio.sleep(0.4)
+
+    monkeypatch.setattr(FakeClient, 'connect', connect)
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    monkeypatch.setattr(ai, 'TURN_SECS', 0.5)
+    monkeypatch.setattr(FakeClient, 'tokens', 800)
+    await owner('a')
+    rs = await owner('full')
+    assert clients[1].disconnected
     assert answer(rs) == 'answer to full'
 
 

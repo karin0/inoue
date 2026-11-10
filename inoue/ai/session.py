@@ -145,7 +145,6 @@ COMPACT_TOKENS = 150_000
 UNATTENDED_TURNS = 25
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
-PRE_COMPACT_SECS = 10 * 60
 STATUS_SECS = 3
 # The length of the arguments of a tool call in the status message.
 STATUS_ARGS = 200
@@ -303,8 +302,9 @@ def _compaction_hook(before: Callable[[], Awaitable[None]]) -> HookMatcher:
         # instructions of the summary.
         return {'systemMessage': COMPACT_INSTRUCTIONS}
 
-    # `before` ends within `PRE_COMPACT_SECS`, after which it disconnects a client.
-    return HookMatcher(hooks=[instruct], timeout=PRE_COMPACT_SECS + CONNECT_SECS)
+    # `before` connects a client within `CONNECT_SECS`, runs a turn on it within
+    # `TURN_SECS` and disconnects it.
+    return HookMatcher(hooks=[instruct], timeout=TURN_SECS + 2 * CONNECT_SECS)
 
 
 def _read(cwd: str, name: str) -> str | None:
@@ -667,43 +667,19 @@ class Reply:
         self._last = time.monotonic()
 
 
-async def _turn(
-    client: ClaudeSDKClient,
-    prompt: str,
-    see: Callable[[Event], Awaitable[None]],
-    *,
-    cause: str = 'auto',
-) -> str:
-    '''Runs a turn of `prompt`, and logs a compaction in it as one that `cause`
-    started.'''
-    await client.query(prompt)
-    async with asyncio.timeout(TURN_SECS):
-        async for m in client.receive_response():
-            match m:
-                case SystemMessage(subtype='compact_boundary', data=data):
-                    stats = data['compact_metadata']
-                    # `pre_tokens` adds the usage of the last API call, which
-                    # holds the system prompt and the tools, to an estimate of
-                    # the later messages, while `post_tokens` estimates only
-                    # the messages that remain.
-                    log.info(
-                        'ai: %s: compacted (%s): %s tokens of context -> %s tokens of messages',
-                        data['session_id'],
-                        cause,
-                        stats['pre_tokens'],
-                        stats.get('post_tokens'),
-                    )
-                    await see(m)
-                case RateLimitEvent(rate_limit_info=info, session_id=session_id):
-                    quota.see(info)
-                    create_task(report(session_id, info))
-                case ResultMessage(is_error=True):
-                    raise RuntimeError(f'{m.subtype}: {m.errors or m.result}')
-                case ResultMessage(result=result):
-                    return result or ''
-                case _:
-                    await see(m)
-    raise RuntimeError('Claude Code ended the turn without a result')
+def _log_compaction(boundary: SystemMessage, cause: str):
+    data = boundary.data
+    stats = data['compact_metadata']
+    # `pre_tokens` adds the usage of the last API call, which holds the system
+    # prompt and the tools, to an estimate of the later messages, while
+    # `post_tokens` estimates only the messages that remain.
+    log.info(
+        'ai: %s: compacted (%s): %s tokens of context -> %s tokens of messages',
+        data['session_id'],
+        cause,
+        stats['pre_tokens'],
+        stats.get('post_tokens'),
+    )
 
 
 # The CLI writes an error of the API, such as an overload, as an assistant
@@ -736,19 +712,6 @@ def _context(session_id: str, cwd: str) -> int | None:
 def _message_tokens(usage: ContextUsageResponse) -> int:
     # The CLI leaves out a category that has no tokens.
     return sum(c['tokens'] for c in usage['categories'] if c['name'] == 'Messages')
-
-
-async def _compact(client: ClaudeSDKClient, cause: str) -> str | None:
-    '''Returns the result of the turn when it did not compact. The CLI reports a
-    failed compaction, such as one over the usage limit, only in the transcript.'''
-    compacted = False
-
-    async def see(event: Event):
-        nonlocal compacted
-        compacted |= isinstance(event, SystemMessage) and event.subtype == 'compact_boundary'
-
-    result = await _turn(client, '/compact', see, cause=cause)
-    return None if compacted else result
 
 
 type Key = tuple[int, int]
@@ -802,6 +765,7 @@ class Session:
         '_digest',
         '_prefix',
         '_now',
+        '_deadline',
         '_left',
         '_configure',
     )
@@ -812,6 +776,8 @@ class Session:
         self._cwd = cwd
         self._key = key
         self._now: _Turn | None = None
+        # The deadline of the turn that runs on `_client`.
+        self._deadline: asyncio.Timeout | None = None
         # The turns without a message of `USER_ID` that may still run.
         self._left = UNATTENDED_TURNS
         # The session that the next client resumes once it has a transcript,
@@ -1006,7 +972,54 @@ class Session:
 
     async def _converse(self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn):
         with self._running(turn):
-            await _turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
+            await self._turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
+
+    async def _turn(
+        self,
+        client: ClaudeSDKClient,
+        prompt: str,
+        see: Callable[[Event], Awaitable[None]],
+        *,
+        cause: str = 'auto',
+    ) -> str:
+        '''Runs a turn of `prompt`, and logs a compaction in it as one that `cause`
+        started.'''
+        await client.query(prompt)
+        async with asyncio.timeout(TURN_SECS) as deadline:
+            # Only `_client` compacts, since a copy of the session never does.
+            if client is self._client:
+                self._deadline = deadline
+            try:
+                async for m in client.receive_response():
+                    match m:
+                        case SystemMessage(subtype='compact_boundary'):
+                            _log_compaction(m, cause)
+                            await see(m)
+                        case RateLimitEvent(rate_limit_info=info, session_id=session_id):
+                            quota.see(info)
+                            create_task(report(session_id, info))
+                        case ResultMessage(is_error=True):
+                            raise RuntimeError(f'{m.subtype}: {m.errors or m.result}')
+                        case ResultMessage(result=result):
+                            return result or ''
+                        case _:
+                            await see(m)
+            finally:
+                if client is self._client:
+                    self._deadline = None
+        raise RuntimeError('Claude Code ended the turn without a result')
+
+    async def _compact(self, client: ClaudeSDKClient, cause: str) -> str | None:
+        '''Returns the result of the turn when it did not compact. The CLI reports a
+        failed compaction, such as one over the usage limit, only in the transcript.'''
+        compacted = False
+
+        async def see(event: Event):
+            nonlocal compacted
+            compacted |= isinstance(event, SystemMessage) and event.subtype == 'compact_boundary'
+
+        result = await self._turn(client, '/compact', see, cause=cause)
+        return None if compacted else result
 
     @contextmanager
     def _running(self, turn: _Turn) -> Generator[None]:
@@ -1021,14 +1034,26 @@ class Session:
     async def _before_compaction(self):
         '''Shows each step of the compaction on the status of the turn that waits
         for it, and in the private chat of `USER_ID` runs a `pre-compact` turn
-        first.'''
+        first. The deadline of the turn that waits stops until the hook ends,
+        since the CLI waits for the hook meanwhile.'''
         outer = self._now
-        if self._key[0] == USER_ID:
+        deadline = self._deadline
+        assert deadline is not None
+        loop = asyncio.get_running_loop()
+        left = cast('float', deadline.when()) - loop.time()
+        deadline.reschedule(None)
+        try:
+            if self._key[0] == USER_ID:
+                if outer is not None:
+                    await outer.reply.step('pre-compact')
+                await self._pre_compact()
             if outer is not None:
-                await outer.reply.step('pre-compact')
-            await self._pre_compact()
-        if outer is not None:
-            await outer.reply.step('compact')
+                await outer.reply.step('compact')
+        finally:
+            # The turn may have ended meanwhile, such as an idle compaction
+            # that `stop` cancelled.
+            if self._deadline is deadline:
+                deadline.reschedule(loop.time() + left)
 
     async def _pre_compact(self):
         '''Runs a `pre-compact` turn in a copy of the session, which resumes the
@@ -1039,7 +1064,7 @@ class Session:
         if text is not None:
             fields['instructions'] = text
         try:
-            async with asyncio.timeout(PRE_COMPACT_SECS), self._copy() as client:
+            async with self._copy() as client:
                 await self._unattended(client, fields)
         except Exception as e:
             log.warning('ai: %s: pre-compact: %r', self._id, e)
@@ -1141,7 +1166,7 @@ class Session:
             before = (await client.get_context_usage())['totalTokens']
             latest = db.last_message_id(*self._key) or 0
             with self._running(_Turn(reply, latest, allows_shell=False, attended=True)):
-                result = await _compact(client, 'command')
+                result = await self._compact(client, 'command')
             if result is not None:
                 raise RuntimeError(f'not compacted: {result}')
             return before, (await client.get_context_usage())['totalTokens']
@@ -1335,7 +1360,7 @@ class Session:
                 client = await self._connect()
                 if (
                     _message_tokens(await client.get_context_usage()) > COMPACT_TOKENS
-                    and (result := await _compact(client, 'idle')) is not None
+                    and (result := await self._compact(client, 'idle')) is not None
                 ):
                     log.warning('ai: %s: not compacted: %r', self._id, result)
         finally:
