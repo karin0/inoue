@@ -198,8 +198,36 @@ async def test_send_sends_an_html_file_as_a_widget_and_shows_only_its_data(tmp_p
         'from': {'name': '?'},
         'widget': {'data': '{"n":1}'},
     }
-    widget.assert_awaited_once_with(args, '<p>a</p>', '{"n":1}')
+    widget.assert_awaited_once_with(args, '<p>a</p>', '{"n":1}', None)
     assert attached == []
+
+
+async def test_send_gives_a_widget_the_absolute_path_of_its_executable_on_request(tmp_path: Path):
+    (tmp_path / 'a.html').write_text('<p>a</p>')
+    (handler := tmp_path / 'h').write_text('#!/bin/sh\n')
+    handler.chmod(0o755)
+    widget = AsyncMock(return_value=None)
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, AsyncMock(), AsyncMock(), widget)
+    args: send.WidgetSendArgs = {'widget': {'path': 'a.html', 'on_request': 'h'}}
+    await tool.handler(args)
+    widget.assert_awaited_once_with(args, '<p>a</p>', None, str(handler))
+
+
+async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows_the_shell(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    (tmp_path / 'a.html').write_text('<p>a</p>')
+    (handler := tmp_path / 'h').write_text('#!/bin/sh\n')
+    widget = AsyncMock()
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, AsyncMock(), AsyncMock(), widget)
+    with pytest.raises(ValueError, match=r'^No executable file at'):
+        await tool.handler({'widget': {'path': 'a.html', 'on_request': 'h'}})
+    handler.chmod(0o755)
+    tool = send_tool(str(tmp_path), 42, None, lambda: False, AsyncMock(), AsyncMock(), widget)
+    with pytest.raises(ValueError, match='did not allow shell commands'):
+        await tool.handler({'widget': {'path': 'a.html', 'on_request': 'h'}})
+    assert 'refused: on_request h' in caplog.text
+    widget.assert_not_awaited()
 
 
 async def test_send_reads_a_widget_only_from_a_file_that_it_reaches(tmp_path: Path):

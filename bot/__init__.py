@@ -25,7 +25,7 @@ from .responder import EditHandle, Responder
 from .rich import send_rich
 from .tasks import create_task
 from .text import escape, html_escape, shorten, truncate_text
-from .widget import send_widget
+from .widget import answer_widget_query, edit_widget_data, effective_sender, send_widget
 
 __all__ = [
     'log',
@@ -38,6 +38,9 @@ __all__ = [
     'Responder',
     'send_rich',
     'send_widget',
+    'edit_widget_data',
+    'answer_widget_query',
+    'effective_sender',
     'disabled_button',
     'EditHandle',
     'escape',

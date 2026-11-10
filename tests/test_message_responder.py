@@ -69,7 +69,7 @@ async def test_a_widget_reply_quotes_the_wrapped_message_in_its_topic(
     sent = MagicMock(spec=Message, chat_id=1, message_id=11)
     request = AsyncMock(return_value=sent)
     monkeypatch.setattr(widget.bot, 'do_api_request', request)
-    handle = await MessageResponder(m).reply_widget('<p>a</p>', '{}')
+    handle = await MessageResponder(m).reply_widget('<p>a</p>', '{}', allow_queries=True)
     assert handle.get_message() is sent
     request.assert_awaited_once_with(
         'sendWidget',
@@ -78,6 +78,7 @@ async def test_a_widget_reply_quotes_the_wrapped_message_in_its_topic(
             'message_thread_id': thread,
             'html': '<p>a</p>',
             'chat_data': '{}',
+            'allow_queries': True,
             'reply_parameters': ReplyParameters(10, allow_sending_without_reply=True),
         },
         Message,

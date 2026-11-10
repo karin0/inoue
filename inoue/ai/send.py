@@ -1,5 +1,6 @@
 import json
 import mimetypes
+import os
 
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
@@ -47,6 +48,7 @@ class SendArgs(TypedDict):
 class WidgetArgs(TypedDict):
     path: str
     data: NotRequired[str]
+    on_request: NotRequired[str]
 
 
 class WidgetSendArgs(SendArgs):
@@ -54,6 +56,12 @@ class WidgetSendArgs(SendArgs):
 
 
 WIDGET_GUIDE = Path('inoue/ai/widget.md').resolve()
+
+# Sends the widget of a send call with its HTML, its chat data and its
+# `on_request`.
+type WidgetSender = Callable[
+    [Mapping[str, object], str, str | None, str | None], Awaitable[Message | None]
+]
 
 
 def payload(file: Path) -> MediaPayload[Path]:
@@ -77,7 +85,7 @@ def send_tool(
     allowed: Callable[[], bool],
     deliver: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
     rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
-    widget: Callable[[Mapping[str, object], str, str | None], Awaitable[Message | None]] | None,
+    widget: WidgetSender | None,
 ) -> SdkMcpTool[WidgetSendArgs]:
     '''The send tool, which also sends a widget through `widget` unless it is
     None.'''
@@ -90,6 +98,16 @@ def send_tool(
             raise ValueError('This turn sends only a file in your working directory.')
         if not path.is_file():
             raise ValueError(f'No file at {tilde(path)}.')
+        return path
+
+    def executable(name: str) -> str:
+        # The bot runs it later, outside the turn, like a shell command.
+        if not allowed():
+            log.warning('send: %d: refused: on_request %s', chat_id, name)
+            raise ValueError('The owner did not allow shell commands in this turn.')
+        path = os.path.abspath(Path(cwd, Path(name).expanduser()))
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            raise ValueError(f'No executable file at {tilde(path)}.')
         return path
 
     def media(name: str) -> MediaPayload:
@@ -109,9 +127,8 @@ def send_tool(
     forms = '`path`, `message_id`, `sticker` and `markdown`'
     if widget is not None:
         description += (
-            ' Or send a widget embedded inside the message, by `widget`: the '
-            'HTML file at `path`, with the '
-            'optional `data`. Read '
+            ' Or send a widget embedded inside the message, by `widget`: the HTML file at '
+            '`path`, with the optional `data` and an optional `on_request`. Read '
             f'{WIDGET_GUIDE} for how to write one.'
         )
         forms = '`path`, `message_id`, `sticker`, `markdown` and `widget`'
@@ -131,7 +148,8 @@ def send_tool(
                 sent = await rich(args, markdown)
             case {'widget': {'path': str(name)} as w} if len(args) == 1 and widget is not None:
                 html = file(name).read_text(encoding='utf-8')
-                sent = await widget(args, html, w.get('data'))
+                on_request = None if (e := w.get('on_request')) is None else executable(e)
+                sent = await widget(args, html, w.get('data'), on_request)
             case _:
                 return error(f'Give one of {forms}.')
         log.info('send: %d: %s', chat_id, args)

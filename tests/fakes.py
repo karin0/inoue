@@ -107,8 +107,8 @@ class FakeResponder(Responder):
         its media in `output`, and answers each one with `handle`, a handle on the
         message this responder wraps. A reply takes media while `takes` holds, and
     records each rich message in `rich`, which is None when replies cannot be rich,
-    and each widget in `widgets` as its html and data, which is None when replies
-    cannot be widgets.'''
+    and each widget in `widgets` as its html, its data and whether it allows
+    queries, which is None when replies cannot be widgets.'''
 
     __slots__ = ('_msg', 'replies', 'quotes', 'output', 'handle', 'takes', 'rich', 'widgets')
 
@@ -131,7 +131,7 @@ class FakeResponder(Responder):
         self.handle = FakeEditHandle(self.get_message_key(), self)
         self.takes = True
         self.rich: list[str] | None = []
-        self.widgets: list[tuple[str, str | None]] | None = None
+        self.widgets: list[tuple[str, str | None, bool]] | None = None
 
     async def reply(
         self,
@@ -165,9 +165,11 @@ class FakeResponder(Responder):
     def takes_widget(self) -> bool:
         return self.widgets is not None
 
-    async def reply_widget(self, html: str, data: str | None) -> FakeEditHandle:
+    async def reply_widget(
+        self, html: str, data: str | None, *, allow_queries: bool
+    ) -> FakeEditHandle:
         assert self.widgets is not None
-        self.widgets.append((html, data))
+        self.widgets.append((html, data, allow_queries))
         return self.handle
 
     def reply_copy(self, from_chat_id: int, message_id: int):

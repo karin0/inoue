@@ -123,6 +123,15 @@ class DataStore:
 
                 CREATE INDEX IF NOT EXISTS Message_thread
                 ON Message (chat_id, thread_id, message_id);
+
+                -- `on_request` is the executable that answers the requests of
+                -- the widget of the message.
+                CREATE TABLE IF NOT EXISTS AiWidget (
+                    chat_id    INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    on_request TEXT    NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
+                );
                 ''')
         log.debug('Connected to db: %s', DB_FILE)
 
@@ -625,17 +634,30 @@ class DataStore:
             )
 
     def delete_message(self, chat_id: int, message_id: int):
-        with self.conn:
-            self.conn.execute(
-                'DELETE FROM Message WHERE chat_id = ? AND message_id = ?;', (chat_id, message_id)
-            )
+        self.delete_messages(chat_id, (message_id,))
 
     def delete_messages(self, chat_id: int, message_ids: Iterable[int]):
+        keys = [(chat_id, id) for id in message_ids]
         with self.conn:
+            self.conn.executemany('DELETE FROM Message WHERE chat_id = ? AND message_id = ?;', keys)
             self.conn.executemany(
-                'DELETE FROM Message WHERE chat_id = ? AND message_id = ?;',
-                ((chat_id, id) for id in message_ids),
+                'DELETE FROM AiWidget WHERE chat_id = ? AND message_id = ?;', keys
             )
+
+    def add_ai_widget(self, chat_id: int, message_id: int, on_request: str):
+        with self.conn:
+            self.conn.execute(
+                'INSERT INTO AiWidget (chat_id, message_id, on_request) VALUES (?, ?, ?);',
+                (chat_id, message_id, on_request),
+            )
+
+    def ai_widget(self, chat_id: int, message_id: int) -> str | None:
+        '''The `on_request` of the widget of a message.'''
+        cursor = self.conn.execute(
+            'SELECT on_request FROM AiWidget WHERE chat_id = ? AND message_id = ?;',
+            (chat_id, message_id),
+        )
+        return row[0] if (row := cursor.fetchone()) else None
 
     def messages_from(self, chat_id: int, thread_id: int, first: int) -> list[str]:
         '''The messages of the topic from the message `first` on.'''

@@ -247,6 +247,7 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
         db.conn.execute('DELETE FROM AiSession;')
         db.conn.execute('DELETE FROM AiChat;')
         db.conn.execute('DELETE FROM Message;')
+        db.conn.execute('DELETE FROM AiWidget;')
         db.conn.execute("DELETE FROM KV WHERE key GLOB 'ai-*';")
 
 
@@ -1147,12 +1148,12 @@ async def test_a_widget_follows_the_texts_before_it_and_replies_through_the_resp
     rs.handle.message = message = MagicMock(name='message')
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     args = {'widget': {'path': 'a.html'}}
-    call = asyncio.ensure_future(reply.send_widget(args, '<p>a</p>', None))
+    call = asyncio.ensure_future(reply.send_widget(args, '<p>a</p>', None, None))
     await asyncio.sleep(0)
     assert rs.widgets == []
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     assert await call is message
-    assert rs.widgets == [('<p>a</p>', None)]
+    assert rs.widgets == [('<p>a</p>', None, False)]
 
 
 async def test_a_widget_that_a_reply_cannot_take_fails_the_send():
@@ -1161,7 +1162,7 @@ async def test_a_widget_that_a_reply_cannot_take_fails_the_send():
     args = {'widget': {'path': 'a.html'}}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     with pytest.raises(ValueError, match='cannot be a widget'):
-        await reply.send_widget(args, '<p>a</p>', None)
+        await reply.send_widget(args, '<p>a</p>', None, None)
     assert rs.replies == []
 
 
@@ -1173,7 +1174,7 @@ async def test_a_widget_of_a_turn_without_a_message_goes_to_its_topic(
     reply = ai.Reply(CHAT_ID, 5, None)
     args = {'widget': {'path': 'a.html', 'data': '{}'}}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
-    assert await reply.send_widget(args, '<p>a</p>', '{}') is sent
+    assert await reply.send_widget(args, '<p>a</p>', '{}', None) is sent
     request.assert_awaited_once_with(
         'sendWidget',
         {
@@ -1181,10 +1182,35 @@ async def test_a_widget_of_a_turn_without_a_message_goes_to_its_topic(
             'message_thread_id': 5,
             'html': '<p>a</p>',
             'chat_data': '{}',
+            'allow_queries': False,
             'reply_parameters': None,
         },
         TgMessage,
     )
+
+
+async def test_a_widget_with_on_request_allows_queries_and_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    sent = MagicMock(name='sent', chat_id=CHAT_ID, message_id=8)
+    request = AsyncMock(return_value=sent)
+    monkeypatch.setattr(ai.bot, 'do_api_request', request)
+    reply = ai.Reply(CHAT_ID, 0, None)
+    args = {'widget': {'path': 'a.html', 'on_request': 'h'}}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await reply.send_widget(args, '<p>a</p>', None, '/w/h') is sent
+    [call] = request.await_args_list
+    assert call.args[1]['allow_queries'] is True
+    assert db.ai_widget(CHAT_ID, 8) == '/w/h'
+
+    rs, msg = guest('a')
+    rs.widgets = []
+    rs.handle.message = MagicMock(name='message', chat_id=CHAT_ID, message_id=9)
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    await reply.send_widget(args, '<p>a</p>', None, '/w/h')
+    assert rs.widgets == [('<p>a</p>', None, True)]
+    assert db.ai_widget(CHAT_ID, 9) == '/w/h'
 
 
 async def test_a_send_returns_the_message_that_it_sent():
@@ -1534,7 +1560,8 @@ async def test_usage_gives_a_widget_the_context_and_the_quota(
         rs, msg = guest('/usage')
         rs.widgets = []
         await handle_usage(rs, msg)
-        [(html, data)] = rs.widgets
+        [(html, data, queries)] = rs.widgets
+        assert not queries
         assert html == ai.USAGE_WIDGET
         assert rs.replies == []
         assert data is not None
@@ -3445,6 +3472,38 @@ async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_a
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
     assert cast('dict', prompt['message'])['note'] == 'from 5'
     assert db.ai_tasks() == []
+
+
+async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
+    widget = {'html': '<p>a</p>', 'chat_data': '{"n":2}'}
+    record(
+        TgMessage.de_json(
+            {
+                'message_id': 80,
+                'date': 0,
+                'chat': {'id': USER_ID, 'type': 'private'},
+                'from': BOT_SENDER,
+                'message_thread_id': 3,
+                'is_topic_message': True,
+                'widget': widget,
+            },
+            None,
+        )
+    )
+    ai.pass_notify(3, 80, 'two')
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[0])
+    assert (prompt['event'], prompt['notify']) == ('widget', 'two')
+    assert cast('dict', prompt['message'])['widget'] == {'data': '{"n":2}'}
+    assert prompt['turns_left'] == ai.UNATTENDED_TURNS
+    answered = posts.await_args
+    assert answered is not None
+    assert answered.kwargs['message_thread_id'] == 3
+    assert getattr(answered.kwargs.get('reply_parameters'), 'message_id', None) == 80
 
 
 @pytest.mark.usefixtures('agents')

@@ -17,6 +17,7 @@ OWNER = {'name': 'Host', 'role': 'owner'}
 BOT = {'name': 'Bot', 'role': 'bot'}
 ALICE = {'name': 'Alice'}
 PHOTO = {'kind': 'photo', 'mime': 'image/jpeg'}
+WIDGET = {'data': '1'}
 
 
 def prompt(**fields: object) -> str:
@@ -57,6 +58,7 @@ def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
                 [
                     {'id': 7, 'from': OWNER, 'forwarded_from': ALICE, 'forwarded_text': 'news'},
                     {'id': 8, 'from': ALICE, 'date': 'd', 'media': PHOTO},
+                    {'id': 6, 'from': BOT, 'widget': WIDGET},
                 ]
             ),
         ),
@@ -72,6 +74,7 @@ def test_an_answer_of_the_bot_refers_to_the_message_it_answered(known: Known):
 def test_a_message_that_a_prompt_or_a_tool_result_held_appears_as_its_id(known: Known):
     assert known.fold({'id': 9, 'from': ALICE, 'date': 'd', 'text': 'hi'}) == {'id': 9}
     assert known.fold({'id': 8, 'from': ALICE, 'media': PHOTO}) == {'id': 8}
+    assert known.fold({'id': 6, 'from': BOT, 'widget': WIDGET}) == {'id': 6}
     forwarded = {'id': 7, 'from': OWNER, 'forwarded_from': ALICE, 'forwarded_text': 'news'}
     assert known.fold(forwarded) == {'id': 7}
 
@@ -85,6 +88,8 @@ def test_a_message_that_a_prompt_or_a_tool_result_held_appears_as_its_id(known: 
         {'id': 7, 'from': OWNER, 'forwarded_from': ALICE, 'forwarded_text': 'edited'},
         # A turn with the shell gives the path of the file.
         {'id': 8, 'from': ALICE, 'media': {**PHOTO, 'path': 'attachments/a.jpg'}},
+        # The widget's data changed after the context held it.
+        {'id': 6, 'from': BOT, 'widget': {'data': '2'}},
         # The compaction left these out of the context.
         {'id': 1, 'from': OWNER, 'text': 'old'},
         {'id': 2, 'from': BOT, 'text': 'old answer'},

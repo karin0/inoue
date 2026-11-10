@@ -90,7 +90,7 @@ from .mtproto import mtproto, page
 from .packs import stickers_tool
 from .peers import Peers
 from .schedule import Task, quota, report, schedule_tool, tell_tool
-from .send import react_tool, send_tool
+from .send import WidgetSender, react_tool, send_tool
 from .transcript import Transcript
 
 if TYPE_CHECKING:
@@ -214,11 +214,12 @@ _UNATTENDED = f'''A turn may also come without a message of your owner: with the
 due, `pre-compact` right before your context is compacted, `fork` in a new agent that \
 you were copied into, whose `agent` is the id of the original, or `reaction` when your \
 owner, or the agent whose id is `agent`, reacts with the emoji of `reaction` to `message`, \
-a message of your chat or a text that you sent another agent. A turn whose `ephemeral` \
-is true, such as a `pre-compact` turn, runs in a copy of this session that is discarded \
-after the turn. The compaction that follows a `pre-compact` turn writes the summary, and \
-the turn's `instructions` are the `PRE-COMPACT.md` of your working directory, when it \
-exists. \
+a message of your chat or a text that you sent another agent, or `widget` when the \
+`on_request` of the widget `message` returns the text of `notify`. A turn \
+whose `ephemeral` is true, such as a `pre-compact` turn, runs in a copy of this session \
+that is discarded after the turn. The compaction that follows a `pre-compact` turn writes \
+the summary, and the turn's `instructions` are the `PRE-COMPACT.md` of your working \
+directory, when it exists. \
 `turns_left` counts the turns without a message that may still run before your owner \
 writes or reacts again, and each wake takes one. Such a turn also carries `quota` while the \
 subscription that runs you has little quota left.'''
@@ -334,7 +335,7 @@ def _options(
     shell_allowed: Callable[[], bool],
     send: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
     rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
-    widget: Callable[[Mapping[str, object], str, str | None], Awaitable[Message | None]] | None,
+    widget: WidgetSender | None,
     react: Callable[[int | None, str | None], Awaitable[None]] | None,
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
@@ -576,24 +577,30 @@ class Reply:
         return sent
 
     async def send_widget(
-        self, args: Mapping[str, object], html: str, data: str | None
+        self, args: Mapping[str, object], html: str, data: str | None, on_request: str | None
     ) -> Message | None:
         '''Sends a widget of `html` whose chat data is `data` for the send call
-        with `args`.'''
+        with `args`, and whose requests `on_request` answers.'''
         await self._reach(args)
+        queries = on_request is not None
         if (o := self._origin) is None:
             sent = await send_widget(
                 self._chat_id,
                 html,
                 data,
+                allow_queries=queries,
                 message_thread_id=self._thread_id or None,
                 reply_to=self._answers,
             )
         elif not o.rs.takes_widget():
             raise ValueError('This answer cannot be a widget.')
         else:
-            sent = (await o.rs.reply_widget(html, data)).get_message()
+            sent = (await o.rs.reply_widget(html, data, allow_queries=queries)).get_message()
         self._sent = True
+        if on_request is not None:
+            # Only a message, which an inline answer lacks, takes a widget.
+            assert sent is not None
+            db.add_ai_widget(sent.chat_id, sent.message_id, on_request)
         return sent
 
     async def _reach(self, args: Mapping[str, object]):
@@ -937,6 +944,22 @@ class Session:
             )
         )
 
+    async def notify(self, message_id: int, text: str):
+        '''Runs a turn about the `notify` text that the `on_request` of the widget
+        of the message `message_id` returned, which replies to the widget.'''
+        await self._use(lambda client: self._notify(client, message_id, text))
+
+    async def _notify(self, client: ClaudeSDKClient, message_id: int, text: str):
+        m = recorded(message_id)
+        fields: Fields = {
+            'event': 'widget',
+            'notify': text,
+            'message': {'id': message_id}
+            if m is None
+            else (await self.known()).fold(await entry(m)),
+        }
+        await self._unattended(client, fields, message_id if m is not None else None)
+
     async def _reaction(self, client: ClaudeSDKClient, task: Task, message_id: int):
         '''Runs a turn about the reaction of `task` to the message `message_id`,
         which replies to that message when it lies in this topic.'''
@@ -1112,9 +1135,9 @@ class Session:
         return self._current().reply.send_rich(args, markdown)
 
     def _send_widget(
-        self, args: Mapping[str, object], html: str, data: str | None
+        self, args: Mapping[str, object], html: str, data: str | None, on_request: str | None
     ) -> Awaitable[Message | None]:
-        return self._current().reply.send_widget(args, html, data)
+        return self._current().reply.send_widget(args, html, data, on_request)
 
     async def _react(self, message_id: int | None, emoji: str | None):
         '''Reacts as the react tool asks, and passes a reaction to the message of
@@ -1444,6 +1467,12 @@ def handle_reaction(r: MessageReactionUpdated):
     if _is_agent(agent):
         emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
         pass_reaction(agent, r.message_id, agent, emoji, unattended=False)
+
+
+def pass_notify(thread_id: int, message_id: int, text: str):
+    '''Passes the `notify` text of the widget of the message `message_id` to the
+    agent of its topic.'''
+    create_task(_load((USER_ID, thread_id), guest=False).notify(message_id, text))
 
 
 def _is_agent(thread_id: int | None) -> bool:
@@ -1944,7 +1973,9 @@ async def handle_usage(rs: Responder, msg: Message):
         data: Fields = {'quota': quota.data()}
         if s is not None:
             data['context'] = tokens
-        await rs.reply_widget(USAGE_WIDGET, json.dumps(data, separators=(',', ':')))
+        await rs.reply_widget(
+            USAGE_WIDGET, json.dumps(data, separators=(',', ':')), allow_queries=False
+        )
         return
     if s is None:
         context = 'No session in this chat.'

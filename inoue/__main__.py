@@ -15,10 +15,10 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 
-from bot import Responder, app, shorten
+from bot import Responder, app, effective_sender, shorten
 
 from . import media, merge, misc, run  # noqa: F401
-from .ai import handle_reaction, record
+from .ai import handle_reaction, handle_widget_query, record
 from .commands import handle_help
 from .ctx import Sender, use_context
 from .env import (
@@ -52,7 +52,7 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
     sender_name = None
     valid = False
 
-    if (sender := update.effective_sender) is not None:
+    if (sender := effective_sender(update)) is not None:
         sender_id = sender.id
         if isinstance(sender, User):
             sender_name = sender.full_name
@@ -151,6 +151,9 @@ async def dispatch(update: Update, rs: Responder | None, sender: Sender | None, 
     elif (reaction := update.message_reaction) is not None:
         log.info('%s: reaction %s', src, reaction.message_id)
         handle_reaction(reaction)
+    elif (query := update.api_kwargs.get('widget_query')) is not None:
+        log.info('%s: widget query %s', src, query['data'])
+        await handle_widget_query(query)
     else:
         log.warning('%s: unhandled: %s', src, update)
 
@@ -167,6 +170,7 @@ UPDATES = (
     Update.CHOSEN_INLINE_RESULT,
     Update.GUEST_MESSAGE,
     Update.MESSAGE_REACTION,
+    'widget_query',
 )
 
 

@@ -121,6 +121,11 @@ def test_the_server_offers_the_chat_and_the_media_tools():
     assert set(tools()) == {'chat', 'media'}
 
 
+def holding(o: object) -> Known:
+    '''The knowledge of a context that holds the messages that `o` describes.'''
+    return Known({}, {id: (t, m, w) for id, t, m, w in _messages(o)}, {}, None)
+
+
 async def read(args: dict[str, object], **kwargs: Any) -> list[dict[str, object]]:
     result = await tools(**kwargs)['chat'].handler(args)
     return json.loads(result['content'][0]['text'])
@@ -228,7 +233,7 @@ async def test_the_chat_tool_reads_the_sender_of_a_message():
 
 async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
     receive(message(1, 'a'), message(2, 'b'))
-    assert (await read({}, known=Known({}, {1: ('a', None)}, {}, None)))[0] == {'id': 1}
+    assert (await read({}, known=Known({}, {1: ('a', None, None)}, {}, None)))[0] == {'id': 1}
 
 
 async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn_held_it():
@@ -239,9 +244,6 @@ async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn
     assert entry['from'] == {'name': 'Bot', 'username': 'the_bot', 'role': 'bot', 'agent': 'claw'}
     assert entry['note'] == 'hi'
     assert 'text' not in entry
-
-    def holding(m: dict[str, object]) -> Known:
-        return Known({}, {id: (text, media) for id, text, media in _messages(m)}, {}, None)
 
     assert await read({}, known=holding(entry)) == [{'id': 1}]
     assert await read({}, known=holding({**entry, 'note': 'edited'})) == [entry]
@@ -667,8 +669,7 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     tool = send_tool(str(tmp_path), USER_ID, None, lambda: False, deliver, AsyncMock(), None)
     result = await tool.handler({'path': 'a.webp'})
     described = json.loads(result['content'][0]['text'])
-    known = Known({}, {id: (text, media) for id, text, media in _messages(described)}, {}, None)
-    assert await read({}, known=known) == [{'id': 2}]
+    assert await read({}, known=holding(described)) == [{'id': 2}]
 
 
 async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes():

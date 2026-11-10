@@ -40,8 +40,8 @@ class Known:
     # The text of each answer, and the id of the message it answered, or None
     # for an answer of a turn without a message.
     answers: Mapping[str, int | None]
-    # The text and the media of each message by its id.
-    messages: Mapping[int, tuple[object, object]]
+    # The text, the media and the widget of each message by its id.
+    messages: Mapping[int, tuple[object, object, object]]
     # The latest `chat` and `bot` of the prompts.
     context: Mapping[str, object]
     # The latest sender of a prompt's message.
@@ -50,7 +50,7 @@ class Known:
     @classmethod
     def read(cls, session_id: str, cwd: str) -> Known:
         answers: dict[str, int | None] = {}
-        messages: dict[int, tuple[object, object]] = {}
+        messages: dict[int, tuple[object, object, object]] = {}
         context: dict[str, object] = {}
         sender: object = None
         # Whether the texts of the latest turn are answers, which the turns of
@@ -80,8 +80,8 @@ class Known:
                         messages[answered] = _content(prompt)
                 elif 'event' in o:
                     answering, answered = True, None
-                for id, text, media in _messages(o):
-                    messages[id] = (text, media)
+                for id, text, media, widget in _messages(o):
+                    messages[id] = (text, media, widget)
         return cls(answers, messages, context, sender)
 
     def trim(self, prompt: Fields) -> Fields:
@@ -129,16 +129,17 @@ def _objects(content: str | list[dict]) -> Iterator[object]:
         yield o
 
 
-def _content(m: Mapping[str, object]) -> tuple[object, object]:
-    '''The text and the media of the message `m`, whose text a forwarded message
-    gives as `forwarded_text`, and a message of another agent as `note`.'''
+def _content(m: Mapping[str, object]) -> tuple[object, object, object]:
+    '''The text, the media and the widget of the message `m`, whose text a
+    forwarded message gives as `forwarded_text`, and a message of another agent
+    as `note`.'''
     text = next((m[k] for k in ('text', 'forwarded_text', 'note') if k in m), None)
-    return text, m.get('media')
+    return text, m.get('media'), m.get('widget')
 
 
-def _messages(o: object) -> Iterator[tuple[int, object, object]]:
-    '''The id, the text and the media of each message that `o` describes in
-    full, which names its sender.'''
+def _messages(o: object) -> Iterator[tuple[int, object, object, object]]:
+    '''The id, the text, the media and the widget of each message that `o`
+    describes in full, which names its sender.'''
     if isinstance(o, dict):
         if isinstance(id := o.get('id'), int) and 'from' in o:
             yield id, *_content(o)
@@ -191,7 +192,7 @@ def rewind_point(
                             hit = i
                     case {'message': dict()} | {'event': _}:
                         turns.append((i, None))
-                if any(gone.get(id, _ABSENT) == text for id, text, _ in _messages(o)):
+                if any(gone.get(id, _ABSENT) == text for id, text, *_ in _messages(o)):
                     hit = i
         if hit is not None:
             break

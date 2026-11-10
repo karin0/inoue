@@ -114,24 +114,40 @@ async def _read(stream: asyncio.StreamReader, out: Output):
         out.add(chunk)
 
 
-async def run(command: str, secs: int, cwd: str, env: Mapping[str, str]) -> str:
-    '''Runs `command` until its shell exits, and then stops every process it
-    left behind.'''
+async def _scoped(
+    command: str,
+    secs: int,
+    cwd: str,
+    env: Mapping[str, str],
+    input: bytes | None,
+    out: Output,
+    err: Output | None,
+) -> int:
+    '''Runs `command` with `input` as its stdin until its shell exits, and then
+    stops every process it left behind. Its stdout goes to `out`, and its stderr
+    goes to `err`, or to `out` without `err`. Returns its exit status.'''
     unit = f'{ME_LOWER}-shell-{uuid.uuid4()}'
     proc = await asyncio.create_subprocess_exec(
         *scope_argv(unit, secs, command),
         cwd=cwd,
         env=env,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.DEVNULL if input is None else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.STDOUT if err is None else asyncio.subprocess.PIPE,
     )
     assert proc.stdout is not None
-    out = Output()
-    reader = asyncio.create_task(_read(proc.stdout, out))
+    readers = [_read(proc.stdout, out)]
+    if err is not None:
+        assert proc.stderr is not None
+        readers.append(_read(proc.stderr, err))
+    reader = asyncio.gather(*readers)
+    if input is not None:
+        assert proc.stdin is not None
+        proc.stdin.write(input)
+        proc.stdin.close()
     try:
         async with asyncio.timeout(secs + GRACE_SECS):
-            code = await proc.wait()
+            return await proc.wait()
     finally:
         try:
             await stop_scope(unit)
@@ -144,8 +160,28 @@ async def run(command: str, secs: int, cwd: str, env: Mapping[str, str]) -> str:
                     await reader
             except TimeoutError:
                 log.warning('shell: %s: output still open', unit)
-    status = f'exit status {code}' if code >= 0 else f'killed by signal {-code}'
-    return f'{out.text()}\n[{status}]'
+
+
+def status(code: int) -> str:
+    return f'exit status {code}' if code >= 0 else f'killed by signal {-code}'
+
+
+async def run(command: str, secs: int, cwd: str, env: Mapping[str, str]) -> str:
+    '''Runs `command` until its shell exits, and then stops every process it
+    left behind.'''
+    out = Output()
+    code = await _scoped(command, secs, cwd, env, None, out, None)
+    return f'{out.text()}\n[{status(code)}]'
+
+
+async def call(
+    command: str, input: bytes, secs: int, cwd: str, env: Mapping[str, str]
+) -> tuple[int, str, str]:
+    '''Runs `command` like `run` with `input` as its stdin, and returns its exit
+    status, its stdout and its stderr.'''
+    out, err = Output(), Output()
+    code = await _scoped(command, secs, cwd, env, input, out, err)
+    return code, out.text(), err.text()
 
 
 def _result(text: str, *, error: bool = False) -> dict[str, Any]:

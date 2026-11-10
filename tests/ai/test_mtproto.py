@@ -516,7 +516,7 @@ async def test_the_chat_tool_stops_after_scanning_its_limit_of_chunks(
 async def test_the_chat_tool_refers_to_a_message_that_the_context_holds(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    known = Known({}, {2: (None, None)}, {}, None)
+    known = Known({}, {2: (None, None, None)}, {}, None)
     content, _ = await chat_tool(monkeypatch, InputPeerUser(42, 0), [8, 8], {}, known)
     assert json.loads(content[0]['text'])[1] == {'id': 2}
 

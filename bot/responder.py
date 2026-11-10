@@ -118,9 +118,12 @@ class Responder(Protocol):
         '''Whether a reply can be a widget.'''
         return False
 
-    def reply_widget(self, html: str, data: str | None) -> Awaitable[EditHandle]:
+    def reply_widget(
+        self, html: str, data: str | None, *, allow_queries: bool
+    ) -> Awaitable[EditHandle]:
         '''Replies with a widget of `html` whose chat data is `data`, which only
-        a responder that `takes_widget` does.'''
+        a responder that `takes_widget` does. A widget that `allow_queries` may
+        send requests to the bot.'''
         raise TypeError(f'Cannot reply with a widget: {self}')
 
     def can_defer(self) -> bool:

@@ -321,12 +321,15 @@ class MessageResponder(Responder):
         # private chat.
         return self._capture_buf is None and self.msg.chat.type == ChatType.PRIVATE
 
-    async def reply_widget(self, html: str, data: str | None) -> MessageEditHandle:
+    async def reply_widget(
+        self, html: str, data: str | None, *, allow_queries: bool
+    ) -> MessageEditHandle:
         m = self.msg
         sent = await send_widget(
             m.chat_id,
             html,
             data,
+            allow_queries=allow_queries,
             message_thread_id=m.message_thread_id if m.is_topic_message else None,
             reply_to=m.message_id,
         )

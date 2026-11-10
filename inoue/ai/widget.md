@@ -9,14 +9,35 @@ The rest of the page explains each rule at length.
 
 ## The bot's side
 
-- The send tool sends the HTML file at `widget.path` as a static widget, and
+- The send tool sends the HTML file at `widget.path` as a widget, and
   `widget.data` becomes its chat state, which the script reads as
-  `TelegramWidget.chatData`. The widget has no shared state, and the bot keeps
-  the chat state as it was sent, so the widget always draws that data.
-- The widget may not ask the bot, so `TelegramWidget.request` rejects every
-  call with `NOT_ALLOWED`.
+  `TelegramWidget.chatData`. The widget has no shared state.
+- Without `widget.on_request`, the widget is static: `TelegramWidget.request`
+  rejects every call with `NOT_ALLOWED`, and the chat state stays as it was
+  sent.
 - The send tool sends a widget only to the private chat of your owner with the
-  bot, where Telegram keeps it from being forwarded.
-- A later read of the message shows its `data`, and leaves out its HTML.
+  bot, where Telegram keeps it from being forwarded, and only your owner can
+  send its requests.
+- A later read of the message shows its current `data`, and leaves out its
+  HTML.
 - `usage.html` beside this file is the widget of `/usage`, which draws the
   quota and the context of a session from its chat state.
+
+## Requests
+
+`widget.on_request` is the path of an executable file, which the bot runs in
+its directory for each request of the widget, while no turn needs to run. The
+bot runs the file again for every request, so an edit of the file changes how
+the later requests are answered.
+
+- Its stdin is a JSON object: `request` is the text passed to
+  `TelegramWidget.request`, and `data` is the current chat state, or null.
+- It must exit with status 0 within 2 seconds, and print a JSON object of
+  optional string fields. `data` replaces the chat state, or clears it when
+  empty. `result` becomes the `result` of the widget's request. `notify` starts
+  a turn of yours with the `event` `widget`.
+- The bot answers the requests one at a time, so each one reads the previous
+  chat state.
+- When the file fails, prints anything else, or Telegram refuses its `data` or
+  its `result`, the request resolves with a null `result`, the chat state stays,
+  and your owner sees a warning with its stderr.
