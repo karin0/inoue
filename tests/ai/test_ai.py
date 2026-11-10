@@ -57,6 +57,7 @@ from inoue.ai.known import Known
 from inoue.ai.schedule import Quota, Task, report
 from inoue.ai.session import (
     handle_ai,
+    handle_btw,
     handle_clear,
     handle_compact,
     handle_fork,
@@ -2225,9 +2226,10 @@ async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     assert fork.options.env['DISABLE_AUTO_COMPACT'] == '1'
     assert 'no-session-persistence' in fork.options.extra_args
     assert fork.disconnected
-    assert [(o['event'], o['turns_left'], o.get('instructions')) for o in unattended(fork)] == [
-        ('pre-compact', ai.UNATTENDED_TURNS, instructions)
-    ]
+    assert [
+        (o['event'], o['turns_left'], o.get('instructions'), o['ephemeral'])
+        for o in unattended(fork)
+    ] == [('pre-compact', ai.UNATTENDED_TURNS, instructions, True)]
     assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to pre-compact')]
     # The turn that compacted runs as its own turn again after the copy.
     assert turns == [('a', True), ('pre-compact', False), ('full', True)]
@@ -2271,6 +2273,72 @@ async def test_a_public_session_compacts_without_a_turn_before(clients: list[Fak
     await ask('a')
     await ask('full')
     assert len(clients) == 1
+
+
+def btw(text: str, id: int) -> tuple[FakeResponder, MagicMock]:
+    '''A `/btw` with the id `id` in topic 3 of the private chat.'''
+    rs, msg = owner_chat(f'/btw {text}', 3)
+    msg.message_id = id
+    return rs, msg
+
+
+async def test_btw_answers_in_a_copy_that_leaves_the_session_as_it_was(
+    clients: list[FakeClient],
+):
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    row = db.get_ai_session(USER_ID, 3)
+    rs, msg = btw('b', 2)
+    await handle_btw(rs, msg, 'b')
+    client, copy = clients
+    assert (copy.options.resume, copy.options.fork_session) == (client.options.session_id, True)
+    assert copy.options.env['DISABLE_AUTO_COMPACT'] == '1'
+    assert 'no-session-persistence' in copy.options.extra_args
+    assert copy.disconnected
+    assert [json.loads(p)['ephemeral'] for p in copy.prompts] == [True]
+    assert answer(rs) == 'answer to b'
+    assert db.get_ai_session(USER_ID, 3) == row
+
+    rs, msg = owner_chat('c', 3)
+    msg.message_id = 3
+    await handle_ai(rs, msg, 'c')
+    assert len(clients) == 2
+    assert client.texts == ['a', 'c']
+    assert 'ephemeral' not in json.loads(client.prompts[-1])
+
+
+async def test_btw_waits_for_the_running_turn(clients: list[FakeClient]):
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    FakeClient.gate.clear()
+    rs, msg = owner_chat('b', 3)
+    msg.message_id = 2
+    turn = asyncio.create_task(handle_ai(rs, msg, 'b'))
+    await spin()
+    rs, msg = btw('c', 3)
+    aside = asyncio.ensure_future(handle_btw(rs, msg, 'c'))
+    await spin()
+    assert len(clients) == 1
+    FakeClient.gate.set()
+    await asyncio.gather(turn, aside)
+    assert [c.texts for c in clients] == [['a', 'b'], ['c']]
+
+
+async def test_btw_takes_a_text_and_a_session_in_the_private_chat(clients: list[FakeClient]):
+    rs, msg = guest('/btw b')
+    await handle_btw(rs, msg, 'b')
+    rs2, msg = btw('', 1)
+    await handle_btw(rs2, msg, '')
+    rs3, msg = btw('b', 1)
+    await handle_btw(rs3, msg, 'b')
+    assert rs.replies + rs2.replies + rs3.replies == [
+        ('Only the private chat asks a copy of a session.', None, None),
+        ('Give the message after /btw.', None, None),
+        ('No session to ask.', None, None),
+    ]
+    assert not clients
 
 
 async def restart(

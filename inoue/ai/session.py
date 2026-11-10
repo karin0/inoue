@@ -214,10 +214,11 @@ _UNATTENDED = f'''A turn may also come without a message of your owner: with the
 due, `pre-compact` right before your context is compacted, `fork` in a new agent that \
 you were copied into, whose `agent` is the id of the original, or `reaction` when your \
 owner, or the agent whose id is `agent`, reacts with the emoji of `reaction` to `message`, \
-a message of your chat or a text that you sent another agent. A `pre-compact` turn runs \
-in a copy of this session that is discarded after the turn, and the compaction that \
-follows writes the summary. Its `instructions` are the `PRE-COMPACT.md` of your working \
-directory, when it exists. \
+a message of your chat or a text that you sent another agent. A turn whose `ephemeral` \
+is true, such as a `pre-compact` turn, runs in a copy of this session that is discarded \
+after the turn. The compaction that follows a `pre-compact` turn writes the summary, and \
+the turn's `instructions` are the `PRE-COMPACT.md` of your working directory, when it \
+exists. \
 `turns_left` counts the turns without a message that may still run before your owner \
 writes or reacts again, and each wake takes one. Such a turn also carries `quota` while the \
 subscription that runs you has little quota left.'''
@@ -858,9 +859,19 @@ class Session:
         # which the idle timer stores for a restart.
         self._digest: str | None = None
 
-    async def ask(self, prompt: Fields, shown: Iterable[int], reply: Reply, *, shell: bool):
+    async def ask(
+        self,
+        prompt: Fields,
+        shown: Iterable[int],
+        reply: Reply,
+        *,
+        shell: bool,
+        ephemeral: bool = False,
+    ):
         '''Answers `prompt` with `reply` about the messages whose ids are `shown`,
-        adding the messages missed since the one that the last turn answered.'''
+        adding the messages missed since the one that the last turn answered. An
+        `ephemeral` turn runs in a copy of the session, which the session never
+        resumes.'''
         shown = set(shown)
         latest = max(shown)
 
@@ -884,10 +895,16 @@ class Session:
                 if more:
                     fields['more_missed_after'] = last
             self._left = UNATTENDED_TURNS
+            if ephemeral:
+                fields['ephemeral'] = True
             await self._converse(client, fields, _Turn(reply, latest, shell, attended=True))
-            db.set_ai_last_message(*self._key, latest)
+            if not ephemeral:
+                db.set_ai_last_message(*self._key, latest)
 
-        await self._use(turn)
+        if not ephemeral:
+            return await self._use(turn)
+        async with self._lock, self._copy() as client:
+            await turn(client)
 
     async def rewind(self, first: int, gone: Sequence[Message]):
         '''Removes from the context the turns from the earliest one that holds one
@@ -1005,24 +1022,37 @@ class Session:
 
     async def _pre_compact(self):
         '''Runs a `pre-compact` turn in a copy of the session, which resumes the
-        context before the compaction, writes no transcript and never compacts.
-        Its failure leaves the compaction to go on.'''
-        options = dataclasses.replace(
-            self._options,
-            resume=self._id,
-            fork_session=True,
-            env={**self._options.env, 'DISABLE_AUTO_COMPACT': '1'},
-            extra_args={**self._options.extra_args, 'no-session-persistence': None},
-        )
+        context before the compaction. Its failure leaves the compaction to go
+        on.'''
         text = _read(self._cwd, PRE_COMPACT_FILE)
-        fields: Fields = {'event': 'pre-compact'}
+        fields: Fields = {'event': 'pre-compact', 'ephemeral': True}
         if text is not None:
             fields['instructions'] = text
         try:
-            async with asyncio.timeout(PRE_COMPACT_SECS), ClaudeSDKClient(options) as client:
+            async with asyncio.timeout(PRE_COMPACT_SECS), self._copy() as client:
                 await self._unattended(client, fields)
         except Exception as e:
             log.warning('ai: %s: pre-compact: %r', self._id, e)
+
+    @asynccontextmanager
+    async def _copy(self) -> AsyncGenerator[ClaudeSDKClient]:
+        '''A client of a copy of the session, which writes no transcript and
+        never compacts.'''
+        client = ClaudeSDKClient(
+            dataclasses.replace(
+                self._options,
+                resume=self._id,
+                fork_session=True,
+                env={**self._options.env, 'DISABLE_AUTO_COMPACT': '1'},
+                extra_args={**self._options.extra_args, 'no-session-persistence': None},
+            )
+        )
+        async with asyncio.timeout(CONNECT_SECS):
+            await client.connect()
+        try:
+            yield client
+        finally:
+            await client.disconnect()
 
     def _current(self) -> _Turn:
         # The tools run only inside a turn.
@@ -1493,12 +1523,27 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
         album = [m for _, m, _ in rest]
     if marked := text.startswith(SHELL_MARKS):
         text = text[1:].lstrip()
+    s = _session(msg, create=True)
+    assert s is not None
+    await _ask(rs, msg, s, text, album, marked=marked)
+
+
+async def _ask(
+    rs: Responder,
+    msg: Message,
+    s: Session,
+    text: str,
+    album: Sequence[Message],
+    *,
+    marked: bool,
+    ephemeral: bool = False,
+):
+    '''Answers `msg` with `text` in `s`, where a `marked` message allows the
+    shell.'''
     # Nobody but the owner writes in the private chat, so every turn there
     # allows the shell.
     shell = marked or msg.chat_id == USER_ID
     r, status = await _status_reply(rs, msg)
-    s = _session(msg, create=True)
-    assert s is not None
     async with _shows_error(status):
         with rs.keep_chat_action(ChatAction.TYPING):
             await s.ask(
@@ -1506,6 +1551,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
                 (m.message_id for m in (msg, *album)),
                 r,
                 shell=shell,
+                ephemeral=ephemeral,
             )
     await r.finish()
 
@@ -1775,6 +1821,18 @@ async def handle_wake(rs: Responder, query: CallbackQuery, thread_id: int):
     await query.answer()
     await s.wake()
     await _refresh(rs)
+
+
+@command
+async def handle_btw(rs: Responder, msg: Message, arg: MessageArg):
+    '''Agent: Asks a copy of the session that is discarded after the turn'''
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat asks a copy of a session.')
+    if not arg:
+        return await rs.reply_cached('Give the message after /btw.')
+    if (s := _session(msg, create=False)) is None:
+        return await rs.reply_cached('No session to ask.')
+    await _ask(rs, msg, s, arg, (), marked=False, ephemeral=True)
 
 
 @command

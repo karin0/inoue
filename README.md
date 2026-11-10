@@ -176,7 +176,9 @@ directory that follows the command, absolute or relative to `AI_CWD`, which
 new topic, in the directory that follows the command or in the session's own,
 along with the chats that `USER_ID` allowed the session to reach. The first turn of the copy runs at once as the
 event `fork`, since the CLI writes the copy only in a turn, and the session's
-lock keeps its own turns out until then. `/compact` compacts
+lock keeps its own turns out until then. `/btw` answers the text that follows it
+in a fork of the session, as the `pre-compact` turn below does, so the context of
+the session keeps nothing of that turn. `/compact` compacts
 its context at once, with a status message that names each step and ends with
 the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
