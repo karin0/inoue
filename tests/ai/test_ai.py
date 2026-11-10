@@ -227,10 +227,10 @@ def fake_options(*args: object) -> tuple[ClaudeAgentOptions, str]:
     '''Options whose digest tells the system prompt and whether the session
     reacts, which differ between the session of a guest message and another,
     with the PreCompact hook that runs ahead of a compaction.'''
-    before = cast('Callable[[], Awaitable[None]]', args[12])
+    before = cast('Callable[[], Awaitable[None]]', args[13])
     return (
         ClaudeAgentOptions(hooks={'PreCompact': [ai._compaction_hook(before)]}),
-        f'{args[3]}, {args[8] is not None}',
+        f'{args[3]}, {args[9] is not None}',
     )
 
 
@@ -611,6 +611,7 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
         _allowed: object,
         _send: object,
         _rich: object,
+        _widget: object,
         react: object,
         *_: object,
     ) -> tuple[ClaudeAgentOptions, str]:
@@ -913,6 +914,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         shell_allowed: Callable[[], bool],
         _attach: object,
         _rich: object,
+        _widget: object,
         _react: object,
         _known: object,
         _latest: object,
@@ -969,6 +971,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _allowed: object,
         _attach: object,
         _rich: object,
+        _widget: object,
         _react: object,
         _known: object,
         latest: Callable[[], int],
@@ -1004,6 +1007,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _allowed: object,
         send: Callable[[Mapping[str, object], MediaPayload], Awaitable[TgMessage | None]],
         _rich: object,
+        _widget: object,
         _react: object,
         _known: object,
         _latest: object,
@@ -1144,6 +1148,52 @@ async def test_a_rich_message_of_a_turn_without_a_message_goes_to_its_topic(
     )
 
 
+async def test_a_widget_follows_the_texts_before_it_and_replies_through_the_responder():
+    rs, msg = guest('a')
+    rs.widgets = []
+    rs.handle.message = message = MagicMock(name='message')
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
+    args = {'widget': {'path': 'a.html'}}
+    call = asyncio.ensure_future(reply.send_widget(args, '<p>a</p>', None))
+    await asyncio.sleep(0)
+    assert rs.widgets == []
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await call is message
+    assert rs.widgets == [('<p>a</p>', None)]
+
+
+async def test_a_widget_that_a_reply_cannot_take_fails_the_send():
+    rs, msg = guest('a')
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
+    args = {'widget': {'path': 'a.html'}}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    with pytest.raises(ValueError, match='cannot be a widget'):
+        await reply.send_widget(args, '<p>a</p>', None)
+    assert rs.replies == []
+
+
+async def test_a_widget_of_a_turn_without_a_message_goes_to_its_topic(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    request = AsyncMock(return_value=(sent := MagicMock(name='sent')))
+    monkeypatch.setattr(ai.bot, 'do_api_request', request)
+    reply = ai.Reply(CHAT_ID, 5, None)
+    args = {'widget': {'path': 'a.html', 'data': '{}'}}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await reply.send_widget(args, '<p>a</p>', '{}') is sent
+    request.assert_awaited_once_with(
+        'sendWidget',
+        {
+            'chat_id': CHAT_ID,
+            'message_thread_id': 5,
+            'html': '<p>a</p>',
+            'chat_data': '{}',
+            'reply_parameters': None,
+        },
+        TgMessage,
+    )
+
+
 async def test_a_send_returns_the_message_that_it_sent():
     rs, msg = guest('a')
     rs.handle.message = message = MagicMock(name='message')
@@ -1219,6 +1269,7 @@ def test_every_turn_has_the_same_tools():
         lambda: False,
         AsyncMock(),
         AsyncMock(),
+        None,
         AsyncMock(),
         AsyncMock(),
         lambda: 1,
@@ -1257,6 +1308,7 @@ async def test_every_compaction_summarizes_the_chat():
         lambda: False,
         AsyncMock(),
         AsyncMock(),
+        None,
         AsyncMock(),
         AsyncMock(),
         lambda: 1,
@@ -1281,7 +1333,7 @@ async def test_only_a_session_of_the_private_chat_is_an_agent(
     agents: list[object] = []
 
     def options(*args: object):
-        agents.append(args[13])
+        agents.append(args[14])
         return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, '_options', options)
@@ -1492,6 +1544,7 @@ async def test_usage_gives_a_widget_the_context_and_the_quota(
         [(html, data)] = rs.widgets
         assert html == ai.USAGE_WIDGET
         assert rs.replies == []
+        assert data is not None
         return json.loads(data)
 
     assert await data() == {'quota': None}
@@ -1800,7 +1853,7 @@ async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chat
     private: list[list[str]] = []
 
     def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
-        private.append([t.name for t in cast('list[SdkMcpTool]', args[11])])
+        private.append([t.name for t in cast('list[SdkMcpTool]', args[12])])
         return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
@@ -1809,6 +1862,22 @@ async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chat
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
     assert private == [[], ['schedule', 'tell', 'read', 'post']]
+
+
+async def test_only_the_private_chat_sends_widgets(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    widgets: list[bool] = []
+
+    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+        widgets.append(args[8] is not None)
+        return ClaudeAgentOptions(), DIGEST
+
+    monkeypatch.setattr(ai, '_options', options)
+    await ask('a')
+    rs, msg = owner_chat('b')
+    await handle_ai(rs, msg, 'b')
+    assert widgets == [False, True]
 
 
 @pytest.mark.parametrize(
@@ -2527,7 +2596,7 @@ def private_tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, SdkMcpTool]:
     tools: dict[str, SdkMcpTool] = {}
 
     def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
-        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[11]))
+        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[12]))
         return ClaudeAgentOptions(), DIGEST
 
     monkeypatch.setattr(ai, '_options', options)
@@ -3333,8 +3402,8 @@ def reacts(
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]] = {}
 
     def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
-        reacts[cast('int', args[13])] = cast(
-            'Callable[[int | None, str | None], Awaitable[None]]', args[8]
+        reacts[cast('int', args[14])] = cast(
+            'Callable[[int | None, str | None], Awaitable[None]]', args[9]
         )
         return fake_options(*args)
 

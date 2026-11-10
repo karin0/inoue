@@ -24,6 +24,7 @@ from .payload import (
 from .responder import EditHandle, Responder
 from .rich import send_rich
 from .text import escape, html_escape, shorten, truncate_text
+from .widget import send_widget
 
 __all__ = [
     'log',
@@ -35,6 +36,7 @@ __all__ = [
     'create_task',
     'Responder',
     'send_rich',
+    'send_widget',
     'disabled_button',
     'EditHandle',
     'escape',

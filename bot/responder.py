@@ -117,7 +117,7 @@ class Responder(Protocol):
         '''Whether a reply can be a widget.'''
         return False
 
-    def reply_widget(self, html: str, data: str) -> Awaitable[EditHandle]:
+    def reply_widget(self, html: str, data: str | None) -> Awaitable[EditHandle]:
         '''Replies with a widget of `html` whose chat data is `data`, which only
         a responder that `takes_widget` does.'''
         raise TypeError(f'Cannot reply with a widget: {self}')

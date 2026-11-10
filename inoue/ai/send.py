@@ -44,6 +44,18 @@ class SendArgs(TypedDict):
     markdown: NotRequired[str]
 
 
+class WidgetArgs(TypedDict):
+    path: str
+    data: NotRequired[str]
+
+
+class WidgetSendArgs(SendArgs):
+    widget: NotRequired[WidgetArgs]
+
+
+WIDGET_GUIDE = Path('inoue/ai/widget.md').resolve()
+
+
 def payload(file: Path) -> MediaPayload[Path]:
     match mimetypes.guess_type(file)[0]:
         case 'image/jpeg' | 'image/png':
@@ -65,34 +77,50 @@ def send_tool(
     allowed: Callable[[], bool],
     deliver: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
     rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
-) -> SdkMcpTool[SendArgs]:
+    widget: Callable[[Mapping[str, object], str, str | None], Awaitable[Message | None]] | None,
+) -> SdkMcpTool[WidgetSendArgs]:
+    '''The send tool, which also sends a widget through `widget` unless it is
+    None.'''
     root = Path(cwd).resolve()
 
-    def file(name: str) -> MediaPayload:
+    def file(name: str) -> Path:
         path = Path(cwd, Path(name).expanduser())
         if not (allowed() or path.resolve().is_relative_to(root)):
             log.warning('send: %d: refused: %s', chat_id, path)
             raise ValueError('This turn sends only a file in your working directory.')
         if not path.is_file():
             raise ValueError(f'No file at {tilde(path)}.')
+        return path
+
+    def media(name: str) -> MediaPayload:
+        path = file(name)
         if (size := path.stat().st_size) > UPLOAD_LIMIT:
             raise ValueError(f'The file has {size} bytes, over the limit of {UPLOAD_LIMIT}.')
         return payload(path)
 
-    @tool(
-        'send',
+    description = (
         'Send one of these to the chat: a file on the host by its `path`, absolute or relative '
         'to your working directory; the media of a message by its `message_id`; a sticker that '
         'the stickers tool shows, as `<pack>/<number>`; or a rich message in `markdown`, which '
         'Telegram shows formatted. A WebP file is sent as a sticker. Telegram reads GitHub '
         'Flavored Markdown with `||spoiler||`, `==marked text==` and `$formula$`, so escape a '
-        'literal dollar sign as `\\$`.',
-        SendArgs,
+        'literal dollar sign as `\\$`.'
     )
-    async def send(args: SendArgs) -> ToolResult:
+    forms = '`path`, `message_id`, `sticker` and `markdown`'
+    if widget is not None:
+        description += (
+            ' Or send a widget embedded inside the message, by `widget`: the '
+            'HTML file at `path`, with the '
+            'optional `data`. Read '
+            f'{WIDGET_GUIDE} for how to write one.'
+        )
+        forms = '`path`, `message_id`, `sticker`, `markdown` and `widget`'
+
+    @tool('send', description, SendArgs if widget is None else WidgetSendArgs)
+    async def send(args: WidgetSendArgs) -> ToolResult:
         match args:
             case {'path': str(name)} if len(args) == 1:
-                sent = await deliver(args, file(name))
+                sent = await deliver(args, media(name))
             case {'message_id': int(id)} if len(args) == 1 and history is not None:
                 sent = await deliver(args, await history.payload(id))
             case {'message_id': int()} if len(args) == 1:
@@ -101,8 +129,11 @@ def send_tool(
                 sent = await deliver(args, await packs.sticker(address))
             case {'markdown': str(markdown)} if len(args) == 1:
                 sent = await rich(args, markdown)
+            case {'widget': {'path': str(name)} as w} if len(args) == 1 and widget is not None:
+                html = file(name).read_text(encoding='utf-8')
+                sent = await widget(args, html, w.get('data'))
             case _:
-                return error('Give one of `path`, `message_id`, `sticker` and `markdown`.')
+                return error(f'Give one of {forms}.')
         log.info('send: %d: %s', chat_id, args)
         # Only an edit of an inline message, which the Bot API answers with no
         # message, leaves none to describe.

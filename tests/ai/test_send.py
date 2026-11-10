@@ -2,7 +2,7 @@ import json
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_type_hints
 from unittest.mock import AsyncMock
 
 import pytest
@@ -67,7 +67,7 @@ async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(
     (cwd / 'link.png').symlink_to(outside)
     allowed = False
     attached, attach = attacher()
-    tool = send_tool(str(cwd), 42, None, lambda: allowed, attach, AsyncMock())
+    tool = send_tool(str(cwd), 42, None, lambda: allowed, attach, AsyncMock(), None)
     assert not (await tool.handler({'path': 'a.png'})).get('is_error')
     for path in (str(outside), 'link.png', '../b.png'):
         with pytest.raises(ValueError, match='only a file in your working directory'):
@@ -86,7 +86,7 @@ async def test_send_writes_the_home_directory_as_a_tilde(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setenv('HOME', str(tmp_path))
-    tool = send_tool(str(tmp_path / 'cwd'), 42, None, lambda: True, AsyncMock(), AsyncMock())
+    tool = send_tool(str(tmp_path / 'cwd'), 42, None, lambda: True, AsyncMock(), AsyncMock(), None)
     with pytest.raises(ValueError, match=r'^No file at ~/a\.png\.$'):
         await tool.handler({'path': '~/a.png'})
 
@@ -97,7 +97,7 @@ async def test_send_rejects_a_file_over_the_upload_limit(
     monkeypatch.setattr(send, 'UPLOAD_LIMIT', 2)
     (tmp_path / 'a').write_bytes(b'abc')
     attached, attach = attacher()
-    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock())
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock(), None)
     with pytest.raises(ValueError, match='over the limit'):
         await tool.handler({'path': 'a'})
     assert attached == []
@@ -106,9 +106,9 @@ async def test_send_rejects_a_file_over_the_upload_limit(
 @pytest.mark.parametrize(
     'args', [{}, {'path': 'a.png', 'sticker': 'cats_by_bot/0'}, {'path': 'a.png', 'markdown': 'a'}]
 )
-async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.SendArgs):
+async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.WidgetSendArgs):
     attached, attach = attacher()
-    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock())
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock(), None)
     assert (await tool.handler(args))['is_error']
     assert attached == []
 
@@ -124,8 +124,10 @@ async def test_send_sends_markdown_as_a_rich_message_and_only_marks_its_rich_for
     )
     rich = AsyncMock(return_value=sent)
     attached, attach = attacher()
-    args: send.SendArgs = {'markdown': '| a |\n|---|\n| 1 |'}
-    result = await send_tool(str(tmp_path), 42, None, lambda: True, attach, rich).handler(args)
+    args: send.WidgetSendArgs = {'markdown': '| a |\n|---|\n| 1 |'}
+    result = await send_tool(str(tmp_path), 42, None, lambda: True, attach, rich, None).handler(
+        args
+    )
     assert json.loads(result['content'][0]['text']) == {
         'id': 7,
         'from': {'name': '?'},
@@ -139,12 +141,12 @@ async def test_send_takes_the_media_of_a_message_from_the_history(tmp_path: Path
     history = AsyncMock()
     history.payload.return_value = media = PhotoPayload('f')
     attached, attach = attacher()
-    tool = send_tool(str(tmp_path), 42, history, lambda: True, attach, AsyncMock())
+    tool = send_tool(str(tmp_path), 42, history, lambda: True, attach, AsyncMock(), None)
     assert not (await tool.handler({'message_id': 3})).get('is_error')
     history.payload.assert_awaited_once_with(3)
     assert attached == [media]
 
-    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock())
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock(), None)
     assert (await tool.handler({'message_id': 3}))['is_error']
     assert attached == [media]
 
@@ -155,7 +157,7 @@ async def test_send_takes_a_sticker_of_a_pack_by_its_number(
     get = AsyncMock(return_value=PACK)
     monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
     attached, attach = attacher()
-    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock())
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock(), None)
     assert not (await tool.handler({'sticker': 'cats_by_bot/1'})).get('is_error')
     get.assert_awaited_once_with('cats_by_bot')
     (media,) = attached
@@ -176,3 +178,52 @@ async def test_react_takes_only_the_emoji_that_telegram_takes():
     await handler({'message_id': 3, 'emoji': '👍'})
     await handler({})
     assert [c.args for c in react.call_args_list] == [(3, '👍'), (None, None)]
+
+
+async def test_send_sends_an_html_file_as_a_widget_and_shows_only_its_data(tmp_path: Path):
+    (tmp_path / 'a.html').write_text('<p>a</p>')
+    sent = Message(
+        7,
+        datetime(2026, 11, 11, tzinfo=UTC),
+        Chat(42, Chat.PRIVATE),
+        api_kwargs={'widget': {'html': '<p>a</p>', 'chat_data': '{"n":1}'}},
+    )
+    widget = AsyncMock(return_value=sent)
+    attached, attach = attacher()
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, attach, AsyncMock(), widget)
+    args: send.WidgetSendArgs = {'widget': {'path': 'a.html', 'data': '{"n":1}'}}
+    result = await tool.handler(args)
+    assert json.loads(result['content'][0]['text']) == {
+        'id': 7,
+        'from': {'name': '?'},
+        'widget': {'data': '{"n":1}'},
+    }
+    widget.assert_awaited_once_with(args, '<p>a</p>', '{"n":1}')
+    assert attached == []
+
+
+async def test_send_reads_a_widget_only_from_a_file_that_it_reaches(tmp_path: Path):
+    cwd = tmp_path / 'cwd'
+    cwd.mkdir()
+    (tmp_path / 'b.html').write_text('<p>b</p>')
+    widget = AsyncMock()
+    tool = send_tool(str(cwd), 42, None, lambda: False, AsyncMock(), AsyncMock(), widget)
+    with pytest.raises(ValueError, match=r'^No file at'):
+        await tool.handler({'widget': {'path': 'a.html'}})
+    with pytest.raises(ValueError, match='only a file in your working directory'):
+        await tool.handler({'widget': {'path': '../b.html'}})
+    widget.assert_not_awaited()
+
+
+async def test_only_a_send_tool_given_a_sender_of_widgets_takes_a_widget(tmp_path: Path):
+    (tmp_path / 'a.html').write_text('<p>a</p>')
+    plain = send_tool(str(tmp_path), 42, None, lambda: True, AsyncMock(), AsyncMock(), None)
+    assert 'widget' not in get_type_hints(plain.input_schema)
+    assert str(send.WIDGET_GUIDE) not in plain.description
+    assert (await plain.handler({'widget': {'path': 'a.html'}}))['is_error']
+
+    widget = AsyncMock()
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, AsyncMock(), AsyncMock(), widget)
+    assert 'widget' in get_type_hints(tool.input_schema)
+    assert str(send.WIDGET_GUIDE) in tool.description
+    assert send.WIDGET_GUIDE.is_file()

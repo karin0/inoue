@@ -58,6 +58,7 @@ from bot import (
     command,
     create_task,
     send_rich,
+    send_widget,
     shorten,
     truncate_text,
 )
@@ -333,6 +334,7 @@ def _options(
     shell_allowed: Callable[[], bool],
     send: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
     rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
+    widget: Callable[[Mapping[str, object], str, str | None], Awaitable[Message | None]] | None,
     react: Callable[[int | None, str | None], Awaitable[None]] | None,
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], int],
@@ -356,7 +358,7 @@ def _options(
         shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, agent_ids, shell_allowed)],
         SERVER: [
             *chat_tools,
-            send_tool(cwd, chat_id, history, shell_allowed, send, rich),
+            send_tool(cwd, chat_id, history, shell_allowed, send, rich, widget),
             stickers_tool(CWD, history, agent),
             transcript.tool(),
         ],
@@ -587,6 +589,27 @@ class Reply:
         self._sent = True
         return sent
 
+    async def send_widget(
+        self, args: Mapping[str, object], html: str, data: str | None
+    ) -> Message | None:
+        '''Sends a widget of `html` whose chat data is `data` for the send call
+        with `args`.'''
+        await self._reach(args)
+        if (o := self._origin) is None:
+            sent = await send_widget(
+                self._chat_id,
+                html,
+                data,
+                message_thread_id=self._thread_id or None,
+                reply_to=self._answers,
+            )
+        elif not o.rs.takes_widget():
+            raise ValueError('This answer cannot be a widget.')
+        else:
+            sent = (await o.rs.reply_widget(html, data)).get_message()
+        self._sent = True
+        return sent
+
     async def _reach(self, args: Mapping[str, object]):
         '''Waits until `see` reaches the send call with `args`. The CLI writes the
         call before it runs the tool, but the SDK runs the tool beside `see`, which
@@ -806,6 +829,7 @@ class Session:
                 lambda: self._now is not None and self._now.allows_shell,
                 self._send,
                 self._send_rich,
+                self._send_widget if key[0] == USER_ID else None,
                 # The bot is no member of the chat of a guest message.
                 None if guest else self._react,
                 self.known,
@@ -1099,6 +1123,11 @@ class Session:
 
     def _send_rich(self, args: Mapping[str, object], markdown: str) -> Awaitable[Message | None]:
         return self._current().reply.send_rich(args, markdown)
+
+    def _send_widget(
+        self, args: Mapping[str, object], html: str, data: str | None
+    ) -> Awaitable[Message | None]:
+        return self._current().reply.send_widget(args, html, data)
 
     async def _react(self, message_id: int | None, emoji: str | None):
         '''Reacts as the react tool asks, and passes a reaction to the message of

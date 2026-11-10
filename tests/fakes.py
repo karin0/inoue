@@ -131,7 +131,7 @@ class FakeResponder(Responder):
         self.handle = FakeEditHandle(self.get_message_key(), self)
         self.takes = True
         self.rich: list[str] | None = []
-        self.widgets: list[tuple[str, str]] | None = None
+        self.widgets: list[tuple[str, str | None]] | None = None
 
     async def reply(
         self,
@@ -165,7 +165,7 @@ class FakeResponder(Responder):
     def takes_widget(self) -> bool:
         return self.widgets is not None
 
-    async def reply_widget(self, html: str, data: str) -> FakeEditHandle:
+    async def reply_widget(self, html: str, data: str | None) -> FakeEditHandle:
         assert self.widgets is not None
         self.widgets.append((html, data))
         return self.handle
