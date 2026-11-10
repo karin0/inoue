@@ -448,7 +448,10 @@ for Claude. A command of `/run` or `/update` that prints a line
 ## Running
 
 Python 3.14 and uv. `uv run python -m inoue` starts the bot, which polls for
-updates and holds `<me>.pid` in the working directory.
+updates and holds `<me>.pid` in the working directory. It drops the updates that
+arrived while it was stopped, since running them at once would answer requests
+that have gone stale, and a Bot API server that the bot never logged out of
+keeps the updates that another server has handled.
 
 `uv sync --all-extras` prepares the tree, and `.github/workflows/ci.yml` runs
 ruff check, ruff format, pyright and pytest over it.

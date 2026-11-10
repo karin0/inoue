@@ -14,7 +14,10 @@ if TYPE_CHECKING:
     from telegram import Bot
 
 
-async def _post_init(_: Application):
+async def _post_init(app: Application):
+    if n := (await app.bot.get_webhook_info()).pending_update_count:
+        log.warning('Dropping %d pending updates', n)
+    await app.bot.delete_webhook(drop_pending_updates=True)
     await env.driver.post_init()
 
 
