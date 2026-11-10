@@ -220,18 +220,10 @@ class FakeClient:
         self.disconnected = True
 
 
-DIGEST = 'digest'
-
-
-def fake_options(*args: object) -> tuple[ClaudeAgentOptions, str]:
-    '''Options whose digest tells the system prompt and whether the session
-    reacts, which differ between the session of a guest message and another,
-    with the PreCompact hook that runs ahead of a compaction.'''
+def fake_options(*args: object) -> ClaudeAgentOptions:
+    '''Options with the PreCompact hook that runs ahead of a compaction.'''
     before = cast('Callable[[], Awaitable[None]]', args[13])
-    return (
-        ClaudeAgentOptions(hooks={'PreCompact': [ai._compaction_hook(before)]}),
-        f'{args[3]}, {args[9] is not None}',
-    )
+    return ClaudeAgentOptions(hooks={'PreCompact': [ai._compaction_hook(before)]})
 
 
 @pytest.fixture(autouse=True)
@@ -614,10 +606,10 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
         _widget: object,
         react: object,
         *_: object,
-    ) -> tuple[ClaudeAgentOptions, str]:
+    ) -> ClaudeAgentOptions:
         prompts.append(prompt)
         reacts.append(react)
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     rs, msg = guest('a')
@@ -927,7 +919,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     return allowed
@@ -984,7 +976,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     a = await ask_message('a')
@@ -1032,7 +1024,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='')
 
         monkeypatch.setattr(FakeClient, 'receive_response', see)
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
 
@@ -1260,7 +1252,7 @@ def test_claude_code_gets_the_settings_of_the_deployment(monkeypatch: pytest.Mon
 
 
 def test_every_turn_has_the_same_tools():
-    options, _ = OPTIONS(
+    options = OPTIONS(
         '/ai/chats/42',
         CHAT_ID,
         'sid',
@@ -1299,7 +1291,7 @@ def test_every_turn_has_the_same_tools():
 
 async def test_every_compaction_summarizes_the_chat():
     before = AsyncMock()
-    options, _ = OPTIONS(
+    options = OPTIONS(
         '/ai/chats/42',
         CHAT_ID,
         'sid',
@@ -1334,7 +1326,7 @@ async def test_only_a_session_of_the_private_chat_is_an_agent(
 
     def options(*args: object):
         agents.append(args[14])
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     await (owner('a') if chat_id == USER_ID else ask('a'))
@@ -1349,7 +1341,7 @@ async def test_a_session_appends_the_agents_file_of_its_own_directory_to_its_sys
 
     def options(_cwd: str, _chat_id: int, _session_id: str, prompt: str, *_: object):
         prompts.append(prompt)
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     (chat := Path(ai.workdir(CHAT_ID))).mkdir(parents=True)
@@ -1839,7 +1831,7 @@ async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has()
 async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
@@ -1852,9 +1844,9 @@ async def test_only_the_private_chat_schedules_and_reads_and_posts_in_other_chat
 ):
     private: list[list[str]] = []
 
-    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+    def options(*args: object) -> ClaudeAgentOptions:
         private.append([t.name for t in cast('list[SdkMcpTool]', args[12])])
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
     monkeypatch.setattr(ai, '_options', options)
@@ -1869,9 +1861,9 @@ async def test_only_the_private_chat_sends_widgets(
 ):
     widgets: list[bool] = []
 
-    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+    def options(*args: object) -> ClaudeAgentOptions:
         widgets.append(args[8] is not None)
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     await ask('a')
@@ -1966,7 +1958,7 @@ async def test_ai_mode_stays_off_in_a_group_and_for_a_guest_message(guest_query_
 async def test_clear_moves_the_next_session_of_a_topic_to_a_directory(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
     (tmp_path / 'repo').mkdir()
     for text, thread in (('a', 3), ('b', 4)):
         rs, msg = owner_chat(text, thread)
@@ -2031,7 +2023,7 @@ def topics(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 async def test_fork_copies_a_session_into_a_new_topic_at_once(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], topics: AsyncMock, posts: AsyncMock
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
     rs, msg = owner_chat('a', 3)
     await handle_ai(rs, msg, 'a')
     source = db.get_ai_session(USER_ID, 3)
@@ -2071,7 +2063,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
 async def test_fork_runs_the_copy_in_the_directory_that_follows_it(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path, topics: AsyncMock
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: (ClaudeAgentOptions(cwd=cwd), DIGEST))
+    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
     (tmp_path / 'repo').mkdir()
     await owner('a')
     rs, msg = owner_chat('/fork ../repo')
@@ -2511,6 +2503,23 @@ async def test_a_restart_restores_an_idle_session_only_while_its_cache_may_hold(
     await ai.stop()
 
 
+@pytest.mark.parametrize(
+    ('name', 'value', 'restored'),
+    [
+        ('_options', lambda *_: ClaudeAgentOptions(tools=['Read']), True),
+        ('system_prompt', lambda *_, **__: 'changed', False),
+    ],
+)
+async def test_a_restart_keeps_an_idle_session_whose_tools_change_but_not_its_system_prompt(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: object, restored: bool
+):
+    await ask('a')
+    monkeypatch.setattr(ai, name, value)
+    await restart(monkeypatch, ahead=60)
+    assert ((CHAT_ID, 0) in ai.sessions) == restored
+    await ai.stop()
+
+
 async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
 ):
@@ -2595,9 +2604,9 @@ def private_tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, SdkMcpTool]:
     '''The tools of the private chat of the latest session.'''
     tools: dict[str, SdkMcpTool] = {}
 
-    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+    def options(*args: object) -> ClaudeAgentOptions:
         tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[12]))
-        return ClaudeAgentOptions(), DIGEST
+        return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
     return tools
@@ -3041,7 +3050,7 @@ async def test_rewind_moves_the_session_and_the_record_to_before_a_message(
 ):
     sids: list[object] = []
 
-    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+    def options(*args: object) -> ClaudeAgentOptions:
         sids.append(args[2])
         return fake_options(*args)
 
@@ -3401,7 +3410,7 @@ def reacts(
     '''The react callback of the session of each topic of the private chat.'''
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]] = {}
 
-    def options(*args: object) -> tuple[ClaudeAgentOptions, str]:
+    def options(*args: object) -> ClaudeAgentOptions:
         reacts[cast('int', args[14])] = cast(
             'Callable[[int | None, str | None], Awaitable[None]]', args[9]
         )

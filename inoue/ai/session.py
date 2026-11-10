@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_type_hints, is_typeddict
+from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -341,13 +341,13 @@ def _options(
     private: Sequence[Tool],
     before_compaction: Callable[[], Awaitable[None]],
     agent: int | None,
-) -> tuple[ClaudeAgentOptions, str]:
-    '''The options of a session, with the digest of the system prompt and the
-    tools that the options give, where `private` are the tools of the private
+) -> ClaudeAgentOptions:
+    '''The options of a session, where `private` are the tools of the private
     chat of `USER_ID` with the bot, and `before_compaction` runs ahead of every
     compaction.'''
     assert CWD is not None
-    # The tools stay the same in every turn, which keeps the prompt cache valid.
+    # The tools stay the same in every turn, since the CLI announces in the
+    # context each tool that a session gains or loses.
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
     chat_tools += private
     if react is not None:
@@ -367,7 +367,7 @@ def _options(
         name: create_sdk_mcp_server(name, tools=ts) for name, ts in hosted.items()
     }
     tools = ['WebSearch', 'WebFetch', 'Read', *shell.FILE_TOOLS]
-    options = dataclasses.replace(
+    return dataclasses.replace(
         _cli_options(cwd),
         system_prompt=prompt,
         tools=tools,
@@ -386,7 +386,6 @@ def _options(
         # the file hook decides which paths a turn reaches.
         add_dirs=['/'],
     )
-    return options, _digest(prompt, tools, hosted)
 
 
 def _cli_options(cwd: str) -> ClaudeAgentOptions:
@@ -407,23 +406,10 @@ def _cli_options(cwd: str) -> ClaudeAgentOptions:
 
 
 async def _cli(client: ClaudeSDKClient) -> str:
-    '''The version of the connected CLI, which decides its own tools, and the
-    model that it resolved, both of which lead the prefix of the context.'''
+    '''The version of the connected CLI and the model that it resolved, which
+    decide the prefix of the context along with the system prompt.'''
     info = cast('Mapping[str, str]', await client.get_server_info())
     return f'{info["claude_code_version"]}\0{(await client.get_context_usage())["model"]}'
-
-
-def _digest(prompt: str, tools: Sequence[str], hosted: Mapping[str, Sequence[Tool]]) -> str:
-    '''The digest of the system prompt and the tools that inoue gives the CLI,
-    which lead the prefix of the context along with the CLI's own tools.'''
-    parts = [prompt, *tools]
-    for server, ts in hosted.items():
-        for t in ts:
-            schema = t.input_schema
-            if is_typeddict(schema):
-                schema = get_type_hints(schema, include_extras=True)
-            parts += [server, t.name, t.description, repr(schema)]
-    return hashlib.sha256('\0'.join(parts).encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -786,7 +772,7 @@ class Session:
         '_client',
         '_idle',
         '_digest',
-        '_prefix',
+        '_system_prompt',
         '_now',
         '_deadline',
         '_left',
@@ -819,7 +805,7 @@ class Session:
                 private += Peers(mtproto, cwd, key[1]).tools()
         prompt = system_prompt(key[0], cwd, guest=guest)
 
-        def options(sid: str) -> tuple[ClaudeAgentOptions, str]:
+        def options(sid: str) -> ClaudeAgentOptions:
             return _options(
                 cwd,
                 key[0],
@@ -841,7 +827,8 @@ class Session:
 
         # The options of the session `sid`, which `rewind` moves to.
         self._configure = options
-        self._options, self._prefix = options(sid)
+        self._options = options(sid)
+        self._system_prompt = prompt
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
         self._idle: asyncio.Task | None = None
@@ -909,7 +896,7 @@ class Session:
             # `/clear` may have cleared the row meanwhile.
             db.rewind_ai_session(*self._key, self._id, fork.session_id, point.answered)
             self._id = self._resume = fork.session_id
-            self._options, self._prefix = self._configure(fork.session_id)
+            self._options = self._configure(fork.session_id)
 
     async def lacks(self, first: int, gone: Sequence[Message]):
         '''Raises ValueError when the context holds one of `gone`, the messages
@@ -1329,7 +1316,7 @@ class Session:
             await self._close(compact=False)
 
     def _idle_digest(self, cli: str) -> str:
-        return hashlib.sha256(f'{self._prefix}\0{cli}'.encode()).hexdigest()
+        return hashlib.sha256(f'{self._system_prompt}\0{cli}'.encode()).hexdigest()
 
     async def retire(self):
         # Cancelling first interrupts an idle compaction or wake that holds the

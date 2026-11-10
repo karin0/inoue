@@ -213,7 +213,7 @@ Each agent of the private chat of `USER_ID` writes only its own note on a sticke
 reads the notes of every agent, so the agents share what a sticker shows while each note
 tells whose experience it records. Every other session writes the note of an unknown author.
 A prompt or the history gives a sticker with its number in its pack and its notes, and fetches the pack again for every listing, since a pack's stickers can change. The tools stay the same in every
-turn, since a change in them would invalidate the prompt cache, so commands run,
+turn, since Claude Code announces in the context each tool that a session gains or loses, so commands run,
 files are written, and a file outside the session's directory is read or sent, only in every turn of the private chat
 of `USER_ID` with the bot, where nobody else writes, and in a turn of another chat whose text starts with `!` or
 `！`. `USER_ID` should start a message with either only after reading what that
@@ -366,8 +366,11 @@ most of the prompt cache's hour that does not wake compacts its messages while
 the cache still holds them and closes, so the next turn resumes from the summary, if the messages are
 large enough that reading them uncached would cost more than losing their detail.
 The `AiSession` table keeps when the idle period of each open session ends, with a
-digest of the system prompt, inoue's tools, the CLI's version and the model that
-the CLI resolves, which lead the context. A restart arms the period again while it lasts and the digest matches,
+digest of the system prompt, the CLI's version and the model that
+the CLI resolves, which lead the context. A change of the tools keeps the cache,
+since Claude Code keeps sending the earlier definitions of a session's tools, so a
+changed definition reaches a session only once Claude Code lists its tools again,
+such as after a change of the system prompt or the CLI's version. A restart arms the period again while it lasts and the digest matches,
 so the cache may still hold the context, and otherwise leaves the session closed
 until its next turn. The `AiTask` table keeps only the tasks, since Claude lists
 and cancels them.
