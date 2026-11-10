@@ -261,8 +261,10 @@ reacted and the context it needs, so that the summary can fill its headings from
 Write the summary in the language of the conversation, \
 under these headings alone, leaving out every heading of the default structure, \
 such as Pending Tasks and Current Work. The conversation may open with the summary \
-of an earlier compaction, which is discarded along with the rest of the conversation, \
-so carry into your summary all that you still need from it, and never refer to it. \
+of an earlier compaction, which will be discarded along with the rest of the conversation, \
+so keep all the entries there under the same headings (except Next step), \
+updated by the current conversation, and leave out only entries \
+that are shown to be false. Never refer to that summary. \
 Note that your latest reply may be missing from the conversation currently, but the \
 compaction will keep it verbatim after the summary, so a message that no reply follows \
 here may still have been answered.
@@ -278,8 +280,7 @@ elsewhere, marking what you verified, what you only assumed, and where a user co
 you, which attempts failed and what worked instead, and the files that you saved or \
 changed, by their paths.
 User messages: every message that you answered, in order, each with its id and its \
-text at the length its content needs, starting with every entry that the User \
-messages of an earlier summary list. Give a media its `kind` and the other useful \
+text at the length its content needs. Give a media its `kind` and the other useful \
 fields, with a description if you saw it. Your notes on a message may go beside it, \
 such as your reaction or its context when its text alone is not clear enough.
 Next step: what you were about to do, such as the rest of something that the \
