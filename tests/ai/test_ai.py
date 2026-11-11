@@ -2614,15 +2614,27 @@ async def test_a_restart_restores_an_idle_session_as_the_message_that_loaded_it(
     assert guests == [guest_query is not None] * 2
 
 
-async def test_a_restart_drops_an_idle_timer_that_passed_while_stopped(
+async def test_a_restart_wakes_at_once_a_session_whose_idle_timer_passed_while_its_cache_lasts(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    await owner('a')
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    await restart(monkeypatch, ahead=-1)
+    await settle()
+    assert [c.texts for c in clients] == [['a'], ['wake']]
+    assert not db.ai_idle_sessions()
+
+
+async def test_a_restart_drops_an_idle_timer_whose_cache_expired_while_stopped(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
     await ask('a')
-    await restart(monkeypatch, ahead=0)
+    await restart(monkeypatch, ahead=ai.IDLE_SECS - ai.CACHE_SECS)
     assert (CHAT_ID, 0) not in ai.sessions
     assert not db.ai_idle_sessions()
     warnings = [r.getMessage() for r in caplog.records if r.levelname == 'WARNING']
-    assert warnings == [f'ai: {stored_session()}: idle timer dropped: passed while stopped']
+    assert warnings == [f'ai: {stored_session()}: idle timer dropped: cache expired while stopped']
 
 
 # Claude Code keeps the system prompt and the tool definitions of a session

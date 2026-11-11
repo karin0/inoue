@@ -138,7 +138,8 @@ def workdir(chat_id: int) -> str:
 # while its context is cached, or compacts its context on cached reads and
 # closes. Only the messages count, since compacting leaves the system prompt
 # and the tools as they are.
-IDLE_SECS = 57 * 60
+CACHE_SECS = 60 * 60
+IDLE_SECS = CACHE_SECS - 3 * 60
 # How much of the note of a task `/agents` shows.
 NOTE_CHARS = 40
 # The seconds to wait after each network error on a text, before the text is
@@ -1303,11 +1304,12 @@ class Session:
     @classmethod
     def restore(cls, key: Key, at: int, *, guest: bool) -> Session | None:
         '''The session whose stored idle timer falls due at `at`, with the timer
-        armed again unless `at` has passed. `guest` is whether a guest message
-        loaded the session.'''
+        armed again while the prompt cache holds its context, so a timer that
+        passed while inoue was stopped falls due at once. `guest` is whether a
+        guest message loaded the session.'''
         s = cls(key, guest=guest)
-        if at <= time.time():
-            log.warning('ai: %s: idle timer dropped: passed while stopped', s.id)
+        if at + CACHE_SECS - IDLE_SECS <= time.time():
+            log.warning('ai: %s: idle timer dropped: cache expired while stopped', s.id)
             return None
         s._arm_idle(at)
         return s
@@ -1415,7 +1417,7 @@ class Session:
         return client
 
     async def _expire(self, at: float):
-        await asyncio.sleep(at - time.time())
+        await asyncio.sleep(max(0, at - time.time()))
         async with self._lock:
             try:
                 if self._key[0] != USER_ID or not self._left:

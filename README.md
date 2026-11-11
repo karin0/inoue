@@ -379,8 +379,9 @@ the cache still holds them and closes, so the next turn resumes from the summary
 large enough that reading them uncached would cost more than losing their detail.
 The `AiSession` table keeps when the idle period of each open session ends, and
 whether a guest message loaded the session, which decides its tools. A restart
-arms the period again while it lasts, and otherwise leaves the session closed
-until its next turn. Claude Code resumes a session with the system prompt and the
+arms the period again, so a period that ended while inoue was stopped ends at
+once, and leaves the session closed until its next turn when the cache expired
+in that time. Claude Code resumes a session with the system prompt and the
 tool definitions of its start or of its last compaction, and only announces each tool
 that the session gains or loses, so a restart that changes them keeps the cache,
 and the changed texts reach a session after its next compaction or `/clear`. A restart that changes the
