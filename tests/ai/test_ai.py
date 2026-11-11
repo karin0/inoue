@@ -2064,16 +2064,14 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     assert (copy.options.session_id, copy.options.cwd) == (fork[0], ai.CWD)
     assert unattended(copy) == [
         {
-            'event': 'fork',
+            'event': 'wake',
             'date': unattended(copy)[0]['date'],
             'turns_left': ai.UNATTENDED_TURNS,
-            'agent': 'topic-3',
-            'cwd': tilde(cast('str', ai.CWD)),
         }
     ]
-    assert copy.texts == ['fork', 'b']
+    assert copy.texts == ['wake', 'b']
     assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
-        ('answer to fork', 9)
+        ('answer to wake', 9)
     ]
     assert db.has_ai_grant(9, 5, 7)
     assert db.is_ai_chat(USER_ID, 9)
@@ -2104,7 +2102,7 @@ async def test_a_failed_fork_leaves_no_session_in_its_topic(
     await owner('a')
 
     async def fail(text: str):
-        if text == 'fork':
+        if text == 'wake':
             raise RuntimeError('boom')
 
     monkeypatch.setattr(FakeClient, 'hook', fail)

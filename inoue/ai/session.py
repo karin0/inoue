@@ -212,8 +212,7 @@ sticker appears as a photo.'''
 _UNATTENDED = f'''A turn may also come without a message of your owner: with the \
 `message` of another agent, or with an `event` that is `wake` when no turn has run for \
 {IDLE_SECS // 60} minutes, `task` when a `task` that you set with the schedule tool falls \
-due, `pre-compact` right before your context is compacted, `fork` in a new agent that \
-you were copied into, whose `agent` is the id of the original, or `reaction` when your \
+due, `pre-compact` right before your context is compacted, or `reaction` when your \
 owner, or the agent whose id is `agent`, reacts with the emoji of `reaction` to `message`, \
 a message of your chat or a text that you sent another agent, or `widget` when the \
 `on_request` of the widget `message` returns the text of `notify`. A turn \
@@ -221,8 +220,10 @@ whose `ephemeral` is true, such as a `pre-compact` turn, runs in a copy of this 
 that is discarded after the turn. The compaction that follows a `pre-compact` turn writes \
 the summary, and the turn's `instructions` are the `PRE-COMPACT.md` of your working \
 directory, when it exists. \
-`turns_left` counts the turns without a message that may still run before your owner \
-writes or reacts again, and each wake takes one. Such a turn also carries `quota` while the \
+A `wake` with `cwd` moves your working directory there, where your shell commands start \
+from then on. \
+`turns_left` counts the turns that may still run before your owner \
+writes or reacts again. Such a turn also carries `quota` while the \
 subscription that runs you has little quota left.'''
 
 _PRIVATE = f'''You are driving a Telegram bot that answers your owner in your private chat.
@@ -1283,9 +1284,11 @@ class Session:
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
             s = Session(k, guest=False)
             s._resume = self._id
+            turn: Fields = {'event': 'wake'}
             # The copy keeps the tool definitions of this session, whose shell
             # tool gives the directory of this session.
-            turn: Fields = {'event': 'fork', 'agent': agent_id(self._key[1]), 'cwd': tilde(s._cwd)}
+            if s._cwd != self._cwd:
+                turn['cwd'] = tilde(s._cwd)
             try:
                 await s._use(lambda client: s._unattended(client, turn))
             except Exception:
