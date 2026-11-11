@@ -261,7 +261,7 @@ async def _make_sticker(rs: Responder, req: StickerRequest):
         case PhotoSize():
             with rs.keep_chat_action(ChatAction.CHOOSE_STICKER):
                 path = await download(media, '.jpg')
-                await send(rs, to_webp(path, req.rembg), None, '.webp')
+                await send(rs, asyncio.to_thread(to_webp, path, req.rembg), None, '.webp')
         case Animation():
             with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
                 path = await download(media, '.mp4')
@@ -273,7 +273,9 @@ async def _make_sticker(rs: Responder, req: StickerRequest):
         case Document():
             with rs.keep_chat_action(ChatAction.CHOOSE_STICKER):
                 path = await download(media, _ext(media))
-                await send(rs, to_webp(path, req.rembg), media.file_name, '.webp')
+                await send(
+                    rs, asyncio.to_thread(to_webp, path, req.rembg), media.file_name, '.webp'
+                )
 
 
 @command(public=True)
