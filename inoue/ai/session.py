@@ -1383,12 +1383,18 @@ class Session:
             self._cancel_idle()
             await self._close(compact=False)
 
-    async def retire(self):
-        # Cancelling first interrupts an idle compaction or wake that holds the
-        # lock, and a turn that held it arms the idle timer again, which stays
-        # stored for a restart.
+    async def retire(self, *, again: bool):
+        '''Closes the client and keeps the stored idle timer for a restart.
+        When `again` holds, an idle compaction or wake that this interrupts
+        falls due now, so it runs again once inoue starts.'''
+        # The idle task holds the lock only for its compaction or wake, and
+        # cancelling it first interrupts that.
+        interrupted = again and self._idle is not None and self._lock.locked()
         self._cancel_idle()
         async with self._lock:
+            # A turn that waited for the lock has armed the idle timer again.
+            if interrupted and self._idle is None:
+                db.set_ai_idle(*self._key, (int(time.time()), self._guest))
             self._cancel_idle()
             await self._disconnect()
 
@@ -1727,7 +1733,7 @@ async def stop():
     for timer in _timers.values():
         timer.cancel()
     _timers.clear()
-    await asyncio.gather(*(s.retire() for s in sessions.values()))
+    await asyncio.gather(*(s.retire(again=True) for s in sessions.values()))
     if mtproto is not None:
         await mtproto.stop()
 
@@ -1773,7 +1779,7 @@ async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
     if k[0] == USER_ID:
         db.delete_ai_grants(k[1])
     if (s := sessions.pop(k, None)) is not None:
-        create_task(s.retire())
+        create_task(s.retire(again=False))
     text = 'Cleared the session.' if cleared else 'No session to clear.'
     await rs.reply_cached(f'{text} The next one runs in {cwd}.' if arg else text)
 

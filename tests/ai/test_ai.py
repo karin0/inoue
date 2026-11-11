@@ -2626,6 +2626,24 @@ async def test_a_restart_wakes_at_once_a_session_whose_idle_timer_passed_while_i
     assert not db.ai_idle_sessions()
 
 
+async def test_a_stop_makes_the_wake_that_it_interrupts_fall_due(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    # A turn reads the transcript in a thread, which `spin` does not wait for.
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    await owner('a')
+    FakeClient.gate.clear()
+    await restart(monkeypatch, ahead=-1)
+    await spin()
+    assert [c.texts for c in clients] == [['a'], ['wake']]
+    [(chat_id, thread_id, _, guest)] = db.ai_idle_sessions()
+    # The wake has run for longer than the cache lasts.
+    db.set_ai_idle(chat_id, thread_id, (int(time.time()) - ai.CACHE_SECS, guest))
+    await ai.stop()
+    [(_, _, at, _)] = db.ai_idle_sessions()
+    assert at >= int(time.time()) - 1
+
+
 async def test_a_restart_drops_an_idle_timer_whose_cache_expired_while_stopped(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
