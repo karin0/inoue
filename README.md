@@ -184,8 +184,7 @@ its context at once, with a status message that names each step and ends with
 the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI, and in the private chat of `USER_ID` the id of its agent. In that
-chat, `/sessions` lists each session that inoue holds in memory, each
-agent whose session has started since its last `/clear`, and each agent that
+chat, `/sessions` lists each open session and each agent that
 has a task, with its session id once it has one, its directory, whether a turn runs or when it wakes
 or closes, and its tasks and the texts that wait for it. Its buttons stop an
 open session, interrupting its turn and closing it until its next turn, and

@@ -1808,22 +1808,24 @@ def _task_line(task: Task) -> str:
 
 
 def _sessions() -> tuple[str, InlineKeyboardMarkup]:
-    '''The text of `/sessions` in HTML, with buttons that stop each open
-    session and wake each agent that has a turn left and runs none.'''
+    '''The text of `/sessions` in HTML, which lists each open session and each
+    agent that has a task, with buttons that stop each open session and wake
+    each agent that has a turn left and runs none.'''
     idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
     tasks: dict[int, list[Task]] = {}
     for t in _tasks():
         tasks.setdefault(t.thread_id, []).append(t)
-    closed = {
-        (USER_ID, t): (sid, cwd)
-        for t, sid, cwd in db.ai_agents(USER_ID)
-        if (USER_ID, t) not in sessions
-    }
-    keys = [*sessions, *closed]
+    waiting = {(USER_ID, t): (sid, cwd) for t, sid, cwd in db.ai_agents_with_tasks(USER_ID)}
     blocks: list[str] = []
     rows: list[list[InlineKeyboardButton]] = []
-    for k in keys:
+    for k in dict.fromkeys((*sessions, *waiting)):
         chat_id, thread_id = k
+        if (s := sessions.get(k)) is None:
+            state, (sid, cwd) = None, waiting[k]
+        else:
+            state, sid, cwd = s.state(idle.get(k)), s.id, s.cwd
+        if state is None and k not in waiting:
+            continue
         if chat_id == USER_ID:
             name = f'agent {agent_id(thread_id)}'
             head = f'Agent {_code(agent_id(thread_id))}'
@@ -1831,13 +1833,9 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
             name = f'chat {chat_id}' + (f' topic {thread_id}' if thread_id else '')
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
         row: list[InlineKeyboardButton] = []
-        if (s := sessions.get(k)) is None:
-            state, (sid, cwd) = None, closed[k]
-        else:
-            state, sid, cwd = s.state(idle.get(k)), s.id, s.cwd
-            if state is not None:
-                data = f'stop_{chat_id}_{thread_id}'
-                row.append(InlineKeyboardButton(f'Stop {name}', callback_data=data))
+        if s is not None and state is not None:
+            data = f'stop_{chat_id}_{thread_id}'
+            row.append(InlineKeyboardButton(f'Stop {name}', callback_data=data))
         # A session that is not loaded has every turn left.
         if chat_id == USER_ID and state != 'running' and (s is None or s.left):
             row.append(InlineKeyboardButton(f'Wake {name}', callback_data=f'wake_{thread_id}'))

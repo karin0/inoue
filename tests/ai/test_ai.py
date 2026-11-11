@@ -1615,7 +1615,7 @@ async def test_sessions_lists_only_in_the_private_chat():
     assert await sessions_text() == 'No session.'
 
 
-async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_tasks(
+async def test_sessions_lists_each_open_session_and_each_agent_with_a_task(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
@@ -1629,7 +1629,7 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
     idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
     db.add_ai_session(USER_ID, 9, 'closed', '/ai/closed')
     db.add_ai_session(USER_ID, 11, 'started', '/ai/started')
-    # An agent keeps its id through `/clear`, and an agent with only an id is listed.
+    # An agent keeps its id through `/clear`.
     assert db.set_ai_agent_id(USER_ID, 13, '/ai/named', 'napper')
     db.clear_ai_session(USER_ID, 13, '/ai/cleared')
     assert db.set_ai_agent_id(USER_ID, 5, '/ai/unused', 'claw')
@@ -1689,21 +1689,17 @@ async def test_sessions_lists_each_loaded_or_started_session_with_its_state_and_
             'Reaction to <code>40</code>: 👍\n'
             'Reaction to <code>41</code> from agent <code>topic-3</code>, unattended: 🔥'
         ),
-        'Agent <code>topic-11</code>: closed\n<code>started</code>\n/ai/started',
         (
             f'Agent <code>napper</code>: closed\n/ai/cleared\n'
             f'Task <code>{tasks[4].id}</code> at {clock(due)}: nap'
         ),
-        'Agent <code>idle</code>: closed\n/ai/idle',
     ]
     assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
         [(f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0')],
         [('Stop agent topic-3', f'stop_{USER_ID}_3'), ('Wake agent topic-3', 'wake_3')],
         [('Stop agent claw', f'stop_{USER_ID}_5')],
         [('Wake agent topic-9', 'wake_9')],
-        [('Wake agent topic-11', 'wake_11')],
         [('Wake agent napper', 'wake_13')],
-        [('Wake agent idle', 'wake_15')],
     ]
 
 
@@ -1787,16 +1783,8 @@ async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[Fak
     assert session._idle is None
     assert db.ai_idle_sessions() == []
     [call] = handle.edit.await_args_list
-    left = ai.UNATTENDED_TURNS
-    assert call.args[:2] == (
-        (
-            f'Agent <code>topic-3</code>: closed, {left} turns left\n'
-            f'<code>{session.id}</code>\n{tilde(session.cwd)}'
-        ),
-        'HTML',
-    )
-    markup = call.args[2].inline_keyboard
-    assert [[b.text for b in row] for row in markup] == [['Wake agent topic-3']]
+    assert call.args[:2] == ('No session.', 'HTML')
+    assert call.args[2].inline_keyboard == ()
     query.answer.assert_awaited_once()
 
 
@@ -1848,7 +1836,11 @@ async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has()
     assert await name('/name topic-3', 5) == rule
     assert await name('/name main', None) == 'This agent is main.'
     assert await name('/name claw-2') == 'This agent is claw-2.'
-    assert db.ai_agents(USER_ID) == [(0, None, ai.CWD), (3, None, ai.CWD)]
+    assert [db.get_ai_session(USER_ID, t) for t in (0, 3, 5)] == [
+        (None, ai.CWD, None),
+        (None, ai.CWD, None),
+        None,
+    ]
     assert db.get_ai_agent_id(USER_ID, 5) is None
     rs, msg = guest('/name claw')
     await handle_name(rs, msg)

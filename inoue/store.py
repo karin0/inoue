@@ -407,14 +407,12 @@ class DataStore:
             return False
         return True
 
-    def ai_agents(self, chat_id: int) -> list[tuple[int, str | None, str]]:
+    def ai_agents_with_tasks(self, chat_id: int) -> list[tuple[int, str | None, str]]:
         '''The topic, the session id and the directory of each session of the
-        private chat `chat_id` that has started, has a task or has an agent id.'''
+        private chat `chat_id` that has a task.'''
         return self.conn.execute(
             '''SELECT thread_id, session_id, cwd FROM AiSession
-               WHERE chat_id = ?
-                 AND (session_id IS NOT NULL OR agent_id IS NOT NULL
-                      OR thread_id IN (SELECT thread_id FROM AiTask))
+               WHERE chat_id = ? AND thread_id IN (SELECT thread_id FROM AiTask)
                ORDER BY thread_id;''',
             (chat_id,),
         ).fetchall()
