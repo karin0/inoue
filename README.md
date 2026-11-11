@@ -188,7 +188,8 @@ does not wake, `/usage` shows the size of its context and the subscription's quo
 in the CLI, and in the private chat of `USER_ID` the id of its agent. In that
 chat, `/agents` lists each open session and each agent that
 has a task, with its session id once it has one, its directory, whether a turn runs or when it wakes
-or closes, and its tasks and the texts that wait for it. Its buttons stop an
+or closes, the size of the context of a loaded session, and its tasks and the texts that wait for
+it, in a rich message. Its buttons show the list again, stop an
 open session, interrupting its turn and closing it until its next turn, and
 wake an agent at once, which shows what it does while `USER_ID` is away without
 a message of `USER_ID` in its topic. `/greet` and the notice that inoue sends

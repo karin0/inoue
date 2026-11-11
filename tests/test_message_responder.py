@@ -4,6 +4,7 @@ import pytest
 
 from telegram import Message, ReplyParameters
 from telegram.constants import ChatType
+from telegram.error import BadRequest
 
 from bot import PhotoPayload, payload, rich, widget
 from bot.message_responder import MessageResponder
@@ -95,3 +96,29 @@ def test_only_an_uncaptured_reply_in_a_private_chat_takes_a_widget():
         assert not rs.takes_widget()
     m.chat.type = ChatType.SUPERGROUP
     assert not rs.takes_widget()
+
+
+async def test_a_rich_reply_and_its_edit_take_html(monkeypatch: pytest.MonkeyPatch):
+    sent = MagicMock(spec=Message, chat_id=1, message_id=11)
+    request = AsyncMock(return_value=sent)
+    monkeypatch.setattr(rich.bot, 'do_api_request', request)
+    handle = await MessageResponder(message()).reply_rich('<p>a</p>', html=True)
+    [call] = request.await_args_list
+    assert call.args[1]['rich_message'] == {'html': '<p>a</p>'}
+    assert handle.takes_rich()
+    await handle.edit_rich('<p>b</p>', html=True)
+    request.assert_awaited_with(
+        'editMessageText',
+        {
+            'chat_id': 1,
+            'message_id': 11,
+            'inline_message_id': None,
+            'rich_message': {'html': '<p>b</p>'},
+        },
+    )
+    # A refresh may change nothing.
+    request.side_effect = BadRequest('Message is not modified')
+    await handle.edit_rich('<p>b</p>', html=True)
+    request.side_effect = BadRequest('Message to edit not found')
+    with pytest.raises(BadRequest):
+        await handle.edit_rich('<p>c</p>', html=True)

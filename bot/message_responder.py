@@ -9,7 +9,7 @@ from .app import bot
 from .env import log
 from .payload import MediaPayload, MediaPayloadWithInput, payload_has_input
 from .responder import EditHandle, ReplyMarkup, Responder
-from .rich import send_rich
+from .rich import edit_rich, send_rich
 from .widget import send_widget
 
 if TYPE_CHECKING:
@@ -100,6 +100,17 @@ class BotEditHandle[R: Message | bool](EditHandle):
             disable_web_page_preview=disable_web_page_preview,
             allow_not_modified=allow_not_modified,
         )
+
+    def takes_rich(self) -> bool:
+        return not self.as_caption
+
+    async def edit_rich(self, text: str, *, html: bool = False):
+        try:
+            await edit_rich(*self._target(), text, html=html)
+        except BadRequest as e:
+            if 'Message is not modified' not in str(e):
+                raise
+            log.info('Message not modified: %s', e)
 
     async def edit_reply_markup(self, reply_markup: InlineKeyboardMarkup | None = None) -> R:
         chat_id, message_id, inline_message_id = self._target()
@@ -306,11 +317,12 @@ class MessageResponder(Responder):
     def takes_rich(self) -> bool:
         return True
 
-    async def reply_rich(self, markdown: str) -> MessageEditHandle:
+    async def reply_rich(self, text: str, *, html: bool = False) -> MessageEditHandle:
         m = self.msg
         sent = await send_rich(
             m.chat_id,
-            markdown,
+            text,
+            html=html,
             message_thread_id=m.message_thread_id if m.is_topic_message else None,
             reply_to=m.message_id,
         )

@@ -38,13 +38,14 @@ class FakeEditHandle(EditHandle):
     `media`, and whether the reply was deleted in `deleted`, returns `message`
     as the message it sent, and asks for `secs` between two edits.'''
 
-    __slots__ = ('_key', '_responder', 'edits', 'media', 'deleted', 'message', 'secs')
+    __slots__ = ('_key', '_responder', 'edits', 'media', 'rich', 'deleted', 'message', 'secs')
 
     def __init__(self, key: str, responder: Responder | None) -> None:
         self._key = key
         self._responder = responder
         self.edits: list[Sent] = []
         self.media: list[MediaPayload] = []
+        self.rich: list[tuple[str, bool]] = []
         self.deleted = False
         self.message: Message | None = None
         self.secs: float = 0
@@ -70,6 +71,12 @@ class FakeEditHandle(EditHandle):
 
     async def edit_reply_markup(self, reply_markup=None) -> bool:
         return await self.edit(reply_markup=reply_markup)
+
+    def takes_rich(self) -> bool:
+        return True
+
+    async def edit_rich(self, text: str, *, html: bool = False):
+        self.rich.append((text, html))
 
     async def delete(self) -> bool:
         self.deleted = True
@@ -157,9 +164,10 @@ class FakeResponder(Responder):
     def takes_rich(self) -> bool:
         return self.rich is not None
 
-    async def reply_rich(self, markdown: str) -> FakeEditHandle:
+    async def reply_rich(self, text: str, *, html: bool = False) -> FakeEditHandle:
         assert self.rich is not None
-        self.rich.append(markdown)
+        self.rich.append(text)
+        self.handle.rich.append((text, html))
         return self.handle
 
     def takes_widget(self) -> bool:

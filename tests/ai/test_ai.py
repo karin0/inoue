@@ -85,6 +85,7 @@ if TYPE_CHECKING:
         Callable,
         Coroutine,
         Generator,
+        Sequence,
     )
 
     from claude_agent_sdk import RateLimitStatus, SdkMcpTool
@@ -1704,18 +1705,46 @@ def clock(t: float) -> str:
     return f'{datetime.fromtimestamp(t):%m-%d %H:%M}'
 
 
-async def listing_text() -> str:
+REFRESH = (
+    '<hr/><tg-button-row><tg-button type="callback_data" data="agents">Refresh</tg-button>'
+    '</tg-button-row>'
+)
+EMPTY = f'<p>No session.</p>{REFRESH}'
+
+
+def stop_button(chat_id: int, thread_id: int) -> str:
+    data = f'stop_{chat_id}_{thread_id}'
+    return f'<tg-button type="callback_data" style="danger" data="{data}">Stop</tg-button>'
+
+
+def wake_button(thread_id: int) -> str:
+    data = f'wake_{thread_id}'
+    return f'<tg-button type="callback_data" style="primary" data="{data}">Wake</tg-button>'
+
+
+def block(head: str, lines: Sequence[str], tasks: Sequence[str], *buttons: str) -> str:
+    '''A session in the rich message of `/agents`.'''
+    text = f'<h4>{head}</h4><p>{"<br>".join((*lines, *(f"• {t}" for t in tasks)))}</p>'
+    if buttons:
+        text += f'<tg-button-row>{"".join(buttons)}</tg-button-row>'
+    return text
+
+
+async def listing() -> str:
+    '''The HTML of the rich message that answers `/agents`.'''
     rs, msg = owner_chat('/agents')
     await handle_agents(rs, msg)
-    [(text, _, _)] = rs.replies
-    return str(text)
+    assert rs.replies == []
+    [(text, html)] = rs.handle.rich
+    assert html
+    return text
 
 
 async def test_agents_list_only_in_the_private_chat():
     rs, msg = guest('/agents')
     await handle_agents(rs, msg)
     assert rs.replies == [('Only the private chat lists the agents.', None, None)]
-    assert await listing_text() == 'No session.'
+    assert await listing() == EMPTY
 
 
 async def test_agents_lists_the_state_of_each_open_agent(
@@ -1778,9 +1807,7 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
     db.add_ai_task(9, due, '🔥', True, 3, 41)
     for t in (tasks[0], tasks[1], tasks[3], tasks[4]):
         ai._arm(t, due)
-    rs, msg = owner_chat('/agents')
-    await handle_agents(rs, msg)
-    [(text, mode, markup)] = rs.replies
+    text = await listing()
     FakeClient.gate.set()
     await running
 
@@ -1789,42 +1816,57 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
         (tilde(ai.sessions[k].cwd), ai.sessions[k].id)
         for k in ((CHAT_ID, 0), (USER_ID, 3), (USER_ID, 5))
     )
-    assert mode == 'HTML'
-    assert str(text).split('\n\n') == [
+    assert text == ''.join(
         (
-            f'Chat <code>{CHAT_ID}</code>: closes at {clock(idle[CHAT_ID, 0])}\n'
-            f'<code>{group_id}</code>\n{group}'
-        ),
-        (
-            f'Agent <code>topic-3</code>: wakes at {clock(idle[USER_ID, 3])}, '
-            f'{left} turns left\n'
-            f'<code>{agent_id}</code>\n{agent}\n'
-            f'Text from agent <code>claw</code>: {"stretch " * 5}...\n'
-            f'Task <code>{tasks[1].id}</code> at {clock(due)}, unattended: rest'
-        ),
-        (
-            f'Agent <code>claw</code>, C&amp;W: running, {left} turns left\n'
-            f'<code>{busy_id}</code>\n{busy}\n'
-            f'Task <code>{tasks[2].id}</code> at {clock(due)}, running: run'
-        ),
-        (
-            f'Agent <code>topic-9</code>: closed\n<code>closed</code>\n/ai/closed\n'
-            f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;\n'
-            'Reaction to <code>40</code>: 👍\n'
-            'Reaction to <code>41</code> from agent <code>topic-3</code>, unattended: 🔥'
-        ),
-        (
-            f'Agent <code>napper</code>: closed\n/ai/cleared\n'
-            f'Task <code>{tasks[4].id}</code> at {clock(due)}: nap'
-        ),
-    ]
-    assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
-        [(f'Stop chat {CHAT_ID}', f'stop_{CHAT_ID}_0')],
-        [('Stop agent topic-3', f'stop_{USER_ID}_3'), ('Wake agent topic-3', 'wake_3')],
-        [('Stop agent claw', f'stop_{USER_ID}_5')],
-        [('Wake agent topic-9', 'wake_9')],
-        [('Wake agent napper', 'wake_13')],
-    ]
+            block(
+                f'Chat <code>{CHAT_ID}</code>',
+                (
+                    f'closes at {clock(idle[CHAT_ID, 0])} · 89k tokens',
+                    f'<code>{group_id}</code>',
+                    f'<code>{group}</code>',
+                ),
+                (),
+                stop_button(CHAT_ID, 0),
+            ),
+            block(
+                '<code>topic-3</code>',
+                (
+                    f'wakes at {clock(idle[USER_ID, 3])} · {left} turns left · 89k tokens',
+                    f'<code>{agent_id}</code>',
+                    f'<code>{agent}</code>',
+                ),
+                (
+                    f'Text from agent <code>claw</code>: {"stretch " * 5}...',
+                    f'Task <code>{tasks[1].id}</code> at {clock(due)}, unattended: rest',
+                ),
+                stop_button(USER_ID, 3),
+                wake_button(3),
+            ),
+            block(
+                '<code>claw</code> C&amp;W',
+                (f'running · {left} turns left', f'<code>{busy_id}</code>', f'<code>{busy}</code>'),
+                (f'Task <code>{tasks[2].id}</code> at {clock(due)}, running: run',),
+                stop_button(USER_ID, 5),
+            ),
+            block(
+                '<code>topic-9</code>',
+                ('closed', '<code>closed</code>', '<code>/ai/closed</code>'),
+                (
+                    f'Task <code>{tasks[3].id}</code> at {clock(due)}: &lt;b&gt;',
+                    'Reaction to <code>40</code>: 👍',
+                    'Reaction to <code>41</code> from agent <code>topic-3</code>, unattended: 🔥',
+                ),
+                wake_button(9),
+            ),
+            block(
+                '<code>napper</code>',
+                ('closed', '<code>/ai/cleared</code>'),
+                (f'Task <code>{tasks[4].id}</code> at {clock(due)}: nap',),
+                wake_button(13),
+            ),
+            REFRESH,
+        )
+    )
 
 
 async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
@@ -1834,12 +1876,9 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
     rs, msg = owner_chat('a', 3)
     await handle_ai(rs, msg, 'a')
     [(_, _, at, _)] = db.ai_idle_sessions()
-    rs, msg = owner_chat('/agents')
-    await handle_agents(rs, msg)
-    [(text, _, markup)] = rs.replies
-    head = f'Agent <code>topic-3</code>: closes at {clock(at)}, 0 turns left'
-    assert str(text).split('\n', 1)[0] == head
-    assert [[b.text for b in row] for row in markup.inline_keyboard] == [['Stop agent topic-3']]
+    text = await listing()
+    assert f'<p>closes at {clock(at)} · 0 turns left · 89k tokens<br>' in text
+    assert text.endswith(f'{stop_button(USER_ID, 3)}</tg-button-row>{REFRESH}')
     # A wake of the idle timer may have taken the last turn after the list.
     await ai.sessions[USER_ID, 3].wake()
     assert clients[0].texts == ['a']
@@ -1849,7 +1888,7 @@ async def wake(thread_id: int) -> tuple[MagicMock, MagicMock]:
     '''Presses the wake button of an agent under the message of `/agents`,
     and returns the query and the handle of that message.'''
     rs = MagicMock()
-    rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())
+    rs.as_edit_handle.return_value = handle = MagicMock(edit_rich=AsyncMock())
     query = MagicMock(answer=AsyncMock())
     await ai.handle_wake(rs, query, thread_id)
     return query, handle
@@ -1865,8 +1904,9 @@ async def test_the_wake_button_runs_a_wake_of_its_agent_at_once(
     assert [o['turns_left'] for o in unattended(client)] == [ai.UNATTENDED_TURNS - 1]
     assert posts.call_args.args == (USER_ID, 'answer to wake')
     query.answer.assert_awaited_once_with()
-    [call] = handle.edit.await_args_list
+    [call] = handle.edit_rich.await_args_list
     assert f'{ai.UNATTENDED_TURNS - 1} turns left' in call.args[0]
+    assert call.kwargs == {'html': True}
 
 
 async def test_the_wake_button_loads_a_closed_agent(clients: list[FakeClient], posts: AsyncMock):
@@ -1884,14 +1924,14 @@ async def test_the_wake_button_takes_a_turn_that_is_left(
     query, handle = await wake(3)
     assert clients[0].texts == ['a']
     query.answer.assert_awaited_once_with('No turn without a message of yours is left.')
-    handle.edit.assert_not_awaited()
+    handle.edit_rich.assert_not_awaited()
 
 
 async def stop(chat_id: int, thread_id: int) -> tuple[MagicMock, MagicMock]:
     '''Presses the stop button of a session under the message of `/agents`,
     and returns the query and the handle of that message.'''
     rs = MagicMock()
-    rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())
+    rs.as_edit_handle.return_value = handle = MagicMock(edit_rich=AsyncMock())
     query = MagicMock(answer=AsyncMock())
     await ai.handle_stop(rs, query, chat_id, thread_id)
     return query, handle
@@ -1906,10 +1946,17 @@ async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[Fak
     assert clients[0].disconnected
     assert session._idle is None
     assert db.ai_idle_sessions() == []
-    [call] = handle.edit.await_args_list
-    assert call.args[:2] == ('No session.', 'HTML')
-    assert call.args[2].inline_keyboard == ()
+    handle.edit_rich.assert_awaited_once_with(EMPTY, html=True)
     query.answer.assert_awaited_once()
+
+
+async def test_the_refresh_button_shows_the_list_again():
+    rs = MagicMock()
+    rs.as_edit_handle.return_value = handle = MagicMock(edit_rich=AsyncMock())
+    query = MagicMock(answer=AsyncMock())
+    await ai.handle_refresh(rs, query)
+    handle.edit_rich.assert_awaited_once_with(EMPTY, html=True)
+    query.answer.assert_awaited_once_with()
 
 
 async def test_stop_interrupts_the_turn_that_runs(

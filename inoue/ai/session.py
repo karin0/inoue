@@ -37,14 +37,12 @@ from claude_agent_sdk import (
 from claude_agent_sdk import Message as Event
 from telegram import (
     CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     Message,
     MessageReactionUpdated,
     ReactionTypeEmoji,
     ReplyParameters,
 )
-from telegram.constants import ChatAction, ChatType, MessageLimit, ParseMode, ReactionEmoji
+from telegram.constants import ChatAction, ChatType, MessageLimit, ReactionEmoji
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telethon.errors import RPCError
 
@@ -1902,17 +1900,25 @@ def _task_line(task: Task) -> str:
     return line
 
 
-def _listing() -> tuple[str, InlineKeyboardMarkup]:
-    '''The text of `/agents` in HTML, which lists each open session and each
-    agent that has a task, with buttons that stop each open session and wake
-    each agent that has a turn left and runs none.'''
+def _button(text: str, style: str, data: str) -> str:
+    return f'<tg-button type="callback_data" style="{style}" data="{data}">{text}</tg-button>'
+
+
+async def _listing() -> str:
+    '''The body of `/agents` as the HTML of a rich message, which lists each open
+    session and each agent that has a task, with a button that stops each open
+    session, one that wakes each agent that has a turn left and runs none, and
+    one that shows the list again.'''
+    loaded = dict(sessions)
+    context = dict(
+        zip(loaded, await asyncio.gather(*(s.context() for s in loaded.values())), strict=True)
+    )
     idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
     tasks: dict[int, list[Task]] = {}
     for t in _tasks():
         tasks.setdefault(t.thread_id, []).append(t)
     waiting = {(USER_ID, t): (sid, cwd) for t, sid, cwd in db.ai_agents_with_tasks(USER_ID)}
     blocks: list[str] = []
-    rows: list[list[InlineKeyboardButton]] = []
     for k in dict.fromkeys((*sessions, *waiting)):
         chat_id, thread_id = k
         if (s := sessions.get(k)) is None:
@@ -1922,31 +1928,35 @@ def _listing() -> tuple[str, InlineKeyboardMarkup]:
         if state is None and k not in waiting:
             continue
         if chat_id == USER_ID:
-            name = f'agent {agent_id(thread_id)}'
-            head = f'Agent {_code(agent_id(thread_id))}'
+            head = _code(agent_id(thread_id))
             if (given := db.get_ai_agent_name(USER_ID, thread_id)) is not None:
-                head += f', {html.escape(given)}'
+                head += f' {html.escape(given)}'
         else:
-            name = f'chat {chat_id}' + (f' topic {thread_id}' if thread_id else '')
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
-        row: list[InlineKeyboardButton] = []
+        facts = [state or 'closed']
+        if s is not None and chat_id == USER_ID:
+            facts.append(f'{s.left} turns left')
+        if (tokens := context.get(k)) is not None:
+            facts.append(f'{tokens / 1000:.0f}k tokens')
+        lines = [
+            ' · '.join(facts),
+            *([_code(sid)] if sid is not None else ()),
+            _code(html.escape(tilde(cwd))),
+        ]
+        if chat_id == USER_ID:
+            lines += (f'• {_task_line(t)}' for t in tasks.get(thread_id, ()))
+        block = f'<h4>{head}</h4><p>{"<br>".join(lines)}</p>'
+        buttons: list[str] = []
         if s is not None and state is not None:
-            data = f'stop_{chat_id}_{thread_id}'
-            row.append(InlineKeyboardButton(f'Stop {name}', callback_data=data))
+            buttons.append(_button('Stop', 'danger', f'stop_{chat_id}_{thread_id}'))
         # A session that is not loaded has every turn left.
         if chat_id == USER_ID and state != 'running' and (s is None or s.left):
-            row.append(InlineKeyboardButton(f'Wake {name}', callback_data=f'wake_{thread_id}'))
-        if row:
-            rows.append(row)
-        head += f': {state or "closed"}'
-        if s is not None and chat_id == USER_ID:
-            head += f', {s.left} turns left'
-        lines = [head, *([_code(sid)] if sid is not None else ()), html.escape(tilde(cwd))]
-        if chat_id == USER_ID:
-            lines += map(_task_line, tasks.get(thread_id, ()))
-        blocks.append('\n'.join(lines))
-    text = '\n\n'.join(blocks) or 'No session.'
-    return text, InlineKeyboardMarkup(rows)
+            buttons.append(_button('Wake', 'primary', f'wake_{thread_id}'))
+        if buttons:
+            block += f'<tg-button-row>{"".join(buttons)}</tg-button-row>'
+        blocks.append(block)
+    refresh = '<tg-button type="callback_data" data="agents">Refresh</tg-button>'
+    return f'{"".join(blocks) or "<p>No session.</p>"}<hr/><tg-button-row>{refresh}</tg-button-row>'
 
 
 @command
@@ -1954,15 +1964,19 @@ async def handle_agents(rs: Responder, msg: Message):
     '''Agent: Lists the agents and the open sessions'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat lists the agents.')
-    text, markup = _listing()
-    await rs.reply_cached(text, ParseMode.HTML, markup)
+    await rs.reply_rich(await _listing(), html=True)
 
 
 async def _refresh(rs: Responder):
     '''Shows the current `/agents` in the message whose button `rs` answers.'''
-    text, markup = _listing()
     if (handle := rs.as_edit_handle()) is not None:
-        await handle.edit(text, ParseMode.HTML, markup, allow_not_modified=True)
+        await handle.edit_rich(await _listing(), html=True)
+
+
+@callback_query('agents')
+async def handle_refresh(rs: Responder, query: CallbackQuery):
+    await _refresh(rs)
+    await query.answer()
 
 
 @callback_query('stop')

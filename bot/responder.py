@@ -109,9 +109,9 @@ class Responder(Protocol):
         '''Whether a reply can be a rich message.'''
         return False
 
-    def reply_rich(self, markdown: str) -> Awaitable[EditHandle]:
-        '''Replies with a rich message of `markdown`, which only a responder that
-        `takes_rich` does.'''
+    def reply_rich(self, text: str, *, html: bool = False) -> Awaitable[EditHandle]:
+        '''Replies with a rich message of `text`, which is markdown, or HTML when
+        `html` holds. Only a responder that `takes_rich` does.'''
         raise TypeError(f'Cannot reply with a rich message: {self}')
 
     def takes_widget(self) -> bool:
@@ -309,6 +309,16 @@ class EditHandle(Protocol):
     def edit_reply_markup(
         self, reply_markup: InlineKeyboardMarkup | None = None
     ) -> Awaitable[Message | bool]: ...
+
+    def takes_rich(self) -> bool:
+        '''Whether an edit can make the reply a rich message.'''
+        return False
+
+    def edit_rich(self, text: str, *, html: bool = False) -> Awaitable[None]:
+        '''Replaces the reply with a rich message of `text`, which is markdown, or
+        HTML when `html` holds, and logs an edit that changes nothing. Only a
+        handle that `takes_rich` does.'''
+        raise TypeError(f'Cannot edit into a rich message: {self}')
 
     def delete(self) -> Awaitable[bool]:
         '''Removes the reply, and returns False when Telegram keeps it, as it

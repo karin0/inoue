@@ -3,20 +3,51 @@ from telegram import Message, ReplyParameters
 from .app import bot
 
 
+def _body(text: str, html: bool) -> dict[str, str]:
+    return {'html' if html else 'markdown': text}
+
+
 async def send_rich(
-    chat_id: int, markdown: str, *, message_thread_id: int | None, reply_to: int | None
+    chat_id: int,
+    text: str,
+    *,
+    html: bool = False,
+    message_thread_id: int | None,
+    reply_to: int | None,
 ) -> Message:
-    '''Sends a rich message of `markdown`, in reply to the message `reply_to`.'''
+    '''Sends a rich message of `text`, which is markdown, or HTML when `html`
+    holds, in reply to the message `reply_to`.'''
     # python-telegram-bot lacks `sendRichMessage` of Bot API 10.1.
     return await bot.do_api_request(
         'sendRichMessage',
         {
             'chat_id': chat_id,
             'message_thread_id': message_thread_id,
-            'rich_message': {'markdown': markdown},
+            'rich_message': _body(text, html),
             'reply_parameters': None
             if reply_to is None
             else ReplyParameters(reply_to, allow_sending_without_reply=True),
         },
         Message,
+    )
+
+
+async def edit_rich(
+    chat_id: int | None,
+    message_id: int | None,
+    inline_message_id: str | None,
+    text: str,
+    *,
+    html: bool,
+):
+    '''Replaces the content of a message with a rich message of `text`.'''
+    # python-telegram-bot lacks `rich_message` of Bot API 10.1.
+    await bot.do_api_request(
+        'editMessageText',
+        {
+            'chat_id': chat_id,
+            'message_id': message_id,
+            'inline_message_id': inline_message_id,
+            'rich_message': _body(text, html),
+        },
     )
