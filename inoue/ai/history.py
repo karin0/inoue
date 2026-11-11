@@ -38,7 +38,7 @@ from inoue.env import USER_ID
 from inoue.text import visible
 
 from . import packs
-from .agents import agent_id
+from .agents import agent_id, agent_name, agent_of
 from .chat_tools import (
     HISTORY_LIMIT,
     MEDIA_DESCRIPTION,
@@ -198,7 +198,7 @@ def author(m: Message) -> int | None:
     if (agent := _agent(m)) is not None:
         return agent
     if m.forward_origin is None and m.from_user is not None and m.from_user.id == bot.bot.id:
-        return thread(m)
+        return agent_of(m.chat_id, thread(m))
     return None
 
 
@@ -206,6 +206,8 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     '''`m` with the text `text`, whose sticker lies in a pack of `found`.'''
     sender = _sender(m)
     person = named(*sender)
+    if (writer := author(m)) is not None:
+        person['name'] = visible(agent_name(writer))
     fields: Fields = {'id': m.message_id, 'from': person}
     key = 'text'
     if (agent := _agent(m)) is not None:

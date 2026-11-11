@@ -305,7 +305,11 @@ tasks of its topic, each of which starts a turn of its own at its time. Claude
 calls the session of each topic an agent, and through the tell tool it may send
 a text to any agent whose id `USER_ID` tells it. `/name` in a topic gives its
 agent an id, which may change, and an agent without one has the id
-`topic-<topic>`. inoue keeps the topic in every record, such as a task or a
+`topic-<topic>`. `/name` may also give the agent a name after the id. Telegram
+shows one name for the bot, so the name appears in what Claude reads, as the
+name of the bot in the turns of that agent and as the sender of each message
+that the agent wrote, in the request of that agent for a grant and in
+`/sessions`. inoue keeps the topic in every record, such as a task or a
 button, and shows the id that the agent has when Claude reads the record. Since
 what an agent writes reaches only its own topic, that agent replies through the
 tell tool too. The

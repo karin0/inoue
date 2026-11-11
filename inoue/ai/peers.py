@@ -34,7 +34,7 @@ from inoue.env import USER_ID
 from inoue.log import log
 from inoue.text import tilde, visible
 
-from .agents import agent_id
+from .agents import agent_id, agent_name
 from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult, stamp
 from .mtproto import CHUNK, mtproto, topic_of
 
@@ -193,7 +193,7 @@ class Peers:
         if db.has_ai_grant(self._thread_id, chat_id, topic):
             return
         name = _name(chat_id, await self._mtproto.client.get_entity(peer), topic)
-        text = f'{bot.bot.first_name} asks to read and post as you in {name}.'
+        text = f'{agent_name(self._thread_id)} asks to read and post as you in {name}.'
         n = next(_numbers)
         _requests[n] = answer = asyncio.get_running_loop().create_future()
         m = await bot.send_message(

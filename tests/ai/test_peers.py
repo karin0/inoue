@@ -122,6 +122,19 @@ def texts(result: dict[str, Any], field: str | None = None) -> list[str]:
     return [m.get('text') for m in (data if field is None else data[field])]
 
 
+async def test_a_request_carries_the_name_of_the_agent_that_asks(owner: Owner):
+    agent = next(AGENTS)
+    assert db.set_ai_agent(USER_ID, agent, '/ai', f'claw-{agent}', 'The Claw')
+    client = MagicMock(get_messages=AsyncMock(return_value=[]))
+    call = asyncio.ensure_future(tools(client, agent)['read'].handler({'chat': 'over_bot'}))
+    await until(lambda: owner.requests)
+    [request] = owner.requests
+    assert request.text.startswith('The Claw asks to read and post as you in ')
+    await owner.press(request, 'Deny')
+    with pytest.raises(ValueError, match='denied'):
+        await call
+
+
 async def test_a_chat_is_read_only_once_the_owner_allows_it(owner: Owner):
     client = MagicMock(get_messages=AsyncMock(return_value=[message(2, 'b'), message(1, 'a')]))
     read = tools(client)['read']

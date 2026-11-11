@@ -219,7 +219,7 @@ async def test_a_note_finds_its_sticker_at_its_number_in_its_pack(tmp_path: Path
 async def test_each_agent_writes_only_its_own_note_and_reads_every_note(
     tmp_path: Path, telegram: AsyncMock
 ):
-    assert db.set_ai_agent_id(USER_ID, 5, '/ai', 'claw')
+    assert db.set_ai_agent(USER_ID, 5, '/ai', 'claw', None)
     main, claw, guest = (packs.stickers_tool(str(tmp_path), None, a) for a in (3, 5, None))
     # A note written before notes had authors has no author and no time.
     with db.conn:

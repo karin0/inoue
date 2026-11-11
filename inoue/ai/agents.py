@@ -1,18 +1,31 @@
-'''The ids of the agents of the private chat of `USER_ID`, each of which runs the
-session of one topic. `/name` gives an agent its id, and an agent without one has
-the id `topic-<topic>`.'''
+'''The ids and the names of the agents of the private chat of `USER_ID`, each of
+which runs the session of one topic. `/name` gives an agent its id and its name.
+An agent without an id has the id `topic-<topic>`, and one without a name has the
+name of the bot.'''
 
 import re
 
+from bot import bot
 from inoue.db import db
 from inoue.env import USER_ID
 
-_ID = re.compile(r'[a-z][a-z0-9-]{0,31}')
+_ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,31}')
 _TOPIC = re.compile(r'topic-(\d+)')
 
 
 def agent_id(thread_id: int) -> str:
     return db.get_ai_agent_id(USER_ID, thread_id) or f'topic-{thread_id}'
+
+
+def agent_of(chat_id: int, thread_id: int) -> int | None:
+    '''The agent that runs the session of the topic, which only the private chat
+    of `USER_ID` has.'''
+    return thread_id if chat_id == USER_ID else None
+
+
+def agent_name(agent: int | None) -> str:
+    '''The name of `agent`, or of the bot outside the private chat of `USER_ID`.'''
+    return (agent is not None and db.get_ai_agent_name(USER_ID, agent)) or bot.bot.first_name
 
 
 def thread_of(agent: str) -> int | None:

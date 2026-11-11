@@ -61,6 +61,7 @@ PACK = StickerSet(
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     monkeypatch.setattr(chat_tools.bot.bot, 'id', BOT_ID)
+    monkeypatch.setattr(chat_tools.bot.bot, 'first_name', 'Bot')
     monkeypatch.setattr(packs.bot, 'get_sticker_set', AsyncMock(return_value=PACK))
     yield
     with db.conn:
@@ -241,7 +242,7 @@ async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
 async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn_held_it():
     receive(message(1, 'hi', sender=BOT, reply_markup=history.agent_markup(3).to_dict()))
     # The entry shows the id that the agent has when it is read.
-    assert db.set_ai_agent_id(USER_ID, 3, '/ai', 'claw')
+    assert db.set_ai_agent(USER_ID, 3, '/ai', 'claw', None)
     [entry] = await read({})
     assert entry['from'] == {'name': 'Bot', 'username': 'the_bot', 'role': 'bot', 'agent': 'claw'}
     assert entry['note'] == 'hi'
@@ -249,6 +250,24 @@ async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn
 
     assert await read({}, known=holding(entry)) == [{'id': 1}]
     assert await read({}, known=holding({**entry, 'note': 'edited'})) == [entry]
+
+
+async def test_a_message_of_the_bot_carries_the_name_of_the_agent_that_wrote_it():
+    assert db.set_ai_agent(USER_ID, 3, '/ai', 'claw', 'The Claw')
+    assert db.set_ai_agent(USER_ID, 5, '/ai', 'paw', 'Paw\u200b')
+    origin = {'type': 'user', 'date': 1, 'sender_user': BOT}
+    receive(
+        message(1, 'mine', sender=BOT, thread=3),
+        message(2, 'told', sender=BOT, thread=3, reply_markup=history.agent_markup(5).to_dict()),
+        message(3, 'forwarded', sender=BOT, thread=3, forward_origin=origin),
+        message(4, 'asked', thread=3),
+    )
+    assert [cast('dict', e['from'])['name'] for e in await read({}, thread=3)] == [
+        'The Claw',
+        'Paw',
+        'Bot',
+        'Host',
+    ]
 
 
 @pytest.mark.parametrize(

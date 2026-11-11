@@ -68,7 +68,7 @@ from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
 from . import shell
-from .agents import agent_id, thread_of, valid
+from .agents import agent_id, agent_name, agent_of, thread_of, valid
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
 from .history import (
     AGENT_KEY,
@@ -1585,9 +1585,10 @@ async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: b
         if p is not None:
             fields['preview'] = p
     message, *rest = described
+    name = agent_name(agent_of(*key(msg)))
     prompt: Fields = {
         'chat': _chat(msg),
-        'bot': {'name': visible(bot.bot.first_name), 'username': bot.username},
+        'bot': {'name': visible(name), 'username': bot.username},
         'date': stamp(msg.date),
         'message': message,
     }
@@ -1801,21 +1802,24 @@ async def handle_session(rs: Responder, msg: Message):
 
 @command
 async def handle_name(rs: Responder, msg: Message):
-    '''Agent: Sets or shows the agent id'''
+    '''Agent: Sets or shows the agent id and name'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat names its agents.')
     thread_id = key(msg)[1]
-    if not (arg := rs.get_arg()):
-        return await rs.reply_cached(f'This agent is {agent_id(thread_id)}.')
-    if not valid(arg):
-        return await rs.reply_cached(
-            'An agent id has up to 32 lowercase letters, digits and hyphens, starts with a '
-            'letter, and is not topic-<number>.'
-        )
-    if not db.set_ai_agent_id(USER_ID, thread_id, workdir(USER_ID), arg):
-        return await rs.reply_cached(f'Another agent is {arg}.')
-    log.info('ai: agent %d: %s', thread_id, arg)
-    await rs.reply_cached(f'This agent is {arg}.')
+    if arg := rs.get_arg():
+        id, *rest = arg.split(None, 1)
+        name = rest[0] if rest else None
+        if not valid(id):
+            return await rs.reply_cached(
+                'An agent id has up to 32 letters, digits, underscores and hyphens, starts '
+                'with a letter, and is not topic-<number>.'
+            )
+        if not db.set_ai_agent(USER_ID, thread_id, workdir(USER_ID), id, name):
+            return await rs.reply_cached(f'Another agent is {id}.')
+        log.info('ai: agent %d: %s: %s', thread_id, id, name)
+    await rs.reply_cached(
+        f'This agent is {agent_id(thread_id)}, with the name {agent_name(thread_id)}.'
+    )
 
 
 def _clock(t: float) -> str:
@@ -1867,6 +1871,8 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
         if chat_id == USER_ID:
             name = f'agent {agent_id(thread_id)}'
             head = f'Agent {_code(agent_id(thread_id))}'
+            if (given := db.get_ai_agent_name(USER_ID, thread_id)) is not None:
+                head += f', {html.escape(given)}'
         else:
             name = f'chat {chat_id}' + (f' topic {thread_id}' if thread_id else '')
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')

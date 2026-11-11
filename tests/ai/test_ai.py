@@ -1703,11 +1703,11 @@ async def test_sessions_lists_each_open_session_and_each_agent_with_a_task(
     db.add_ai_session(USER_ID, 9, 'closed', '/ai/closed')
     db.add_ai_session(USER_ID, 11, 'started', '/ai/started')
     # An agent keeps its id through `/clear`.
-    assert db.set_ai_agent_id(USER_ID, 13, '/ai/named', 'napper')
+    assert db.set_ai_agent(USER_ID, 13, '/ai/named', 'napper', None)
     db.clear_ai_session(USER_ID, 13, '/ai/cleared')
-    assert db.set_ai_agent_id(USER_ID, 5, '/ai/unused', 'claw')
-    assert db.set_ai_agent_id(USER_ID, 15, '/ai/idle', 'idle')
-    assert not db.set_ai_agent_id(USER_ID, 3, '/ai/unused', 'claw')
+    assert db.set_ai_agent(USER_ID, 5, '/ai/unused', 'claw', 'C&W')
+    assert db.set_ai_agent(USER_ID, 15, '/ai/idle', 'idle', None)
+    assert not db.set_ai_agent(USER_ID, 3, '/ai/unused', 'claw', None)
 
     due = int(time.time()) + 3600
     tasks = [
@@ -1747,13 +1747,15 @@ async def test_sessions_lists_each_open_session_and_each_agent_with_a_task(
             f'<code>{group_id}</code>\n{group}'
         ),
         (
-            f'Agent <code>topic-3</code>: wakes at {clock(idle[USER_ID, 3])}, {left} turns left\n'
+            f'Agent <code>topic-3</code>: wakes at {clock(idle[USER_ID, 3])}, '
+            f'{left} turns left\n'
             f'<code>{agent_id}</code>\n{agent}\n'
             f'Text from agent <code>claw</code>: {"stretch " * 5}...\n'
             f'Task <code>{tasks[1].id}</code> at {clock(due)}, unattended: rest'
         ),
         (
-            f'Agent <code>claw</code>: running, {left} turns left\n<code>{busy_id}</code>\n{busy}\n'
+            f'Agent <code>claw</code>, C&amp;W: running, {left} turns left\n'
+            f'<code>{busy_id}</code>\n{busy}\n'
             f'Task <code>{tasks[2].id}</code> at {clock(due)}, running: run'
         ),
         (
@@ -1889,7 +1891,7 @@ async def test_session_in_the_private_chat_also_prints_the_id_of_its_agent(
     assert (str(text).split('\n', 1)[0], mode) == ('Agent `topic-3`', 'MarkdownV2')
 
 
-async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has():
+async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has_and_a_name():
     async def name(text: str, thread: int | None = 3) -> str:
         rs, msg = owner_chat(text, thread)
         await handle_name(rs, msg)
@@ -1897,24 +1899,28 @@ async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has()
         return str(reply)
 
     rule = (
-        'An agent id has up to 32 lowercase letters, digits and hyphens, starts with a '
-        'letter, and is not topic-<number>.'
+        'An agent id has up to 32 letters, digits, underscores and hyphens, starts with '
+        'a letter, and is not topic-<number>.'
     )
-    assert await name('/name') == 'This agent is topic-3.'
-    for bad in ('Claw', '1claw', 'topic-5', 'a' * 33, 'a b'):
+    assert await name('/name') == 'This agent is topic-3, with the name Bo\u200bt.'
+    for bad in ('1claw', '_claw', 'topic-5', 'a' * 33, 'cl.aw', '爪'):
         assert await name(f'/name {bad}') == rule
-    assert await name('/name claw') == 'This agent is claw.'
-    assert await name('/name') == 'This agent is claw.'
+    assert await name('/name claw') == 'This agent is claw, with the name Bo\u200bt.'
+    assert await name('/name') == 'This agent is claw, with the name Bo\u200bt.'
     assert await name('/name claw', 5) == 'Another agent is claw.'
     assert await name('/name topic-3', 5) == rule
-    assert await name('/name main', None) == 'This agent is main.'
-    assert await name('/name claw-2') == 'This agent is claw-2.'
+    assert await name('/name main', None) == 'This agent is main, with the name Bo\u200bt.'
+    # An id differs from another by the case of a letter.
+    assert await name('/name Claw', 5) == 'This agent is Claw, with the name Bo\u200bt.'
+    assert await name('/name claw_2  The Claw') == 'This agent is claw_2, with the name The Claw.'
+    assert await name('/name') == 'This agent is claw_2, with the name The Claw.'
+    # An id without a name takes the name away.
+    assert await name('/name claw-2') == 'This agent is claw-2, with the name Bo\u200bt.'
     assert [db.get_ai_session(USER_ID, t) for t in (0, 3, 5)] == [
         (None, ai.CWD, None),
         (None, ai.CWD, None),
-        None,
+        (None, ai.CWD, None),
     ]
-    assert db.get_ai_agent_id(USER_ID, 5) is None
     rs, msg = guest('/name claw')
     await handle_name(rs, msg)
     assert rs.replies[0][0] == 'Only the private chat names its agents.'
@@ -2244,6 +2250,25 @@ async def test_a_turn_in_the_owner_chat_carries_the_recorded_messages_of_its_top
     await handle_ai(rs, b, 'b')
     prompt = json.loads(clients[0].prompts[1])
     assert [m['id'] for m in prompt['missed']] == [2]
+
+
+async def test_a_turn_in_the_owner_chat_carries_the_name_of_its_agent_as_that_of_the_bot(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'mtproto', None)
+    assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', 'The Claw')
+    for thread in (3, 5):
+        rs, msg = owner_chat('a', thread)
+        await handle_ai(rs, msg, 'a')
+    # The same topic of another chat has no agent.
+    rs, msg = guest('a')
+    msg.is_topic_message, msg.message_thread_id = True, 3
+    await handle_ai(rs, msg, 'a')
+    assert [json.loads(c.prompts[0])['bot'] for c in clients] == [
+        {'name': 'The Claw', 'username': 'the_bot'},
+        BOT,
+        BOT,
+    ]
 
 
 @pytest.fixture
@@ -2801,7 +2826,7 @@ async def test_a_text_told_to_another_agent_runs_a_turn_there_as_a_message_of_th
 ):
     monkeypatch.setattr(ai.bot.bot, 'id', 7)
     db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
-    assert db.set_ai_agent_id(USER_ID, 3, '/ai/unused', 'claw')
+    assert db.set_ai_agent(USER_ID, 3, '/ai/unused', 'claw', None)
     results: list[dict] = []
 
     async def hook(text: str):
@@ -2845,7 +2870,7 @@ async def test_tell_refuses_an_unknown_agent_and_its_own_and_takes_no_turn_then(
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
-    assert db.set_ai_agent_id(USER_ID, 3, cast('str', ai.CWD), 'claw')
+    assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', None)
     results: list[dict] = []
 
     async def hook(text: str):
