@@ -2626,6 +2626,26 @@ async def test_a_restart_wakes_at_once_a_session_whose_idle_timer_passed_while_i
     assert not db.ai_idle_sessions()
 
 
+@pytest.mark.parametrize(('private', 'text'), [(True, 'wake'), (False, '/compact')])
+async def test_an_idle_session_stores_its_next_timer_while_it_wakes_or_compacts(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    private: bool,
+    text: str,
+):
+    # A turn reads the transcript in a thread, which `spin` does not wait for.
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
+    await (owner if private else ask)('a')
+    FakeClient.gate.clear()
+    await restart(monkeypatch, ahead=-1)
+    await spin()
+    assert [c.texts for c in clients] == [['a'], [text]]
+    [(_, _, at, _)] = db.ai_idle_sessions()
+    assert at >= int(time.time()) + ai.IDLE_SECS - 1
+
+
 async def test_a_stop_makes_the_wake_that_it_interrupts_fall_due(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
 ):

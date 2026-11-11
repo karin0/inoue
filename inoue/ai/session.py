@@ -1425,6 +1425,10 @@ class Session:
     async def _expire(self, at: float):
         await asyncio.sleep(max(0, at - time.time()))
         async with self._lock:
+            # The first request of the compaction or the wake renews the cache,
+            # so the timer of a session that dies in it falls due before the
+            # cache expires.
+            db.set_ai_idle(*self._key, (int(time.time()) + IDLE_SECS, self._guest))
             try:
                 if self._key[0] != USER_ID or not self._left:
                     if self._key[0] == USER_ID:
@@ -1440,7 +1444,6 @@ class Session:
         '''Closes the client and leaves the session no idle timer, compacting a
         large context first when `compact` holds, which connects a session that
         a restart restored.'''
-        db.set_ai_idle(*self._key, None)
         try:
             if compact:
                 client = await self._connect()
@@ -1450,6 +1453,7 @@ class Session:
                 ):
                     log.warning('ai: %s: not compacted: %r', self._id, result)
         finally:
+            db.set_ai_idle(*self._key, None)
             await self._disconnect()
 
     async def _disconnect(self):

@@ -381,8 +381,10 @@ The `AiSession` table keeps when the idle period of each open session ends, and
 whether a guest message loaded the session, which decides its tools. A restart
 arms the period again, so a period that ended while inoue was stopped ends at
 once, and leaves the session closed until its next turn when the cache expired
-in that time. A wake or a compaction that the stop interrupts runs again by the
-same rule, since the stop stores its period as ended then. Claude Code resumes a session with the system prompt and the
+in that time. A wake or a compaction stores the next period when it starts, since its first
+request renews the cache, so a session that dies in one wakes or compacts again
+when that period ends. A wake or a compaction that the stop interrupts runs
+again once inoue starts, since the stop stores its period as ended then. Claude Code resumes a session with the system prompt and the
 tool definitions of its start or of its last compaction, and only announces each tool
 that the session gains or loses, so a restart that changes them keeps the cache,
 and the changed texts reach a session after its next compaction or `/clear`. A restart that changes the
