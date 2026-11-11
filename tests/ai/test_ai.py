@@ -56,6 +56,7 @@ from inoue.ai.history import agent_markup, record
 from inoue.ai.known import Known
 from inoue.ai.schedule import Quota, Task, report
 from inoue.ai.session import (
+    handle_agents,
     handle_ai,
     handle_btw,
     handle_clear,
@@ -67,7 +68,6 @@ from inoue.ai.session import (
     handle_reaction,
     handle_rewind,
     handle_session,
-    handle_sessions,
     handle_usage,
     is_answer,
     remember_answer,
@@ -1674,18 +1674,18 @@ def clock(t: float) -> str:
     return f'{datetime.fromtimestamp(t):%m-%d %H:%M}'
 
 
-async def sessions_text() -> str:
-    rs, msg = owner_chat('/sessions')
-    await handle_sessions(rs, msg)
+async def listing_text() -> str:
+    rs, msg = owner_chat('/agents')
+    await handle_agents(rs, msg)
     [(text, _, _)] = rs.replies
     return str(text)
 
 
-async def test_sessions_lists_only_in_the_private_chat():
-    rs, msg = guest('/sessions')
-    await handle_sessions(rs, msg)
-    assert rs.replies == [('Only the private chat lists the sessions.', None, None)]
-    assert await sessions_text() == 'No session.'
+async def test_agents_list_only_in_the_private_chat():
+    rs, msg = guest('/agents')
+    await handle_agents(rs, msg)
+    assert rs.replies == [('Only the private chat lists the agents.', None, None)]
+    assert await listing_text() == 'No session.'
 
 
 async def test_agents_lists_the_state_of_each_open_agent(
@@ -1707,7 +1707,7 @@ async def test_agents_lists_the_state_of_each_open_agent(
     await running
 
 
-async def test_sessions_lists_each_open_session_and_each_agent_with_a_task(
+async def test_agents_list_each_open_session_and_each_agent_with_a_task(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
@@ -1748,8 +1748,8 @@ async def test_sessions_lists_each_open_session_and_each_agent_with_a_task(
     db.add_ai_task(9, due, '🔥', True, 3, 41)
     for t in (tasks[0], tasks[1], tasks[3], tasks[4]):
         ai._arm(t, due)
-    rs, msg = owner_chat('/sessions')
-    await handle_sessions(rs, msg)
+    rs, msg = owner_chat('/agents')
+    await handle_agents(rs, msg)
     [(text, mode, markup)] = rs.replies
     FakeClient.gate.set()
     await running
@@ -1804,8 +1804,8 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
     rs, msg = owner_chat('a', 3)
     await handle_ai(rs, msg, 'a')
     [(_, _, at, _)] = db.ai_idle_sessions()
-    rs, msg = owner_chat('/sessions')
-    await handle_sessions(rs, msg)
+    rs, msg = owner_chat('/agents')
+    await handle_agents(rs, msg)
     [(text, _, markup)] = rs.replies
     head = f'Agent <code>topic-3</code>: closes at {clock(at)}, 0 turns left'
     assert str(text).split('\n', 1)[0] == head
@@ -1816,7 +1816,7 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
 
 
 async def wake(thread_id: int) -> tuple[MagicMock, MagicMock]:
-    '''Presses the wake button of an agent under the message of `/sessions`,
+    '''Presses the wake button of an agent under the message of `/agents`,
     and returns the query and the handle of that message.'''
     rs = MagicMock()
     rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())
@@ -1858,7 +1858,7 @@ async def test_the_wake_button_takes_a_turn_that_is_left(
 
 
 async def stop(chat_id: int, thread_id: int) -> tuple[MagicMock, MagicMock]:
-    '''Presses the stop button of a session under the message of `/sessions`,
+    '''Presses the stop button of a session under the message of `/agents`,
     and returns the query and the handle of that message.'''
     rs = MagicMock()
     rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())

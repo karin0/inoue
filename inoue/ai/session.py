@@ -139,7 +139,7 @@ def workdir(chat_id: int) -> str:
 # closes. Only the messages count, since compacting leaves the system prompt
 # and the tools as they are.
 IDLE_SECS = 57 * 60
-# How much of the note of a task `/sessions` shows.
+# How much of the note of a task `/agents` shows.
 NOTE_CHARS = 40
 # The seconds to wait after each network error on a text, before the text is
 # sent again.
@@ -1337,7 +1337,7 @@ class Session:
         sessions[k] = s
 
     def state(self, idle: int | None) -> str | None:
-        '''The state of the session in `/sessions`, whose idle timer falls due
+        '''The state of the session in `/agents`, whose idle timer falls due
         at `idle`, or None while it is closed.'''
         if self._now is not None:
             return 'running'
@@ -1859,8 +1859,8 @@ def _task_line(task: Task) -> str:
     return line
 
 
-def _sessions() -> tuple[str, InlineKeyboardMarkup]:
-    '''The text of `/sessions` in HTML, which lists each open session and each
+def _listing() -> tuple[str, InlineKeyboardMarkup]:
+    '''The text of `/agents` in HTML, which lists each open session and each
     agent that has a task, with buttons that stop each open session and wake
     each agent that has a turn left and runs none.'''
     idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
@@ -1907,17 +1907,17 @@ def _sessions() -> tuple[str, InlineKeyboardMarkup]:
 
 
 @command
-async def handle_sessions(rs: Responder, msg: Message):
-    '''Agent: Lists the agent sessions'''
+async def handle_agents(rs: Responder, msg: Message):
+    '''Agent: Lists the agents and the open sessions'''
     if msg.chat_id != USER_ID:
-        return await rs.reply_cached('Only the private chat lists the sessions.')
-    text, markup = _sessions()
+        return await rs.reply_cached('Only the private chat lists the agents.')
+    text, markup = _listing()
     await rs.reply_cached(text, ParseMode.HTML, markup)
 
 
 async def _refresh(rs: Responder):
-    '''Shows the current `/sessions` in the message whose button `rs` answers.'''
-    text, markup = _sessions()
+    '''Shows the current `/agents` in the message whose button `rs` answers.'''
+    text, markup = _listing()
     if (handle := rs.as_edit_handle()) is not None:
         await handle.edit(text, ParseMode.HTML, markup, allow_not_modified=True)
 
