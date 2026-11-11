@@ -2348,7 +2348,7 @@ async def test_a_turn_in_the_owner_chat_carries_the_recorded_messages_of_its_top
     assert [m['id'] for m in prompt['missed']] == [2]
 
 
-async def test_a_turn_in_the_owner_chat_carries_the_name_of_its_agent_as_that_of_the_bot(
+async def test_a_turn_in_the_owner_chat_carries_the_name_and_the_id_of_its_agent(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai, 'mtproto', None)
@@ -2361,8 +2361,8 @@ async def test_a_turn_in_the_owner_chat_carries_the_name_of_its_agent_as_that_of
     msg.is_topic_message, msg.message_thread_id = True, 3
     await handle_ai(rs, msg, 'a')
     assert [json.loads(c.prompts[0])['bot'] for c in clients] == [
-        {'name': 'The Claw', 'username': 'the_bot'},
-        BOT,
+        {'name': 'The Claw', 'username': 'the_bot', 'agent': 'claw'},
+        {**BOT, 'agent': 'topic-5'},
         BOT,
     ]
 

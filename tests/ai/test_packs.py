@@ -227,8 +227,10 @@ async def test_each_agent_writes_only_its_own_note_and_reads_every_note(
             'INSERT INTO AiStickerNote (file_unique_id, pack, note) '
             "VALUES ('u0', 'cats_by_bot', 'old');"
         )
-    await run(main, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
-    await run(claw, {'note': 'sobbing', 'sticker': 'cats_by_bot/2'})
+    noted = await run(main, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
+    assert text(noted) == 'Noted as agent topic-3.'
+    noted = await run(claw, {'note': 'sobbing', 'sticker': 'cats_by_bot/2'})
+    assert text(noted) == 'Noted as agent claw.'
     await run(main, {'note': 'weeping', 'sticker': 'cats_by_bot/2'})
     await run(guest, {'note': 'sniff', 'sticker': 'cats_by_bot/2'})
     await run(guest, {'note': 'tears', 'sticker': 'cats_by_bot/2'})

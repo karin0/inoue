@@ -169,7 +169,8 @@ def _guide(text: str) -> str:
     '''The part of the prompt that every chat shares, where `text` qualifies the
     plain text that Claude writes.'''
     return f'''Each turn is a JSON object about a message of the owner. In it, `peer` is the \
-person a private chat is with, `bot` describes the bot, `album` lists the other messages of \
+person a private chat is with, `bot` describes the bot, with your id as an agent in \
+`agent`, `album` lists the other messages of \
 the album that the message starts, `quote` is the part of `reply_to` that the message \
 quotes, `missed` lists the messages of the chat between the one your last turn answered \
 and this one, other than `reply_to`, `album` and your answers, as the chat tool returns \
@@ -1626,10 +1627,13 @@ async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: b
         if p is not None:
             fields['preview'] = p
     message, *rest = described
-    name = agent_name(agent_of(*key(msg)))
+    agent = agent_of(*key(msg))
+    me: Fields = {'name': visible(agent_name(agent)), 'username': bot.username}
+    if agent is not None:
+        me['agent'] = agent_id(agent)
     prompt: Fields = {
         'chat': _chat(msg),
-        'bot': {'name': visible(name), 'username': bot.username},
+        'bot': me,
         'date': stamp(msg.date),
         'message': message,
     }

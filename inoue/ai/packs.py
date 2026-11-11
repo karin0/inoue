@@ -222,7 +222,8 @@ def stickers_tool(cwd: str, history: History | None, agent: int | None) -> SdkMc
                 return error('You have no note on the sticker.')
             return {'content': [{'type': 'text', 'text': 'Deleted your note.'}]}
         db.set_ai_sticker_note(s.file_unique_id, s.set_name, agent, int(time.time()), text)
-        return {'content': [{'type': 'text', 'text': 'Noted.'}]}
+        noted = 'Noted.' if agent is None else f'Noted as agent {agent_id(agent)}.'
+        return {'content': [{'type': 'text', 'text': noted}]}
 
     @tool(
         'stickers',
@@ -233,7 +234,7 @@ def stickers_tool(cwd: str, history: History | None, agent: int | None) -> SdkMc
         'it. With a '
         '`note` and either a `sticker` as `<pack>/<number>` or the `message_id` of a '
         'message with a sticker, write your note that describes the sticker, which will '
-        'appear wherever the sticker does, beside its emoji, and in place of an earlier one, '
+        'appear wherever the sticker does, beside its emoji, and in place of your earlier one, '
         'or delete it with an empty `note`, and with a `query`, find the notes that hold it.',
         StickersArgs,
     )
