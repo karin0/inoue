@@ -142,7 +142,9 @@ def _get_logger(name):
     if FILTER_WORDS:
         h.addFilter(Filter())
 
-    for name in ('telegram', 'httpcore', 'httpx', 'asyncio', 'telethon'):
+    # These libraries log each request or step below WARNING. rembg compiles its
+    # code with numba, which logs every bytecode at DEBUG.
+    for name in ('telegram', 'httpcore', 'httpx', 'asyncio', 'telethon', 'numba'):
         logging.getLogger(name).setLevel(logging.WARNING)
 
     if TRACE:
