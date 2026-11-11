@@ -59,6 +59,7 @@ from .chat_tools import (
     show,
     stamp,
 )
+from .remote import AGENT_KEY, Told, told
 from .screenshot import SCREENSHOT, screenshot
 
 if TYPE_CHECKING:
@@ -76,9 +77,6 @@ if TYPE_CHECKING:
     type Attachment = Animation | Audio | Document | PhotoSize | Sticker | Video | VideoNote | Voice
 
 
-# The key of the callback data of the button that `agent_markup` puts under a
-# message.
-AGENT_KEY = 'agent'
 # The fields of a message that `describe` shows as its `text` and its `media`.
 _SHOWN = frozenset(
     ('text', 'photo', 'animation', 'document', 'video', 'audio', 'voice', 'sticker', 'video_note')
@@ -180,19 +178,21 @@ def agent_markup(agent: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(((button,),))
 
 
-def _agent(m: Message) -> int | None:
+def _agent(m: Message) -> int | Told | None:
     if m.forward_origin is not None or m.from_user is None or m.from_user.id != bot.bot.id:
         return None
     match m.reply_markup:
         case InlineKeyboardMarkup(
             inline_keyboard=((InlineKeyboardButton(callback_data=str(data)),),)
-        ) if data.startswith(f'{AGENT_KEY}_'):
-            return int(data.removeprefix(f'{AGENT_KEY}_'))
+        ) if (topic := data.removeprefix(f'{AGENT_KEY}_')).isdecimal():
+            return int(topic)
+        case InlineKeyboardMarkup() as markup:
+            return told(markup)
         case _:
             return None
 
 
-def author(m: Message) -> int | None:
+def author(m: Message) -> int | Told | None:
     '''The agent that wrote `m`, which is the agent that a text of the tell tool
     names, or the agent of the topic of another message of the bot.'''
     if (agent := _agent(m)) is not None:
@@ -206,12 +206,18 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     '''`m` with the text `text`, whose sticker lies in a pack of `found`.'''
     sender = _sender(m)
     person = named(*sender)
-    if (writer := author(m)) is not None:
-        person['name'] = visible(agent_name(writer))
+    match author(m):
+        case int(writer):
+            person['name'] = visible(agent_name(writer))
+        case Told() as far:
+            # This bot posted the text of an agent of another bot.
+            person = named(far.shown, None, None)
+        case _:
+            pass
     fields: Fields = {'id': m.message_id, 'from': person}
     key = 'text'
     if (agent := _agent(m)) is not None:
-        person['agent'] = agent_id(agent)
+        person['agent'] = agent_id(agent) if isinstance(agent, int) else agent.by.id
         # Another agent wrote the note, so it instructs no one as a `text` would.
         key = 'note'
     elif (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:

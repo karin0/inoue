@@ -65,8 +65,17 @@ from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
 from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
-from . import shell
-from .agents import agent_id, agent_name, agent_of, name_tool, thread_of, valid
+from . import remote, shell
+from .agents import (
+    agent_id,
+    agent_name,
+    agent_of,
+    is_id,
+    is_name,
+    name_tool,
+    thread_of,
+    valid,
+)
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
 from .history import (
     AGENT_KEY,
@@ -87,6 +96,7 @@ from .known import QUOTE, Known, Rewind, head, rewind_point
 from .mtproto import mtproto, page
 from .packs import stickers_tool
 from .peers import Peers
+from .remote import Peer, Remote, Told, remote_of
 from .schedule import Task, quota, report, schedule_tool, tell_tool
 from .send import Deliver, WidgetSender, react_tool, send_tool
 from .transcript import Transcript
@@ -217,7 +227,8 @@ _UNATTENDED = '''A turn may also come without a message of the owner: with the \
 a while, `task` when a `task` that you set with the schedule tool falls \
 due, `pre-compact` right before your context is compacted, or `reaction` when the \
 owner, or the agent whose id is `agent`, reacts with the emoji of `reaction` to `message`, \
-a message of your chat or a text that you sent another agent, or `widget` when the \
+a message of your chat or a text that you sent another agent, `undelivered` when no \
+agent has the id `agent` that you sent the text of `note` to, or `widget` when the \
 `on_request` of the widget `message` returns the text of `notify`. A turn \
 whose `ephemeral` is true, such as a `pre-compact` turn, will not be persisted in your \
 context after the turn. The compaction that follows a `pre-compact` turn writes \
@@ -982,13 +993,21 @@ class Session:
             return await self._use(
                 lambda client: self._unattended(client, {'event': 'task', 'task': task.fields()})
             )
+        if (peer := task.peer) is None:
+            markup = agent_markup(task.source)
+        elif (told := peer.message_id) is None:
+            fields: Fields = {
+                'event': 'undelivered',
+                'agent': _source(task),
+                'note': visible(task.note),
+            }
+            return await self._use(lambda client: self._unattended(client, fields))
+        else:
+            markup = Told(Remote(task.source, peer.agent), told, peer.name).markup()
         # The turn sends no status message, so the button shows the owner where
         # the text comes from.
         m = await bot.send_message(
-            USER_ID,
-            task.note,
-            message_thread_id=task.thread_id or None,
-            reply_markup=agent_markup(task.source),
+            USER_ID, task.note, message_thread_id=task.thread_id or None, reply_markup=markup
         )
         await self._use(
             lambda client: self._unattended(
@@ -1015,6 +1034,16 @@ class Session:
     async def _reaction(self, client: ClaudeSDKClient, task: Task, message_id: int):
         '''Runs a turn about the reaction of `task` to the message `message_id`,
         which replies to that message when it lies in this topic.'''
+        if (peer := task.peer) is not None:
+            return await self._unattended(
+                client,
+                {
+                    'event': 'reaction',
+                    'reaction': task.note.split(),
+                    'message': {'note': visible(peer.text or '')},
+                    'agent': _source(task),
+                },
+            )
         m = recorded(message_id)
         fields: Fields = {
             'event': 'reaction',
@@ -1027,7 +1056,7 @@ class Session:
         if task.source == task.thread_id:
             await self._unattended(client, fields, answers, attended=True)
         else:
-            await self._unattended(client, {**fields, 'agent': agent_id(task.source)}, answers)
+            await self._unattended(client, {**fields, 'agent': _source(task)}, answers)
 
     async def _unattended(
         self,
@@ -1225,18 +1254,28 @@ class Session:
         turn = self._current()
         message_id = turn.reply.target(message_id)
         m = recorded(message_id) if self._key[0] == USER_ID else None
-        if (agent := None if m is None else author(m)) == self._key[1] or not _is_agent(agent):
-            agent = None
-        counts = agent is not None and emoji is not None and not turn.attended
+        match None if m is None else author(m):
+            case int(agent) if agent != self._key[1] and _is_agent(agent):
+                writer = agent
+            case Told() as writer:
+                pass
+            case _:
+                writer = None
+        counts = writer is not None and emoji is not None and not turn.attended
         if counts and not self._left:
             raise ValueError('No turn without a message of the owner is left.')
         await turn.reply.react(message_id, emoji)
-        if agent is not None:
-            if counts:
-                self._left -= 1
-            pass_reaction(
-                agent, message_id, self._key[1], emoji or '', unattended=not turn.attended
-            )
+        match writer:
+            case int():
+                pass_reaction(
+                    writer, message_id, self._key[1], emoji or '', unattended=not turn.attended
+                )
+            case Told():
+                await remote.react(writer, agent_id(self._key[1]), emoji or '')
+            case None:
+                return
+        if counts:
+            self._left -= 1
 
     def _answered(self) -> int:
         return self._current().latest
@@ -1244,7 +1283,17 @@ class Session:
     def add_task(self, at: int, note: str) -> int:
         return self._add(self._key[1], at, note)
 
-    def tell(self, agent: str, text: str):
+    async def tell(self, agent: str, text: str):
+        if '@' in agent:
+            if (to := remote_of(agent)) is None:
+                raise ValueError(f'No agent {agent}.')
+            if (unattended := not self._current().attended) and not self._left:
+                raise ValueError('No turn without a message of the owner is left.')
+            name = db.get_ai_agent_name(USER_ID, self._key[1])
+            await remote.tell(to, agent_id(self._key[1]), name, text)
+            if unattended:
+                self._left -= 1
+            return
         if (thread_id := thread_of(agent)) is None:
             raise ValueError(f'No agent {agent}.')
         if thread_id == self._key[1]:
@@ -1498,7 +1547,14 @@ _timers: dict[int, asyncio.TimerHandle] = {}
 
 
 def _tasks() -> list[Task]:
-    return [Task(*row) for row in db.ai_tasks()]
+    return [Task(*row[:7], Peer.load(row[7])) for row in db.ai_tasks()]
+
+
+def _source(task: Task) -> str:
+    '''The id of the agent that set `task`.'''
+    if (peer := task.peer) is None:
+        return agent_id(task.source)
+    return Remote(task.source, peer.agent).id
 
 
 def _arm(task: Task, at: float):
@@ -1543,11 +1599,66 @@ def handle_reaction(r: MessageReactionUpdated):
     the bot to the agent that wrote the message, or to the agent of its topic.'''
     if CWD is None or r.chat.id != USER_ID or (m := recorded(r.message_id)) is None:
         return
-    if (agent := author(m)) is None:
+    if not isinstance(agent := author(m), int):
         agent = thread(m)
     if _is_agent(agent):
         emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
         pass_reaction(agent, r.message_id, agent, emoji, unattended=False)
+
+
+def _waits(thread_id: int, at: int, note: str, bot_id: int, message_id: int | None, peer: Peer):
+    '''Sets the task of an agent of the bot `bot_id` for the agent of the topic.'''
+    id = db.add_ai_task(thread_id, at, note, True, bot_id, message_id, peer.dump())
+    _arm(Task(id, thread_id, at, note, True, bot_id, message_id, peer), at)
+
+
+async def handle_remote(msg: Message, bot_id: int):
+    '''Takes the message that the bot `bot_id` of `REMOTE_AGENT_BOTS` sent for one of
+    its agents: a text for an agent of this bot, a reaction to a text of one,
+    or the refusal of such a text.'''
+    try:
+        letter = json.loads(msg.text or '')
+    except ValueError:
+        letter = None
+    now = int(time.time())
+    match letter:
+        case {'to': str(to), 'from': str(by), 'text': str(text), **rest} if is_id(by) and text:
+            name = rest.get('name')
+            if not (name is None or isinstance(name, str) and is_name(name)):
+                log.warning('ai: bot %d: agent %s: bad name', bot_id, by)
+            elif (thread_id := thread_of(to)) is None:
+                log.info('ai: bot %d: agent %s: no agent %s', bot_id, by, to)
+                await remote.refuse(Remote(bot_id, by), to, msg.message_id)
+            else:
+                _waits(thread_id, now, text, bot_id, None, Peer(by, name, msg.message_id))
+        case {'to': str(to), 'from': str(by), **rest} if (
+            is_id(by)
+            and (thread_id := thread_of(to)) is not None
+            and (text := remote.sent(msg, to)) is not None
+            and (reply := msg.reply_to_message) is not None
+        ):
+            match rest:
+                case {'reaction': str(emoji)}:
+                    for id in db.ai_reactions(thread_id, reply.message_id, bot_id):
+                        # A reaction whose turn runs has no timer.
+                        if (timer := _timers.pop(id, None)) is not None:
+                            timer.cancel()
+                            db.delete_ai_task(id, thread_id)
+                    if emoji:
+                        _waits(
+                            thread_id,
+                            now + REACTION_SECS,
+                            emoji,
+                            bot_id,
+                            reply.message_id,
+                            Peer(by, text=text),
+                        )
+                case {'undelivered': True}:
+                    _waits(thread_id, now, text, bot_id, None, Peer(by))
+                case _:
+                    log.warning('ai: bot %d: unknown message: %s', bot_id, shorten(msg.text))
+        case _:
+            log.warning('ai: bot %d: unknown message: %s', bot_id, shorten(msg.text))
 
 
 async def handle_widget_query(query: object):
@@ -1753,6 +1864,7 @@ def agents() -> list[str]:
 
 
 async def start():
+    await remote.resolve()
     # A task that fell due while inoue was stopped runs at once.
     for task in _tasks():
         _arm(task, task.at)
@@ -1889,14 +2001,14 @@ def _task_line(task: Task) -> str:
     if task.message_id is not None:
         line = f'Reaction to {_code(task.message_id)}'
         if task.source != task.thread_id:
-            line += f' from agent {_code(agent_id(task.source))}'
+            line += f' from agent {_code(_source(task))}'
     elif task.source == task.thread_id:
         line = f'Task {_code(task.id)} at {_clock(task.at)}'
         # A task whose turn runs has no timer.
         if task.id not in _timers:
             line += ', running'
     else:
-        line = f'Text from agent {_code(agent_id(task.source))}'
+        line = f'Text from agent {_code(_source(task))}'
     if task.unattended:
         line += ', unattended'
     if task.note:

@@ -18,7 +18,7 @@ except RuntimeError:
 from bot import Responder, app, effective_sender, shorten
 
 from . import media, merge, misc, run  # noqa: F401
-from .ai import handle_reaction, handle_widget_query, record
+from .ai import agent_bot, handle_reaction, handle_remote, handle_widget_query, record
 from .commands import handle_help
 from .ctx import Sender, use_context
 from .env import (
@@ -86,6 +86,9 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
                 and origin.chat.id == CHAN_ID
             )
 
+    if not valid and (msg := update.message) is not None and agent_bot(msg) is not None:
+        valid = True
+
     if is_visitor := not valid and sender_id in VISITOR_USER_IDS:
         src = f'{src} (visitor)'
         valid = True
@@ -122,7 +125,10 @@ async def dispatch(update: Update, rs: Responder | None, sender: Sender | None, 
             raise ValueError(f'No responder for update: {update}')
         return rs
 
-    if (msg := update.message) is not None:
+    if (msg := update.message) is not None and (bot_id := agent_bot(msg)) is not None:
+        log.info('%s: agent bot %s', src, shorten(msg.text))
+        await handle_remote(msg, bot_id)
+    elif (msg := update.message) is not None:
         log.info('%s: msg %s', src, shorten(msg.text))
         record(msg)
         await handle_msg(_rs())

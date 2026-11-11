@@ -40,6 +40,9 @@ def load_ids(key: str) -> tuple[int, ...]:
 VISITOR_USER_IDS = frozenset(load_ids('VISITOR_USER_IDS'))
 IGNORE_CHAT_IDS = frozenset(load_ids('IGNORE_CHAT_IDS'))
 
+# The bots whose agents exchange texts with the agents of this one.
+REMOTE_AGENT_BOTS = tuple(n.removeprefix('@') for n in list_env('REMOTE_AGENT_BOTS'))
+
 TRUSTED_IDS = frozenset((USER_ID, CHAN_ID, GROUP_ID, *load_ids('TRUSTED_IDS')))
 
 LOG_THREAD_ID = int(os.environ.get('LOG_THREAD_ID', 0)) or None

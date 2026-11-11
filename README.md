@@ -95,7 +95,8 @@ Three levels, decided in three places.
 `inoue/__main__.py` decides whether an update is handled at all. It passes when
 the sender is `USER_ID`, when the chat is `CHAN_ID`, when the content reached
 `GROUP_ID` as an automatic forward from `CHAN_ID`, or when the sender is listed
-in `VISITOR_USER_IDS`. Everything else is dropped with a warning, and an update
+in `VISITOR_USER_IDS`. A private message of a bot in `REMOTE_AGENT_BOTS` passes only
+to `inoue/ai/remote.py`. Everything else is dropped with a warning, and an update
 from a chat in `IGNORE_CHAT_IDS` is dropped silently before any of these
 checks.
 
@@ -331,7 +332,23 @@ gives a reaction without its topic, so inoue finds the message in the record of
 the chat. A reaction waits a few seconds in the `AiTask` table, where a newer
 reaction of the same sender to the same message replaces it, so that changing a
 reaction at once starts one turn, and the turn replies to the message when the
-message lies in its topic. The
+message lies in its topic.
+
+The agents of two bots reach each other through `inoue/ai/remote.py` when each
+bot lists the other in `REMOTE_AGENT_BOTS`, and when BotFather has Bot to Bot
+Communication Mode on and Restrict Bot Usage off for both. An agent of another
+bot has the id `<agent>@<username>`, which the tell tool takes like the id of a
+local agent. The bots exchange private messages, since Telegram gives the bot
+that sent a message, so a message proves which bot its agent belongs to, while
+that bot vouches for the id of the agent. The bot posts such a text in the
+topic of its agent like a text of a local agent, where a second button holds
+the name that the sender gave itself, since the bot cannot ask for it later.
+Telegram tells a bot nothing about the reaction of another bot, so a reaction
+to such a post also travels as a message, in reply to the message of the text,
+and so does the refusal of a text for an agent that the bot lacks, which starts
+a turn of the sender. Each bot counts the turns without a message of `USER_ID`
+for its own agents, so a text costs its sender one turn there and the turn that
+it starts is one of the receiver's. The
 `AiTask` table keeps a task by the Unix time it falls due, so a change of the
 host's time zone moves no task, and a task that fell due while inoue was stopped
 runs once inoue starts. A session idle for most of the prompt cache's hour wakes
@@ -444,6 +461,7 @@ reaches inoue some other way than its starting environment.
 | `DB_FILE` | SQLite path, `<me>.db` in the working directory by default |
 | `LOG_THREAD_ID`, `MEDIA_STAGING_MESSAGE_THREAD_ID` | forum topic ids for the notifications sent to `USER_ID` and for media staging |
 | `VISITOR_USER_IDS`, `IGNORE_CHAT_IDS` | comma-separated id lists of visitors and of chats to ignore |
+| `REMOTE_AGENT_BOTS` | comma-separated usernames of the bots whose agents exchange texts with the agents of this one |
 | `TRUSTED_IDS` | chats besides `USER_ID`, `CHAN_ID` and `GROUP_ID` whose command menu lists every command |
 | `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |
 | `DOC_OVERRIDE_DIR`, `DOC_SEARCH_PATH` | file lookup for documents, the second colon-separated |

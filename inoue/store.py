@@ -111,7 +111,8 @@ class DataStore:
                     note       TEXT    NOT NULL,
                     unattended INTEGER NOT NULL,
                     source     INTEGER NOT NULL,
-                    message_id INTEGER
+                    message_id INTEGER,
+                    peer       TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS Message (
@@ -606,23 +607,24 @@ class DataStore:
         unattended: bool,
         source: int,
         message_id: int | None,
+        peer: str | None = None,
     ) -> int:
         with self.conn:
             r = self.conn.execute(
-                'INSERT INTO AiTask (thread_id, at, note, unattended, source, message_id) '
-                'VALUES (?, ?, ?, ?, ?, ?) RETURNING id;',
-                (thread_id, at, note, unattended, source, message_id),
+                'INSERT INTO AiTask (thread_id, at, note, unattended, source, message_id, peer) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id;',
+                (thread_id, at, note, unattended, source, message_id, peer),
             )
             return r.fetchone()[0]
 
-    def ai_tasks(self) -> list[tuple[int, int, int, str, bool, int, int | None]]:
+    def ai_tasks(self) -> list[tuple[int, int, int, str, bool, int, int | None, str | None]]:
         '''The id, topic, time, note, whether an unattended turn set it, the
-        topic that set it, and the message of its reaction, of each task,
-        earliest first.'''
+        topic or the bot that set it, the message of its reaction, and the
+        fields that a task of another bot adds, of each task, earliest first.'''
         return [
-            (id, thread_id, at, note, bool(unattended), source, message_id)
-            for id, thread_id, at, note, unattended, source, message_id in self.conn.execute(
-                'SELECT id, thread_id, at, note, unattended, source, message_id FROM AiTask '
+            (id, thread_id, at, note, bool(unattended), source, message_id, peer)
+            for id, thread_id, at, note, unattended, source, message_id, peer in self.conn.execute(
+                'SELECT id, thread_id, at, note, unattended, source, message_id, peer FROM AiTask '
                 'ORDER BY at, id;'
             )
         ]

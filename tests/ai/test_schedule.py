@@ -34,7 +34,7 @@ class FakePlanner:
     def cancel_task(self, id: int) -> bool:
         return id <= len(self.added)
 
-    def tell(self, agent: str, text: str):
+    async def tell(self, agent: str, text: str):
         self.told.append((agent, text))
 
 

@@ -50,10 +50,20 @@ def thread_of(agent: str) -> int | None:
     return t if row is not None and db.get_ai_agent_id(USER_ID, t) is None else None
 
 
+def is_id(agent: str) -> bool:
+    '''Whether an agent may have the id `agent`.'''
+    return _ID.fullmatch(agent) is not None
+
+
+def is_name(name: str) -> bool:
+    '''Whether an agent may have the name `name`.'''
+    return bool(name) and '\n' not in name and len(name) <= NAME_CHARS
+
+
 def valid(agent: str) -> bool:
     '''Whether `/name` may give `agent`, which leaves `topic-<topic>` to the
     agents without an id.'''
-    return _ID.fullmatch(agent) is not None and _TOPIC.fullmatch(agent) is None
+    return is_id(agent) and _TOPIC.fullmatch(agent) is None
 
 
 class NameArgs(TypedDict):
@@ -68,7 +78,7 @@ def name_tool(agent: int) -> SdkMcpTool[NameArgs]:
     )
     async def name(args: NameArgs) -> ToolResult:
         given = args['name'].strip() or None
-        if given is not None and ('\n' in given or len(given) > NAME_CHARS):
+        if given is not None and not is_name(given):
             return error(f'A name is one line of up to {NAME_CHARS} characters.')
         db.set_ai_agent_name(USER_ID, agent, given)
         log.info('ai: agent %d: name: %s', agent, given)

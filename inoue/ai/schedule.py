@@ -23,6 +23,8 @@ from .chat_tools import Fields, ToolResult, error, stamp
 if TYPE_CHECKING:
     from claude_agent_sdk import RateLimitInfo, SdkMcpTool
 
+    from .remote import Peer
+
 # A command that takes the quota on its stdin in the form of the status line
 # input of Claude Code, whose sessions here draw no status line.
 STATUS_COMMAND = tuple(shlex.split(os.environ.get('AI_STATUS_COMMAND', '')))
@@ -55,11 +57,14 @@ class Task:
     unattended: bool
     # The topic whose session set the task. A task for another topic is a text
     # that the tell tool sent, which waits in the task table until its turn runs.
+    # A task of an agent of another bot has that bot here.
     source: int
     # The message that a reaction of the task is to, whose emoji the note holds.
     # A reaction of `USER_ID` has its own topic as `source`, and that of another
-    # agent the topic of that agent.
+    # agent the topic of that agent. A reaction of an agent of another bot is to
+    # a message of the chat with that bot.
     message_id: int | None
+    peer: Peer | None = None
 
     def fields(self) -> Fields:
         fields: Fields = {
@@ -81,7 +86,7 @@ class Planner(Protocol):
 
     def cancel_task(self, id: int) -> bool: ...
 
-    def tell(self, agent: str, text: str):
+    async def tell(self, agent: str, text: str):
         '''Sends `text` to the agent with the id `agent`.'''
         ...
 
@@ -150,7 +155,7 @@ def tell_tool(planner: Planner) -> SdkMcpTool[TellArgs]:
     async def tell(args: TellArgs) -> ToolResult:
         if not (text := args['text'].strip()):
             return error('`text` is empty.')
-        planner.tell(args['agent'], text)
+        await planner.tell(args['agent'], text)
         return _text(f'Sent to agent {args["agent"]}.')
 
     return tell

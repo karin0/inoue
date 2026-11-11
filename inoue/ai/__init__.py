@@ -1,9 +1,11 @@
 from .history import forget, record, thread
+from .remote import sender as agent_bot
 from .session import (
     CWD,
     agents,
     handle_ai,
     handle_reaction,
+    handle_remote,
     handle_widget_query,
     is_answer,
     joins_album,
@@ -13,10 +15,12 @@ from .session import (
 
 __all__ = [
     'CWD',
+    'agent_bot',
     'agents',
     'forget',
     'handle_ai',
     'handle_reaction',
+    'handle_remote',
     'handle_widget_query',
     'is_answer',
     'joins_album',
