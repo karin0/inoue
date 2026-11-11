@@ -175,7 +175,8 @@ directory that follows the command, absolute or relative to `AI_CWD`, which
 `AiSession` keeps for the topic, while the tasks of the topic stay. In that chat, `/fork` copies the session into a
 new topic, in the directory that follows the command or in the session's own,
 along with the chats that `USER_ID` allowed the session to reach. The first turn of the copy runs at once as the
-event `fork`, since the CLI writes the copy only in a turn, and the session's
+event `fork`, since the CLI writes the copy only in a turn, and the event gives the
+directory of the copy, since the copy keeps the tool definitions of the session, whose shell tool gives the session's directory. The session's
 lock keeps its own turns out until then. `/btw` answers the text that follows it
 in a fork of the session, as the `pre-compact` turn below does, so the context of
 the session keeps nothing of that turn. `/compact` compacts

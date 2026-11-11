@@ -2064,6 +2064,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
             'date': unattended(copy)[0]['date'],
             'turns_left': ai.UNATTENDED_TURNS,
             'agent': 'topic-3',
+            'cwd': tilde(cast('str', ai.CWD)),
         }
     ]
     assert copy.texts == ['fork', 'b']
@@ -2085,6 +2086,7 @@ async def test_fork_runs_the_copy_in_the_directory_that_follows_it(
     rs, msg = owner_chat('/fork ../repo')
     await handle_fork(rs, msg, '../repo')
     assert clients[1].options.cwd == f'{tmp_path}/repo'
+    assert unattended(clients[1])[0]['cwd'] == tilde(f'{tmp_path}/repo')
     assert db.get_ai_session(USER_ID, 9) == (
         clients[1].options.session_id,
         f'{tmp_path}/repo',

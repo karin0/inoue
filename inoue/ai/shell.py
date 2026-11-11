@@ -201,8 +201,8 @@ def shell_tool(
 
     @tool(
         'shell',
-        'Run a bash command on the host in your working directory, with stdin closed, and '
-        'return its stdout and stderr. The turn waits for the command, which is killed after '
+        f'Run a bash command on the host in a new shell in {tilde(cwd)}, with stdin closed, '
+        'and return its stdout and stderr. The turn waits for the command, which is killed after '
         f'`timeout` seconds, {DEFAULT_SECS} by default and at most {MAX_SECS}, and every '
         f'process it leaves behind is killed when it exits. {tilde(sys.executable)} is the '
         'interpreter running this bot, with its packages such as Pillow, NumPy and yt-dlp. '

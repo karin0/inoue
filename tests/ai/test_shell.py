@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from inoue.ai import shell
+from inoue.text import tilde
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,6 +89,15 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
     assert (refusal.levelname, run.levelname) == ('WARNING', 'INFO')
     assert 'touch x; echo done' in run.getMessage()
     assert run.getMessage().endswith('done\n\n[exit status 0]')
+
+
+async def test_each_command_starts_in_the_directory_that_the_tool_names(tmp_path: Path):
+    (tmp_path / 'a').mkdir()
+    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: True)
+    assert f'in a new shell in {tilde(str(tmp_path))},' in tool.description
+    await tool.handler({'command': 'cd a'})
+    result = await tool.handler({'command': 'pwd'})
+    assert result['content'][0]['text'].startswith(f'{tmp_path}\n')
 
 
 @pytest.mark.parametrize('secs', [0, shell.MAX_SECS + 1])

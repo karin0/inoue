@@ -1262,12 +1262,11 @@ class Session:
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
             s = Session(k, guest=False)
             s._resume = self._id
+            # The copy keeps the tool definitions of this session, whose shell
+            # tool gives the directory of this session.
+            turn: Fields = {'event': 'fork', 'agent': agent_id(self._key[1]), 'cwd': tilde(s._cwd)}
             try:
-                await s._use(
-                    lambda client: s._unattended(
-                        client, {'event': 'fork', 'agent': agent_id(self._key[1])}
-                    )
-                )
+                await s._use(lambda client: s._unattended(client, turn))
             except Exception:
                 db.delete_ai_session(*k)
                 raise
