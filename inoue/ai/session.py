@@ -212,9 +212,9 @@ _INLINE_REPLY = '''Your answer is one inline message under the owner's message, 
 joins every text that you write as plain text and carries at most one media, where a \
 sticker appears as a photo.'''
 
-_UNATTENDED = f'''A turn may also come without a message of the owner: with the \
+_UNATTENDED = '''A turn may also come without a message of the owner: with the \
 `message` of another agent, or with an `event` that is `wake` when no turn has run for \
-{IDLE_SECS // 60} minutes, `task` when a `task` that you set with the schedule tool falls \
+a while, `task` when a `task` that you set with the schedule tool falls \
 due, `pre-compact` right before your context is compacted, or `reaction` when the \
 owner, or the agent whose id is `agent`, reacts with the emoji of `reaction` to `message`, \
 a message of your chat or a text that you sent another agent, or `widget` when the \
