@@ -392,7 +392,7 @@ class DataStore:
         return None if row is None else row[0]
 
     def get_ai_agent_name(self, chat_id: int, thread_id: int) -> str | None:
-        '''The name that `/name` gave the agent of the topic.'''
+        '''The name that `/name` or the agent itself gave the agent of the topic.'''
         row = self.conn.execute(
             'SELECT agent_name FROM AiSession WHERE chat_id = ? AND thread_id = ?;',
             (chat_id, thread_id),
@@ -402,21 +402,29 @@ class DataStore:
     def set_ai_agent(
         self, chat_id: int, thread_id: int, cwd: str, agent_id: str, agent_name: str | None
     ) -> bool:
-        '''Gives the session of the topic the agent id and the name, where a
-        topic without a session gets one that runs in `cwd`. Returns whether no
-        other topic of the chat has the agent id.'''
+        '''Gives the session of the topic the agent id, and the name unless it
+        is None, where a topic without a session gets one that runs in `cwd`.
+        Returns whether no other topic of the chat has the agent id.'''
         try:
             with self.conn:
                 self.conn.execute(
                     '''INSERT INTO AiSession (chat_id, thread_id, cwd, agent_id, agent_name)
                        VALUES (?, ?, ?, ?, ?)
                        ON CONFLICT (chat_id, thread_id) DO UPDATE SET
-                         agent_id = excluded.agent_id, agent_name = excluded.agent_name;''',
+                         agent_id = excluded.agent_id,
+                         agent_name = coalesce(excluded.agent_name, agent_name);''',
                     (chat_id, thread_id, cwd, agent_id, agent_name),
                 )
         except IntegrityError:
             return False
         return True
+
+    def set_ai_agent_name(self, chat_id: int, thread_id: int, agent_name: str | None):
+        with self.conn:
+            self.conn.execute(
+                'UPDATE AiSession SET agent_name = ? WHERE chat_id = ? AND thread_id = ?;',
+                (agent_name, chat_id, thread_id),
+            )
 
     def ai_agents_with_tasks(self, chat_id: int) -> list[tuple[int, str | None, str]]:
         '''The topic, the session id and the directory of each session of the

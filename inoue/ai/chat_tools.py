@@ -40,6 +40,7 @@ TOOLS = tuple(
         'chat',
         'edit',
         'media',
+        'name',
         'post',
         'profile',
         'react',

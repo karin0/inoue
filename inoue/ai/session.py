@@ -66,7 +66,7 @@ from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
 from . import shell
-from .agents import agent_id, agent_name, agent_of, thread_of, valid
+from .agents import agent_id, agent_name, agent_of, name_tool, thread_of, valid
 from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
 from .history import (
     AGENT_KEY,
@@ -860,7 +860,7 @@ class Session:
         # Only `USER_ID` reads the answers in its private chat with the bot.
         private: list[Tool] = []
         if key[0] == USER_ID:
-            private += (schedule_tool(self), tell_tool(self), edit_tool())
+            private += (schedule_tool(self), tell_tool(self), name_tool(key[1]), edit_tool())
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
         prompt = system_prompt(key[0], cwd, guest=guest)

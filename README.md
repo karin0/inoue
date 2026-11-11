@@ -307,7 +307,9 @@ tasks of its topic, each of which starts a turn of its own at its time. Claude
 calls the session of each topic an agent, and through the tell tool it may send
 a text to any agent whose id `USER_ID` tells it. `/name` in a topic gives its
 agent an id, which may change, and an agent without one has the id
-`topic-<topic>`. `/name` may also give the agent a name after the id. Telegram
+`topic-<topic>`. `/name` may also give the agent a name after the id, and the
+agent may give itself one or remove it through the name tool, while `/name`
+without a name keeps the one that the agent has. Telegram
 shows one name for the bot, so the name appears in what Claude reads, as the
 name of the bot in the turns of that agent and as the sender of each message
 that the agent wrote, in the request of that agent for a grant and in

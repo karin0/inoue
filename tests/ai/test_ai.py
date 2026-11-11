@@ -2010,8 +2010,8 @@ async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has_a
     assert await name('/name Claw', 5) == 'This agent is Claw, with the name Bo\u200bt.'
     assert await name('/name claw_2  The Claw') == 'This agent is claw_2, with the name The Claw.'
     assert await name('/name') == 'This agent is claw_2, with the name The Claw.'
-    # An id without a name takes the name away.
-    assert await name('/name claw-2') == 'This agent is claw-2, with the name Bo\u200bt.'
+    # An id without a name keeps the name.
+    assert await name('/name claw-2') == 'This agent is claw-2, with the name The Claw.'
     assert [db.get_ai_session(USER_ID, t) for t in (0, 3, 5)] == [
         (None, ai.CWD, None),
         (None, ai.CWD, None),
@@ -2047,7 +2047,7 @@ async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [[], ['schedule', 'tell', 'edit', 'read', 'post']]
+    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'read', 'post']]
 
 
 async def test_only_the_private_chat_sends_widgets(

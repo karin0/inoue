@@ -1,13 +1,26 @@
 '''The ids and the names of the agents of the private chat of `USER_ID`, each of
-which runs the session of one topic. `/name` gives an agent its id and its name.
-An agent without an id has the id `topic-<topic>`, and one without a name has the
-name of the bot.'''
+which runs the session of one topic. `/name` gives an agent its id and its name,
+and the agent may give itself a name or remove it. An agent without an id has the id
+`topic-<topic>`, and one without a name has the name of the bot.'''
 
 import re
+
+from typing import TYPE_CHECKING, TypedDict
+
+from claude_agent_sdk import tool
 
 from bot import bot
 from inoue.db import db
 from inoue.env import USER_ID
+from inoue.log import log
+from inoue.text import visible
+
+from .chat_tools import ToolResult, error
+
+if TYPE_CHECKING:
+    from claude_agent_sdk import SdkMcpTool
+
+NAME_CHARS = 64
 
 _ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,31}')
 _TOPIC = re.compile(r'topic-(\d+)')
@@ -41,3 +54,26 @@ def valid(agent: str) -> bool:
     '''Whether `/name` may give `agent`, which leaves `topic-<topic>` to the
     agents without an id.'''
     return _ID.fullmatch(agent) is not None and _TOPIC.fullmatch(agent) is None
+
+
+class NameArgs(TypedDict):
+    name: str
+
+
+def name_tool(agent: int) -> SdkMcpTool[NameArgs]:
+    @tool(
+        'name',
+        'Set the `name` of `bot` in your turns. An empty `name` resets it.',
+        NameArgs,
+    )
+    async def name(args: NameArgs) -> ToolResult:
+        given = args['name'].strip() or None
+        if given is not None and ('\n' in given or len(given) > NAME_CHARS):
+            return error(f'A name is one line of up to {NAME_CHARS} characters.')
+        db.set_ai_agent_name(USER_ID, agent, given)
+        log.info('ai: agent %d: name: %s', agent, given)
+        return {
+            'content': [{'type': 'text', 'text': f'Your name is {visible(agent_name(agent))}.'}]
+        }
+
+    return name

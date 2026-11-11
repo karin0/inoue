@@ -19,6 +19,7 @@ from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
 from inoue.ai import chat_tools, frames, history, packs, screenshot
+from inoue.ai.agents import agent_id, agent_name, name_tool
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
 from inoue.ai.send import send_tool
@@ -268,6 +269,27 @@ async def test_a_message_of_the_bot_carries_the_name_of_the_agent_that_wrote_it(
         'Bot',
         'Host',
     ]
+
+
+async def test_only_an_agent_removes_its_name_and_only_the_owner_changes_its_id():
+    assert db.set_ai_agent(USER_ID, 3, '/ai', 'claw', 'The Claw')
+    db.add_ai_session(USER_ID, 5, 'sid', '/ai')
+
+    async def name(agent: int, given: str) -> tuple[bool, str]:
+        r = await name_tool(agent).handler({'name': given})
+        return r.get('is_error', False), r['content'][0]['text']
+
+    refused = (True, 'A name is one line of up to 64 characters.')
+    assert [await name(3, n) for n in ('a\nb', 'x' * 65)] == [refused] * 2
+    assert agent_name(3) == 'The Claw'
+    assert await name(3, ' Paw ') == (False, 'Your name is Paw.')
+    # `/name` with an id alone keeps the name.
+    assert db.set_ai_agent(USER_ID, 3, '/ai', 'paw', None)
+    assert (agent_id(3), agent_name(3)) == ('paw', 'Paw')
+    assert await name(3, ' ') == (False, 'Your name is Bot.')
+    assert (agent_id(3), db.get_ai_agent_name(USER_ID, 3)) == ('paw', None)
+    assert await name(5, 'x' * 64) == (False, f'Your name is {"x" * 64}.')
+    assert (agent_id(5), agent_name(5)) == ('topic-5', 'x' * 64)
 
 
 @pytest.mark.parametrize(
