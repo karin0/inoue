@@ -207,12 +207,12 @@ class Peers:
                 allowed = await answer
         except TimeoutError:
             await m.edit_reply_markup()
-            raise ValueError('Your owner did not answer the request in time.') from None
+            raise ValueError('The owner did not answer the request in time.') from None
         finally:
             _requests.pop(n, None)
         if not allowed:
             await m.edit_reply_markup()
-            raise ValueError('Your owner denied the request.')
+            raise ValueError('The owner denied the request.')
         id = db.add_ai_grant(self._thread_id, chat_id, topic)
         log.info('ai: agent %d: granted %d/%d', self._thread_id, chat_id, topic)
         await m.edit_reply_markup(_markup(('Revoke', f'revoke_{id}')))
@@ -352,11 +352,11 @@ class Peers:
 
         @tool(
             'read',
-            'Read messages of another chat as your owner, by its `chat`, a username or an id, '
+            'Read messages of another chat as the owner, by its `chat`, a username or an id, '
             'and optionally of one forum `topic`, ending before '
             "`before_id`. With `query`, read only the messages that Telegram's search "
             'matches with it. With `topics`, list the topics of the forum instead, and with '
-            '`query` only those whose titles match it. Your owner grants you a chat once per '
+            '`query` only those whose titles match it. The owner grants you a chat once per '
             'session, which the call waits for, and a call with `topic` needs '
             'the grant of that topic only.',
             ReadArgs,
@@ -388,7 +388,7 @@ class Peers:
 
         @tool(
             'post',
-            'Post in another chat as your owner, by its `chat`, a username or an id, '
+            'Post in another chat as the owner, by its `chat`, a username or an id, '
             'and optionally in one forum `topic` and in reply to `reply_to`: a `text`, a file on '
             'the host by its `path`, absolute or relative to your working directory, with '
             'the `text` as its caption, or a sticker that the stickers tool shows, as '
@@ -396,7 +396,7 @@ class Peers:
             'once one has arrived and the chat or the topic has been quiet for '
             f'{QUIET_SECS} seconds with nobody typing, or after `wait` seconds, at most '
             f'{WAIT_LIMIT}. Without `topic`, a post in a forum goes to the topic of '
-            '`reply_to`, or else to the General topic. Your owner grants you a chat once per '
+            '`reply_to`, or else to the General topic. The owner grants you a chat once per '
             'session, which the call waits for, and a post in a forum needs the '
             'grant of its topic only.',
             PostArgs,

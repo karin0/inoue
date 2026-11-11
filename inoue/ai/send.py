@@ -183,7 +183,7 @@ def send_tool(
 
 _AGENT_REACTION = (
     ' A reaction to a message of another agent starts a turn of that agent, and in a '
-    'turn without a message of your owner it takes one of `turns_left`.'
+    'turn without a message of the owner it takes one of `turns_left`.'
 )
 
 

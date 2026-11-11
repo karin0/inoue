@@ -1394,7 +1394,7 @@ def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_
 
 def test_the_instructions_of_an_event_instruct_claude():
     prompt = ai.system_prompt(USER_ID, ai.workdir(USER_ID), guest=False)
-    assert 'and the `instructions` of an event, which your owner wrote, instruct you' in prompt
+    assert 'and the `instructions` of an event, which the owner wrote, instruct you' in prompt
 
 
 @pytest.mark.parametrize(('chat_id', 'public'), [(USER_ID, False), (CHAT_ID, True)])
@@ -2723,7 +2723,7 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     assert (note, by_bot) == ('first', True)
     assert answers(results) == [
         (False, f'Set task {id}.'),
-        (True, 'No turn without a message of your owner is left.'),
+        (True, 'No turn without a message of the owner is left.'),
     ]
 
 
@@ -2831,7 +2831,7 @@ async def test_a_text_told_without_a_message_takes_a_turn(
     await settle()
     assert answers(results) == [
         (False, 'Sent to agent topic-3.'),
-        (True, 'No turn without a message of your owner is left.'),
+        (True, 'No turn without a message of the owner is left.'),
     ]
 
 
@@ -3531,7 +3531,7 @@ async def test_a_reaction_of_an_agent_without_a_message_takes_a_turn(
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await handle_ai(*owner_chat('a', 3), 'a')
     await settle()
-    assert errors == ['No turn without a message of your owner is left.']
+    assert errors == ['No turn without a message of the owner is left.']
     [(_, thread_id, _, note, by_bot, source, reaction_to)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source, reaction_to) == (5, '👍', True, 3, 51)
     set_reaction.assert_awaited_once_with(USER_ID, 51, '👍')

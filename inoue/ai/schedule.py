@@ -109,7 +109,7 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
         "a time in the form of a message's `date`, or now without it, with the `note` if "
         'given. In a turn without a message, each task you set takes one of `turns_left`. '
         'Without arguments, list your tasks, where `unattended` marks a task set in a '
-        'turn without a message of your owner. With `cancel`, cancel your task with that id.',
+        'turn without a message of the owner. With `cancel`, cancel your task with that id.',
         ScheduleArgs,
     )
     async def schedule(args: ScheduleArgs) -> ToolResult:
@@ -143,7 +143,7 @@ def tell_tool(planner: Planner) -> SdkMcpTool[TellArgs]:
         'tell',
         'Send `text` to the agent with the id `agent`, which gets it as a message in a turn '
         'of its own. What an agent writes reaches only its own chat, so a reply is also sent '
-        'through this tool and arrives in a later turn. In a turn without a message of your '
+        'through this tool and arrives in a later turn. In a turn without a message of the '
         'owner, each call takes one of `turns_left`.',
         TellArgs,
     )

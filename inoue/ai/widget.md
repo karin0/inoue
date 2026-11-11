@@ -16,8 +16,8 @@ The rest of the page explains each rule at length.
   `widget.on_request` below.
 - Without `widget.on_request`, `TelegramWidget.request` rejects every call with
   `NOT_ALLOWED`.
-- The send tool sends a widget only to the private chat of your owner with the
-  bot, where Telegram keeps it from being forwarded, and only your owner can
+- The send tool sends a widget only to the private chat of the owner with the
+  bot, where Telegram keeps it from being forwarded, and only the owner can
   send its requests.
 - A later read of the message shows its current `data`, and leaves out its
   HTML.
@@ -44,4 +44,4 @@ the later requests are answered.
   reads the previous chat state.
 - When the file fails, prints anything else, or Telegram refuses its `data` or
   its `result`, the request resolves with a null `result`, the chat state stays,
-  and your owner sees a warning with its stderr.
+  and the owner sees a warning with its stderr.
