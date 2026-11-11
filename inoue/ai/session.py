@@ -45,7 +45,7 @@ from telegram import (
     ReplyParameters,
 )
 from telegram.constants import ChatAction, ChatType, MessageLimit, ParseMode, ReactionEmoji
-from telegram.error import RetryAfter, TelegramError
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telethon.errors import RPCError
 
 from bot import (
@@ -141,6 +141,9 @@ def workdir(chat_id: int) -> str:
 IDLE_SECS = 57 * 60
 # How much of the note of a task `/sessions` shows.
 NOTE_CHARS = 40
+# The seconds to wait after each network error on a text, before the text is
+# sent again.
+SEND_BACKOFF_SECS = (1, 4)
 COMPACT_TOKENS = 150_000
 # The turns without a message of `USER_ID` that may run after each of its
 # messages in its private chat with the bot.
@@ -522,23 +525,53 @@ class Reply:
             quote, text = int(m[1]), text[m.end() :]
             if not text:
                 return
-        cut = truncate_text(text, MAX_TEXT_LENGTH)
-        if (o := self._origin) is not None:
-            await o.rs.reply(cut, quote=quote)
-        else:
-            to = self._answers if quote is None else quote
-            await bot.send_message(
-                self._chat_id,
-                cut,
-                message_thread_id=self._thread_id or None,
-                reply_parameters=(
-                    None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
-                ),
-            )
-        self._texts.append(text)
-        self._sent = True
+        if await self._post(truncate_text(text, MAX_TEXT_LENGTH), quote):
+            self._texts.append(text)
+            self._sent = True
         self._draft = ''
         await self._show()
+
+    async def _post(self, text: str, quote: int | None) -> bool:
+        '''Sends `text` as a reply to the message `quote` or to the one this
+        reply answers, and returns whether Telegram took it. A flood wait and a
+        network error send it again, where an error after Telegram took the text
+        posts it twice, and the turn goes on without a text that Telegram
+        refuses.'''
+        backoffs = iter(SEND_BACKOFF_SECS)
+        while True:
+            try:
+                if (o := self._origin) is not None:
+                    await o.rs.reply(text, quote=quote, allow_not_modified=True)
+                else:
+                    to = self._answers if quote is None else quote
+                    await bot.send_message(
+                        self._chat_id,
+                        text,
+                        message_thread_id=self._thread_id or None,
+                        reply_parameters=(
+                            None
+                            if to is None
+                            else ReplyParameters(to, allow_sending_without_reply=True)
+                        ),
+                    )
+            except TelegramError as e:
+                backoff = next(backoffs, None)
+                match e:
+                    case RetryAfter():
+                        wait = cast('timedelta', e.retry_after).total_seconds()
+                    case BadRequest():
+                        wait = None
+                    case NetworkError():
+                        wait = backoff
+                    case _:
+                        wait = None
+                if backoff is None or wait is None:
+                    log.error('ai: %d: text not delivered: %s', self._chat_id, e)
+                    return False
+                log.info('ai: %d: sending the text again in %.0fs: %s', self._chat_id, wait, e)
+                await asyncio.sleep(wait)
+            else:
+                return True
 
     async def send(
         self, args: Mapping[str, object], media: MediaPayload, caption: str | None
@@ -638,8 +671,13 @@ class Reply:
         # The answer to a guest message joins every text into one message.
         if (o := self._origin) is not None and o.guest and self._texts:
             remember_answer(self._chat_id, '\n\n'.join(self._texts))
-        if o is not None and not (self._sent and await o.status.delete()):
-            await o.status.edit_text('(empty answer)')
+        if o is None:
+            return
+        try:
+            if not (self._sent and await o.status.delete()):
+                await o.status.edit_text('(empty answer)')
+        except TelegramError as e:
+            log.warning('ai: status: %s', e)
 
     def _status(self, step: str) -> str:
         text = f'{step} · {time.monotonic() - self._t0:.0f}s'

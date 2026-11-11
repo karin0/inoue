@@ -8,7 +8,7 @@ from telegram import (
     Message,
 )
 from telegram.constants import ChatAction, MessageLimit
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 
 from . import env
 from .app import bot
@@ -133,20 +133,28 @@ class InlineResponder(Responder):
 
         frag = (text or '', parse_mode if text else None)
         if cached and (idx := self._cached_idx) is not None:
-            log.debug(
-                'InlineResponder: editing fragment %d: %s -> %s', idx, self._fragments[idx], frag
-            )
+            previous = self._fragments[idx]
+            log.debug('InlineResponder: editing fragment %d: %s -> %s', idx, previous, frag)
             self._fragments[idx] = frag
         else:
+            previous = None
             idx = len(self._fragments)
             log.debug('InlineResponder: new fragment %d: %s', idx, frag)
             self._fragments.append(frag)
 
+        if text or media is not None or reply_markup is not None:
+            try:
+                await self.emit(allow_not_modified=allow_not_modified)
+            except TelegramError:
+                # The fragments stay as they were, so the caller may reply again.
+                if previous is None:
+                    del self._fragments[idx]
+                else:
+                    self._fragments[idx] = previous
+                raise
+
         if cached:
             self._cached_idx = idx
-
-        if text or media is not None or reply_markup is not None:
-            await self.emit(allow_not_modified=allow_not_modified)
 
         return InlineFragmentHandle(self, idx)
 

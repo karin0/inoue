@@ -6,6 +6,7 @@ import pytest
 
 from telegram import Chat, Message, MessageEntity, PhotoSize, Sticker
 from telegram.constants import MessageLimit
+from telegram.error import TimedOut
 
 from bot import PhotoPayload, StickerPayload, VoicePayload, env, inline_responder, payload
 from bot.inline_responder import InlineResponder
@@ -58,6 +59,19 @@ def edit(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     edit = AsyncMock(return_value=True)
     monkeypatch.setattr(inline_responder.bot, 'edit_message_text', edit)
     return edit
+
+
+async def test_a_reply_that_telegram_fails_to_take_leaves_the_fragments_for_a_second_try(
+    answer: AsyncMock, edit: AsyncMock
+):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply('one')
+    edit.side_effect = TimedOut()
+    with pytest.raises(TimedOut):
+        await rs.reply('two')
+    edit.side_effect = None
+    await rs.reply('two')
+    assert edit.call_args.args[0] == 'one\n\ntwo'
 
 
 async def test_a_deleted_fragment_leaves_the_others(answer: AsyncMock, edit: AsyncMock):

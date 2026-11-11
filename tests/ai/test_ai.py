@@ -45,7 +45,7 @@ from telegram import (
 )
 from telegram import Message as TgMessage
 from telegram.constants import ChatType, ReactionEmoji
-from telegram.error import RetryAfter
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
@@ -1058,6 +1058,79 @@ async def test_a_silent_answer_takes_the_status_away(monkeypatch: pytest.MonkeyP
     rs = await ask('a')
     assert rs.output == ['…']
     assert rs.handle.deleted
+
+
+def failing(monkeypatch: pytest.MonkeyPatch, *errors: TelegramError) -> list[str | None]:
+    '''Makes the replies after the status message fail with each of `errors` in
+    turn and succeed after them, and returns the text of each such reply.'''
+    reply = FakeResponder.reply
+    left = list(errors)
+    tried: list[str | None] = []
+
+    async def fail(self: FakeResponder, text: str | None = None, *args: object, **kw: object):
+        if text != '…':
+            tried.append(text)
+            if left:
+                raise left.pop(0)
+        return await reply(self, text, *args, **kw)  # pyright: ignore[reportArgumentType] -- passes the arguments of `reply` through
+
+    monkeypatch.setattr(FakeResponder, 'reply', fail)
+    monkeypatch.setattr(ai, 'SEND_BACKOFF_SECS', (0, 0))
+    return tried
+
+
+@pytest.mark.parametrize(
+    'errors',
+    [
+        (RetryAfter(timedelta(0)),),
+        (TimedOut(), NetworkError('Connection reset by peer')),
+    ],
+)
+async def test_a_text_is_sent_again_after_a_flood_wait_or_a_network_error(
+    monkeypatch: pytest.MonkeyPatch, errors: tuple[TelegramError, ...]
+):
+    answering(monkeypatch, 'one')
+    tried = failing(monkeypatch, *errors)
+    rs = await ask('a')
+    assert tried == ['one'] * (len(errors) + 1)
+    assert rs.output == ['…', 'one']
+    assert rs.handle.deleted
+
+
+@pytest.mark.parametrize(
+    ('errors', 'tries'),
+    [
+        ((BadRequest('Message thread not found'),), 1),
+        ((TimedOut(), TimedOut(), TimedOut('Message thread not found')), 3),
+    ],
+)
+async def test_a_turn_goes_on_without_a_text_that_telegram_keeps_refusing(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    caplog: pytest.LogCaptureFixture,
+    errors: tuple[TelegramError, ...],
+    tries: int,
+):
+    answering(monkeypatch, 'one', 'two')
+    tried = failing(monkeypatch, *errors)
+    rs = await ask('a')
+    assert tried == ['one'] * tries + ['two']
+    assert rs.output == ['…', 'two']
+    assert rs.handle.deleted
+    [record] = [r for r in caplog.records if r.levelname == 'ERROR']
+    assert record.getMessage() == f'ai: {CHAT_ID}: text not delivered: Message thread not found'
+    assert not clients[0].disconnected
+    assert [(c, t) for c, t, _, _ in db.ai_idle_sessions()] == [(CHAT_ID, 0)]
+
+
+async def test_a_turn_ends_well_when_telegram_refuses_to_take_its_status_away(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(FakeEditHandle, 'delete', AsyncMock(side_effect=TimedOut()))
+    rs = await ask('a')
+    assert answer(rs) == 'answer to a'
+    assert 'ai: status: Timed out' in caplog.text
+    assert not clients[0].disconnected
 
 
 async def test_a_text_that_starts_with_reply_to_replies_to_that_message(
