@@ -64,7 +64,7 @@ class DataStore:
                     cwd             TEXT    NOT NULL,
                     last_message_id INTEGER,
                     idle_at         INTEGER,
-                    idle_digest     TEXT,
+                    idle_guest      INTEGER,
                     agent_id        TEXT,
                     PRIMARY KEY (chat_id, thread_id)
                 );
@@ -364,15 +364,15 @@ class DataStore:
                 (new, last_message_id, chat_id, thread_id, old),
             )
 
-    def set_ai_idle(self, chat_id: int, thread_id: int, idle: tuple[int, str] | None):
-        '''Sets the Unix time that the idle timer of the session falls due and the
-        digest of the prefix of its context, or clears both.'''
-        at, digest = (None, None) if idle is None else idle
+    def set_ai_idle(self, chat_id: int, thread_id: int, idle: tuple[int, bool] | None):
+        '''Sets the Unix time that the idle timer of the session falls due and
+        whether a guest message loaded the session, or clears both.'''
+        at, guest = (None, None) if idle is None else idle
         with self.conn:
             self.conn.execute(
-                '''UPDATE AiSession SET idle_at = ?, idle_digest = ?
+                '''UPDATE AiSession SET idle_at = ?, idle_guest = ?
                    WHERE chat_id = ? AND thread_id = ?;''',
-                (at, digest, chat_id, thread_id),
+                (at, guest, chat_id, thread_id),
             )
 
     def get_ai_agent_id(self, chat_id: int, thread_id: int) -> str | None:
@@ -419,13 +419,16 @@ class DataStore:
             (chat_id,),
         ).fetchall()
 
-    def ai_idle_sessions(self) -> list[tuple[int, int, int, str]]:
-        '''The chat, the topic, the idle time and the digest of each session with
-        an idle timer.'''
-        return self.conn.execute(
-            '''SELECT chat_id, thread_id, idle_at, idle_digest FROM AiSession
-               WHERE idle_at IS NOT NULL;'''
-        ).fetchall()
+    def ai_idle_sessions(self) -> list[tuple[int, int, int, bool]]:
+        '''The chat, the topic, the idle time and the guest flag of
+        `set_ai_idle` of each session with an idle timer.'''
+        return [
+            (chat_id, thread_id, at, bool(guest))
+            for chat_id, thread_id, at, guest in self.conn.execute(
+                '''SELECT chat_id, thread_id, idle_at, idle_guest FROM AiSession
+                   WHERE idle_at IS NOT NULL;'''
+            )
+        ]
 
     def clear_ai_session(self, chat_id: int, thread_id: int, cwd: str) -> bool:
         '''Ends the session, and leaves `cwd` for the next one. Returns whether a
@@ -440,7 +443,7 @@ class DataStore:
                 '''INSERT INTO AiSession (chat_id, thread_id, cwd) VALUES (?, ?, ?)
                    ON CONFLICT DO UPDATE SET
                      session_id = NULL, cwd = excluded.cwd, last_message_id = NULL,
-                     idle_at = NULL, idle_digest = NULL;''',
+                     idle_at = NULL, idle_guest = NULL;''',
                 (chat_id, thread_id, cwd),
             )
             return ended is not None

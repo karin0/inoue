@@ -370,15 +370,16 @@ of the session fails until `/clear`. A session idle for
 most of the prompt cache's hour that does not wake compacts its messages while
 the cache still holds them and closes, so the next turn resumes from the summary, if the messages are
 large enough that reading them uncached would cost more than losing their detail.
-The `AiSession` table keeps when the idle period of each open session ends, with a
-digest of the system prompt, the CLI's version and the model that
-the CLI resolves, which lead the context. A change of the tools keeps the cache,
-since Claude Code keeps sending the earlier definitions of a session's tools, so a
-changed definition reaches a session only once Claude Code lists its tools again,
-such as after a change of the system prompt or the CLI's version. A restart arms the period again while it lasts and the digest matches,
-so the cache may still hold the context, and otherwise leaves the session closed
-until its next turn. The `AiTask` table keeps only the tasks, since Claude lists
-and cancels them.
+The `AiSession` table keeps when the idle period of each open session ends, and
+whether a guest message loaded the session, which decides its tools. A restart
+arms the period again while it lasts, and otherwise leaves the session closed
+until its next turn. Claude Code resumes a session with the system prompt and the
+tool definitions of its start or of its last compaction, and only announces each tool
+that the session gains or loses, so a restart that changes them keeps the cache,
+and the changed texts reach a session after its next compaction or `/clear`. A restart that changes the
+model loses the cache, and the restored period then reads the context uncached
+once, as the next turn would. The `AiTask` table keeps only the tasks, since
+Claude lists and cancels them.
 Every compaction summarizes the chat under headings that inoue gives through a
 PreCompact hook in place of Claude Code's headings for coding, and the summary
 lists each answered message with its id, so a later turn can read the message

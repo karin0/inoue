@@ -107,7 +107,7 @@ class FakeClient:
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
     when the context fills up, each after the PreCompact hooks of `options`.
     The context holds `tokens` of messages besides `fixed` tokens of system
-    prompt, for a CLI of `version` that resolved `model`. Each turn reports
+    prompt. Each turn reports
     `rate_limit` when it is set. A `dead` client refuses every prompt, as the
     SDK does once the CLI exits.'''
 
@@ -115,8 +115,6 @@ class FakeClient:
     instances: ClassVar[list[FakeClient]] = []
     tokens = 0
     fixed = 0
-    version = '2.1.0'
-    model = 'claude-opus-5-5'
     compacts = True
     dead = False
     hook: ClassVar[Callable[[str], Awaitable[object]] | None] = None
@@ -211,11 +209,8 @@ class FakeClient:
             'totalTokens': total,
             'maxTokens': 1000,
             'percentage': total / 10,
-            'model': self.model,
+            'model': 'claude-opus-5-5',
         }
-
-    async def get_server_info(self) -> dict[str, object]:
-        return {'claude_code_version': self.version}
 
     async def disconnect(self):
         self.disconnected = True
@@ -2447,19 +2442,14 @@ async def test_btw_takes_a_text_and_a_session_in_the_private_chat(clients: list[
     assert not clients
 
 
-async def restart(
-    monkeypatch: pytest.MonkeyPatch, *, ahead: int, cli: dict[str, str] | None = None
-):
-    '''Stops inoue and starts it again with the CLI that the attributes in `cli`
-    describe, after moving the stored idle timer of the only session to `ahead`
-    seconds from now.'''
+async def restart(monkeypatch: pytest.MonkeyPatch, *, ahead: int):
+    '''Stops inoue and starts it again, after moving the stored idle timer of
+    the only session to `ahead` seconds from now.'''
     await ai.stop()
-    [(chat_id, thread_id, at, digest)] = db.ai_idle_sessions()
+    [(chat_id, thread_id, at, guest)] = db.ai_idle_sessions()
     assert at > time.time()
-    db.set_ai_idle(chat_id, thread_id, (int(time.time()) + ahead, digest))
+    db.set_ai_idle(chat_id, thread_id, (int(time.time()) + ahead, guest))
     monkeypatch.setattr(ai, 'sessions', {})
-    for name, value in (cli or {}).items():
-        monkeypatch.setattr(FakeClient, name, value)
     await ai.start()
 
 
@@ -2470,12 +2460,9 @@ async def test_a_restart_wakes_an_idle_private_session_at_its_time(
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     await restart(monkeypatch, ahead=1)
-    # The second client tells the CLI and resumes no session.
-    assert len(clients) == 2
-    assert clients[1].options.resume is None
     await settle()
-    assert [c.texts for c in clients] == [['a'], [], ['wake']]
-    assert clients[2].options.resume == clients[0].options.session_id
+    assert [c.texts for c in clients] == [['a'], ['wake']]
+    assert clients[1].options.resume == clients[0].options.session_id
     assert all(c.disconnected for c in clients)
     assert not db.ai_idle_sessions()
 
@@ -2487,57 +2474,60 @@ async def test_a_restart_compacts_a_large_idle_session_at_its_time(
     await ask('a')
     await restart(monkeypatch, ahead=1)
     await settle()
-    assert [c.texts for c in clients] == [['a'], [], ['/compact']]
+    assert [c.texts for c in clients] == [['a'], ['/compact']]
     assert all(c.disconnected for c in clients)
     assert not db.ai_idle_sessions()
 
 
 @pytest.mark.parametrize('guest_query', [None, 'guest'])
-@pytest.mark.parametrize(
-    ('ahead', 'cli', 'dropped'),
-    [
-        (60, {}, None),
-        (60, {'version': '2.2.0'}, 'prefix changed'),
-        (60, {'model': 'claude-sonnet-5-5'}, 'prefix changed'),
-        (0, {}, 'passed while stopped'),
-    ],
-)
-async def test_a_restart_restores_an_idle_session_only_while_its_cache_may_hold(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    guest_query: str | None,
-    ahead: int,
-    cli: dict[str, str],
-    dropped: str | None,
+async def test_a_restart_restores_an_idle_session_as_the_message_that_loaded_it(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], guest_query: str | None
 ):
+    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
+    prompt = ai.system_prompt
+    guests: list[bool] = []
+
+    def system_prompt(chat_id: int, cwd: str, *, guest: bool) -> str:
+        guests.append(guest)
+        return prompt(chat_id, cwd, guest=guest)
+
+    monkeypatch.setattr(ai, 'system_prompt', system_prompt)
     rs, msg = guest('a')
     msg.guest_query_id = guest_query
     await handle_ai(rs, msg, 'a')
-    await restart(monkeypatch, ahead=ahead, cli=cli)
-    restored = dropped is None
-    assert ((CHAT_ID, 0) in ai.sessions) == restored
-    assert len(db.ai_idle_sessions()) == restored
+    await restart(monkeypatch, ahead=1)
+    await settle()
+    assert [c.texts for c in clients] == [['a'], ['/compact']]
+    assert guests == [guest_query is not None] * 2
+
+
+async def test_a_restart_drops_an_idle_timer_that_passed_while_stopped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    await ask('a')
+    await restart(monkeypatch, ahead=0)
+    assert (CHAT_ID, 0) not in ai.sessions
+    assert not db.ai_idle_sessions()
     warnings = [r.getMessage() for r in caplog.records if r.levelname == 'WARNING']
-    assert warnings == (
-        [] if restored else [f'ai: {stored_session()}: idle timer dropped: {dropped}']
-    )
-    await ai.stop()
+    assert warnings == [f'ai: {stored_session()}: idle timer dropped: passed while stopped']
 
 
+# Claude Code keeps the system prompt and the tool definitions of a session
+# that it resumes, and so the prompt cache.
 @pytest.mark.parametrize(
-    ('name', 'value', 'restored'),
+    ('name', 'value'),
     [
-        ('_options', lambda *_: ClaudeAgentOptions(tools=['Read']), True),
-        ('system_prompt', lambda *_, **__: 'changed', False),
+        ('_options', lambda *_: ClaudeAgentOptions(tools=['Read'])),
+        ('system_prompt', lambda *_, **__: 'changed'),
     ],
 )
-async def test_a_restart_keeps_an_idle_session_whose_tools_change_but_not_its_system_prompt(
-    monkeypatch: pytest.MonkeyPatch, name: str, value: object, restored: bool
+async def test_a_restart_keeps_an_idle_session_whose_tools_or_system_prompt_change(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: object
 ):
     await ask('a')
     monkeypatch.setattr(ai, name, value)
     await restart(monkeypatch, ahead=60)
-    assert ((CHAT_ID, 0) in ai.sessions) == restored
+    assert (CHAT_ID, 0) in ai.sessions
     await ai.stop()
 
 

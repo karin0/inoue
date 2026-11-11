@@ -407,13 +407,6 @@ def _cli_options(cwd: str) -> ClaudeAgentOptions:
     )
 
 
-async def _cli(client: ClaudeSDKClient) -> str:
-    '''The version of the connected CLI and the model that it resolved, which
-    decide the prefix of the context along with the system prompt.'''
-    info = cast('Mapping[str, str]', await client.get_server_info())
-    return f'{info["claude_code_version"]}\0{(await client.get_context_usage())["model"]}'
-
-
 @dataclass(frozen=True, slots=True)
 class Origin:
     '''The message that a turn answers, the responder of that message, the
@@ -779,8 +772,7 @@ class Session:
         '_lock',
         '_client',
         '_idle',
-        '_digest',
-        '_system_prompt',
+        '_guest',
         '_now',
         '_deadline',
         '_left',
@@ -836,13 +828,10 @@ class Session:
         # The options of the session `sid`, which `rewind` moves to.
         self._configure = options
         self._options = options(sid)
-        self._system_prompt = prompt
+        self._guest = guest
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
         self._idle: asyncio.Task | None = None
-        # The digest of the prefix of the context that the last client read,
-        # which the idle timer stores for a restart.
-        self._digest: str | None = None
 
     async def ask(
         self,
@@ -1246,30 +1235,22 @@ class Session:
             raise
 
     def _arm_idle(self, at: float):
-        # A client or a restart has set the digest.
-        assert self._digest is not None
-        db.set_ai_idle(*self._key, (int(at), self._digest))
+        db.set_ai_idle(*self._key, (int(at), self._guest))
         # The bot waits for every task of `create_task` before it exits, and
         # this one sleeps for most of an hour.
         self._idle = asyncio.create_task(self._expire(at))
 
     @classmethod
-    def restore(cls, key: Key, at: int, digest: str, cli: str) -> Session | None:
+    def restore(cls, key: Key, at: int, *, guest: bool) -> Session | None:
         '''The session whose stored idle timer falls due at `at`, with the timer
-        armed again while the prompt cache may still hold its context. That needs
-        `at` to lie ahead and the CLI that `cli` describes to give the prefix of
-        `digest` to the session that a guest message or another message loads.'''
-        s = cls(key, guest=False)
+        armed again unless `at` has passed. `guest` is whether a guest message
+        loaded the session.'''
+        s = cls(key, guest=guest)
         if at <= time.time():
             log.warning('ai: %s: idle timer dropped: passed while stopped', s.id)
             return None
-        for s in (s, cls(key, guest=True)):
-            if s._idle_digest(cli) == digest:
-                s._digest = digest
-                s._arm_idle(at)
-                return s
-        log.warning('ai: %s: idle timer dropped: prefix changed', s.id)
-        return None
+        s._arm_idle(at)
+        return s
 
     async def fork(self, thread_id: int, cwd: str | None):
         '''Copies the session into the topic `thread_id` of its chat, where the
@@ -1339,9 +1320,6 @@ class Session:
             self._cancel_idle()
             await self._close(compact=False)
 
-    def _idle_digest(self, cli: str) -> str:
-        return hashlib.sha256(f'{self._system_prompt}\0{cli}'.encode()).hexdigest()
-
     async def retire(self):
         # Cancelling first interrupts an idle compaction or wake that holds the
         # lock, and a turn that held it arms the idle timer again, which stays
@@ -1369,7 +1347,6 @@ class Session:
             )
             async with asyncio.timeout(CONNECT_SECS):
                 await client.connect()
-            self._digest = self._idle_digest(await _cli(client))
             self._client = client
             # The transcript exists from the first prompt on, and the CLI refuses
             # to create it again under the same id.
@@ -1662,32 +1639,14 @@ async def start():
     # A task that fell due while inoue was stopped runs at once.
     for task in _tasks():
         _arm(task, task.at)
-    if idle := db.ai_idle_sessions():
-        cli = await _probe()
-        for chat_id, thread_id, at, digest in idle:
-            k = (chat_id, thread_id)
-            # A message may have loaded the session while the CLI answered.
-            if k in sessions:
-                continue
-            if (s := Session.restore(k, at, digest, cli)) is None:
-                db.set_ai_idle(*k, None)
-            else:
-                sessions[k] = s
+    for chat_id, thread_id, at, guest in db.ai_idle_sessions():
+        k = (chat_id, thread_id)
+        if (s := Session.restore(k, at, guest=guest)) is None:
+            db.set_ai_idle(*k, None)
+        else:
+            sessions[k] = s
     if mtproto is not None:
         await mtproto.start()
-
-
-async def _probe() -> str:
-    '''What `_cli` tells of a CLI that every session would start now, from one
-    that resumes no session and so writes no transcript.'''
-    assert CWD is not None
-    client = ClaudeSDKClient(_cli_options(CWD))
-    try:
-        async with asyncio.timeout(CONNECT_SECS):
-            await client.connect()
-        return await _cli(client)
-    finally:
-        await client.disconnect()
 
 
 async def stop():
