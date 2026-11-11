@@ -191,7 +191,8 @@ has a task, with its session id once it has one, its directory, whether a turn r
 or closes, and its tasks and the texts that wait for it. Its buttons stop an
 open session, interrupting its turn and closing it until its next turn, and
 wake an agent at once, which shows what it does while `USER_ID` is away without
-a message of `USER_ID` in its topic.
+a message of `USER_ID` in its topic. `/greet` and the notice that inoue sends
+once it starts show the same state of each open agent.
 The session runs in Claude Code's restricted mode, which loads by itself
 only the managed settings of the host and no `CLAUDE.md` file, and inoue passes
 it the settings file of `AI_SETTINGS`. The hooks of either can record the

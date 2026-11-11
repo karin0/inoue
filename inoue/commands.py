@@ -17,6 +17,7 @@ from telegram.constants import BotCommandLimit
 from bot import MessageArg, Responder, command, commands, escape
 from bot.text import shorten
 
+from .ai import agents
 from .ctx import get_context
 from .db import db
 from .env import CHAN_ID, ME, TRUSTED_IDS
@@ -141,8 +142,9 @@ def stats(me: User, header: str = ME) -> tuple[str, str]:
     prefixes = (*known, *(p for p in counts if p not in known))
     kv = ', '.join(f'{p}: {counts.get(p, 0)}' for p in prefixes)
     log.info('%s (%s)', info, kv)
+    lines = '\n'.join((info, kv, *agents()))
     text = (
-        f'{escape(greeting())}\n{escape(hitokoto())}\n{pre_block_raw(f"{info}\n{kv}")}'
+        f'{escape(greeting())}\n{escape(hitokoto())}\n{pre_block_raw(lines)}'
         f'{pre_block_raw(str(me))}'
     )
     return text, 'MarkdownV2'

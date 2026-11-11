@@ -27,5 +27,7 @@ def test_a_prefix_counts_and_lists_the_keys_of_its_own_case():
 def test_greet_counts_each_known_prefix_and_shows_any_other(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(commands, 'greeting', lambda: '')
     monkeypatch.setattr(commands, 'hitokoto', lambda: '')
+    monkeypatch.setattr(commands, 'agents', lambda: ['claw: running', 'paw: closes at 11-11 19:10'])
     text, _ = commands.stats(MagicMock(name='me'))
-    assert 'r: 0, pm: 1, ai: 0, u: 0, c: 0, g: 1, G: 2, PM: 1, x: 1' in text
+    counts = 'r: 0, pm: 1, ai: 0, u: 0, c: 0, g: 1, G: 2, PM: 1, x: 1'
+    assert f'{counts}\nclaw: running\npaw: closes at 11-11 19:10```' in text

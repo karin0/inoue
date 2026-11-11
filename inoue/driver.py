@@ -20,15 +20,15 @@ if TYPE_CHECKING:
 class DriverImpl(DataStore, Driver):
     __slots__ = ()
 
-    def post_init(self):
+    async def post_init(self):
         from . import ai
         from .commands import set_commands, stats
 
         log.info('%s initiated: %s', ME, bot.bot)
-        tasks: list[Awaitable] = [set_commands(bot), ai.start()]
+        await asyncio.gather(set_commands(bot), ai.start())
+        # The notice shows the agents that `ai.start` restores.
         if not is_debug:
-            tasks.append(do_notify(*stats(bot.bot, f'{ME} initiated')))
-        return asyncio.gather(*tasks)
+            await do_notify(*stats(bot.bot, f'{ME} initiated'))
 
     async def post_stop(self):
         from .ai import stop

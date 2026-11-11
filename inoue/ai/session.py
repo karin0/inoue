@@ -1697,6 +1697,16 @@ async def _shows_error(status: EditHandle) -> AsyncGenerator[None]:
         raise
 
 
+def agents() -> list[str]:
+    '''The id and the state of each open agent.'''
+    idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
+    return [
+        f'{agent_id(agent)}: {state}'
+        for k, s in sessions.items()
+        if (agent := agent_of(*k)) is not None and (state := s.state(idle.get(k))) is not None
+    ]
+
+
 async def start():
     # A task that fell due while inoue was stopped runs at once.
     for task in _tasks():

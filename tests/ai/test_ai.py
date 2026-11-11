@@ -1688,6 +1688,25 @@ async def test_sessions_lists_only_in_the_private_chat():
     assert await sessions_text() == 'No session.'
 
 
+async def test_agents_lists_the_state_of_each_open_agent(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    assert ai.agents() == []
+    await ask('a')
+    rs, msg = owner_chat('b', 3)
+    await handle_ai(rs, msg, 'b')
+    FakeClient.gate.clear()
+    running = asyncio.create_task(handle_ai(*owner_chat('c', 5), 'c'))
+    await spin()
+    db.add_ai_session(USER_ID, 9, 'closed', '/ai/closed')
+    assert db.set_ai_agent(USER_ID, 5, '/ai/unused', 'claw', 'The Claw')
+    idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
+    assert ai.agents() == [f'topic-3: wakes at {clock(idle[USER_ID, 3])}', 'claw: running']
+    FakeClient.gate.set()
+    await running
+
+
 async def test_sessions_lists_each_open_session_and_each_agent_with_a_task(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):

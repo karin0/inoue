@@ -1,6 +1,7 @@
 from .history import forget, record, thread
 from .session import (
     CWD,
+    agents,
     handle_ai,
     handle_reaction,
     handle_widget_query,
@@ -12,6 +13,7 @@ from .session import (
 
 __all__ = [
     'CWD',
+    'agents',
     'forget',
     'handle_ai',
     'handle_reaction',
