@@ -173,6 +173,9 @@ class FakeClient:
             yield SystemMessage(
                 'compact_boundary', {'session_id': 'sid', 'compact_metadata': stats}
             )
+            if text == '/compact':
+                yield ResultMessage('success', 0, 0, False, 1, 'id', result='')
+                return
         usage = {
             'input_tokens': 2,
             'cache_read_input_tokens': 88000,
@@ -1591,12 +1594,32 @@ async def usage() -> str:
 
 
 async def test_usage_shows_the_context_of_the_latest_call_and_the_quota(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(ai, 'quota', Quota())
     q = 'Quota: unknown until the next turn.'
     assert await usage() == f'No session in this chat.\n\n{q}'
 
+    await ask('a')
+    assert await usage() == f'Context: 88502 tokens\n\n{q}'
+    # A turn that runs leaves the context readable.
+    FakeClient.gate.clear()
+    turn = asyncio.create_task(ask('b'))
+    await spin()
+    assert await usage() == f'Context: 88502 tokens\n\n{q}'
+    FakeClient.gate.set()
+    await turn
+
+    rs, msg = guest('/compact')
+    await handle_compact(rs, msg)
+    assert await usage() == f'Context: unknown until the next turn.\n\n{q}'
+
+
+async def test_usage_reads_from_the_transcript_the_context_of_a_session_that_ran_no_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(ai, 'quota', Quota())
+    q = 'Quota: unknown until the next turn.'
     await ask('a')
     sid = stored_session()
     assert sid is not None
@@ -1611,21 +1634,29 @@ async def test_usage_shows_the_context_of_the_latest_call_and_the_quota(
         call('claude', 88000),
         call('<synthetic>', 0),
     )
-    # A turn that runs leaves the context readable.
-    FakeClient.gate.clear()
-    turn = asyncio.create_task(ask('b'))
-    await spin()
+    monkeypatch.setattr(ai, 'sessions', {})
     assert await usage() == f'Context: 88002 tokens\n\n{q}'
-    FakeClient.gate.set()
-    await turn
 
     transcript(tmp_path, ai.workdir(CHAT_ID), sid, call('claude', 88000), COMPACT)
+    monkeypatch.setattr(ai, 'sessions', {})
     assert await usage() == f'Context: unknown until the next turn.\n\n{q}'
 
 
-async def test_usage_gives_a_widget_the_context_and_the_quota(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+async def test_a_turn_replaces_the_context_that_the_transcript_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fired: list[asyncio.Task]
 ):
+    monkeypatch.setattr(ai, 'quota', Quota())
+    await ask('a')
+    sid = stored_session()
+    assert sid is not None
+    transcript(tmp_path, ai.workdir(CHAT_ID), sid, ('user', 'a'), call('claude', 1000))
+    monkeypatch.setattr(ai, 'sessions', {})
+    await ask('b')
+    await asyncio.gather(*fired)
+    assert (await usage()).startswith('Context: 88502 tokens')
+
+
+async def test_usage_gives_a_widget_the_context_and_the_quota(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, 'quota', quota := Quota())
 
     async def data() -> object:
@@ -1641,12 +1672,11 @@ async def test_usage_gives_a_widget_the_context_and_the_quota(
 
     assert await data() == {'quota': None}
     await ask('a')
-    sid = stored_session()
-    assert sid is not None
-    assert await data() == {'quota': None, 'context': None}
-    transcript(tmp_path, ai.workdir(CHAT_ID), sid, ('user', 'a'), call('claude', 1000))
     quota.see(RateLimitInfo('rejected', resets_at=100, raw={}))
-    assert await data() == {'quota': quota.data(), 'context': 1002}
+    assert await data() == {'quota': quota.data(), 'context': 88502}
+    rs, msg = guest('/compact')
+    await handle_compact(rs, msg)
+    assert await data() == {'quota': quota.data(), 'context': None}
 
 
 def test_the_usage_widget_fits_the_limits_of_telegram():
@@ -3251,6 +3281,29 @@ async def test_rewind_moves_the_session_and_the_record_to_before_a_message(
     assert (clients[1].options.resume, clients[1].options.session_id) == (row[0], None)
     # The tools of the session, such as the shell, take its id.
     assert sids == [old, row[0]]
+
+
+async def test_rewind_leaves_the_context_of_the_latest_call_that_remains(
+    monkeypatch: pytest.MonkeyPatch, topic: list[TgMessage], tmp_path: Path
+):
+    monkeypatch.setattr(ai, 'quota', Quota())
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    await handle_ai(rs, msg, 'a')
+    (_, a), (_, b) = call('claude', 1000), call('claude', 88000)
+    write_turns(
+        tmp_path,
+        ('user', prompt_of(1, 'a')),
+        ('assistant', {**a, 'content': [{'type': 'text', 'text': 'A'}]}),
+        ('user', prompt_of(3, 'b')),
+        ('assistant', {**b, 'content': [{'type': 'text', 'text': 'B'}]}),
+    )
+    rs, msg = rewind_to(topic[3], 5)
+    await handle_rewind(rs, msg)
+    rs, msg = owner_chat('/usage', 3)
+    await handle_usage(rs, msg)
+    [(text, _, _)] = rs.replies
+    assert str(text).startswith('Context: 1002 tokens')
 
 
 async def test_rewind_of_messages_that_the_context_lacks_changes_only_the_record(

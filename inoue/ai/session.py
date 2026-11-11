@@ -493,7 +493,7 @@ class Reply:
                     time.monotonic() - self._last >= o.status.edit_secs()
                 ):
                     await self._show()
-            case AssistantMessage():
+            case AssistantMessage(parent_tool_use_id=None):
                 await self._message(event)
 
     async def _message(self, event: AssistantMessage):
@@ -831,10 +831,18 @@ class Session:
         '_deadline',
         '_left',
         '_configure',
+        '_tokens',
+        '_reading',
     )
 
     def __init__(self, key: Key, *, guest: bool):
         sid, cwd, _ = db.get_ai_session(*key) or (None, workdir(key[0]), None)
+        # The tokens of the context that the latest API call after the last
+        # compaction read.
+        self._tokens: int | None = None
+        # Reads them from the transcript of a stored session or of a rewound
+        # one, until a turn reports them.
+        self._reading = None if sid is None else create_task(self._read_tokens(sid, cwd))
         os.makedirs(cwd, exist_ok=True)
         self._cwd = cwd
         self._key = key
@@ -947,6 +955,7 @@ class Session:
             # `/clear` may have cleared the row meanwhile.
             db.rewind_ai_session(*self._key, self._id, fork.session_id, point.answered)
             self._id = self._resume = fork.session_id
+            self._reading = create_task(self._read_tokens(fork.session_id, self._cwd))
             self._options = self._configure(fork.session_id)
 
     async def lacks(self, first: int, gone: Sequence[Message]):
@@ -1069,6 +1078,8 @@ class Session:
                 self._deadline = deadline
             try:
                 async for m in client.receive_response():
+                    if client is self._client:
+                        self._measure(m)
                     match m:
                         case SystemMessage(subtype='compact_boundary'):
                             _log_compaction(m, cause)
@@ -1086,6 +1097,25 @@ class Session:
                 if client is self._client:
                     self._deadline = None
         raise RuntimeError('Claude Code ended the turn without a result')
+
+    async def _read_tokens(self, session_id: str, cwd: str):
+        tokens = await asyncio.to_thread(_context, session_id, cwd)
+        # A turn or a rewind that ran meanwhile replaced this reading.
+        if self._reading is asyncio.current_task():
+            self._measured(tokens)
+
+    def _measured(self, tokens: int | None):
+        self._reading = None
+        self._tokens = tokens
+
+    def _measure(self, event: Event):
+        match event:
+            case SystemMessage(subtype='compact_boundary'):
+                self._measured(None)
+            case AssistantMessage(parent_tool_use_id=None, model=model, usage=usage) if (
+                usage is not None and (tokens := context_tokens(model, usage)) is not None
+            ):
+                self._measured(tokens)
 
     async def _compact(self, client: ClaudeSDKClient, cause: str) -> str | None:
         '''Returns the result of the turn when it did not compact. The CLI reports a
@@ -1267,11 +1297,12 @@ class Session:
             await self._close(compact=False)
         return tokens
 
-    def context(self) -> Awaitable[int | None]:
+    async def context(self) -> int | None:
         '''The tokens of the context that the latest API call after the last
-        compaction read. The transcript records them, so a turn that runs or a
-        closed client leaves them readable.'''
-        return asyncio.to_thread(_context, self._id, self._cwd)
+        compaction read.'''
+        if (reading := self._reading) is not None:
+            await asyncio.wait({reading})
+        return self._tokens
 
     async def _use[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
         async with self._lock:
