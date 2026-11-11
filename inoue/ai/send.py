@@ -133,7 +133,7 @@ def send_tool(
         description += (
             ' Or send a widget embedded inside the message, by `widget`: the HTML file at '
             '`path` with the optional `data` and `on_request`, and an optional `text` beside '
-            f'`widget` as its caption. Read {WIDGET_GUIDE} for how to write one.'
+            f'`widget` as its caption. Read {tilde(WIDGET_GUIDE)} for how to write one.'
         )
         forms = '`path`, `message_id`, `sticker`, `markdown` and `widget`'
 

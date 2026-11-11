@@ -19,6 +19,7 @@ from bot import (
 )
 from inoue.ai import packs, send
 from inoue.ai.send import payload, react_tool, send_tool
+from inoue.text import tilde
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -275,11 +276,11 @@ async def test_only_a_send_tool_given_a_sender_of_widgets_takes_a_widget(tmp_pat
     (tmp_path / 'a.html').write_text('<p>a</p>')
     plain = send_tool(str(tmp_path), 42, None, lambda: True, AsyncMock(), AsyncMock(), None)
     assert 'widget' not in get_type_hints(plain.input_schema)
-    assert str(send.WIDGET_GUIDE) not in plain.description
+    assert tilde(send.WIDGET_GUIDE) not in plain.description
     assert (await plain.handler({'widget': {'path': 'a.html'}}))['is_error']
 
     widget = AsyncMock()
     tool = send_tool(str(tmp_path), 42, None, lambda: True, AsyncMock(), AsyncMock(), widget)
     assert 'widget' in get_type_hints(tool.input_schema)
-    assert str(send.WIDGET_GUIDE) in tool.description
+    assert tilde(send.WIDGET_GUIDE) in tool.description
     assert send.WIDGET_GUIDE.is_file()
