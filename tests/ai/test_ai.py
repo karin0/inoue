@@ -49,7 +49,7 @@ from telegram.error import RetryAfter
 from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
-from bot import MediaPayload, StickerPayload, tasks
+from bot import MediaPayload, PhotoPayload, StickerPayload, tasks
 from inoue.ai import packs
 from inoue.ai import session as ai
 from inoue.ai.history import agent_markup, record
@@ -85,10 +85,11 @@ if TYPE_CHECKING:
         Callable,
         Coroutine,
         Generator,
-        Mapping,
     )
 
     from claude_agent_sdk import RateLimitStatus, SdkMcpTool
+
+    from inoue.ai.send import Deliver
 
 CHAT_ID = 42
 OPTIONS = ai._options
@@ -994,7 +995,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _prompt: str,
         _history: object,
         _allowed: object,
-        send: Callable[[Mapping[str, object], MediaPayload], Awaitable[TgMessage | None]],
+        send: Deliver,
         _rich: object,
         _widget: object,
         _react: object,
@@ -1011,7 +1012,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
                     blocks.append(TextBlock(e))
                     continue
                 args = {'sticker': f'cats_by_bot/{i}'}
-                call = asyncio.ensure_future(send(args, e))
+                call = asyncio.ensure_future(send(args, e, None))
                 await asyncio.sleep(0)
                 yield AssistantMessage([*blocks, ToolUseBlock(str(i), ai.SEND_TOOL, args)], 'model')
                 blocks = []
@@ -1089,7 +1090,7 @@ async def test_media_that_a_reply_cannot_take_fails_the_send():
     args = {'sticker': 'cats_by_bot/0'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     with pytest.raises(ValueError, match='one inline message'):
-        await reply.send(args, STICKER)
+        await reply.send(args, STICKER, None)
     assert rs.output == []
 
 
@@ -1143,12 +1144,12 @@ async def test_a_widget_follows_the_texts_before_it_and_replies_through_the_resp
     rs.handle.message = message = MagicMock(name='message')
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     args = {'widget': {'path': 'a.html'}}
-    call = asyncio.ensure_future(reply.send_widget(args, '<p>a</p>', None, None))
+    call = asyncio.ensure_future(reply.send_widget(args, '<p>a</p>', None, None, None))
     await asyncio.sleep(0)
     assert rs.widgets == []
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     assert await call is message
-    assert rs.widgets == [('<p>a</p>', None, False)]
+    assert rs.widgets == [('<p>a</p>', None, None, False)]
 
 
 async def test_a_widget_that_a_reply_cannot_take_fails_the_send():
@@ -1157,7 +1158,7 @@ async def test_a_widget_that_a_reply_cannot_take_fails_the_send():
     args = {'widget': {'path': 'a.html'}}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
     with pytest.raises(ValueError, match='cannot be a widget'):
-        await reply.send_widget(args, '<p>a</p>', None, None)
+        await reply.send_widget(args, '<p>a</p>', None, None, None)
     assert rs.replies == []
 
 
@@ -1169,7 +1170,7 @@ async def test_a_widget_of_a_turn_without_a_message_goes_to_its_topic(
     reply = ai.Reply(CHAT_ID, 5, None)
     args = {'widget': {'path': 'a.html', 'data': '{}'}}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
-    assert await reply.send_widget(args, '<p>a</p>', '{}', None) is sent
+    assert await reply.send_widget(args, '<p>a</p>', '{}', None, None) is sent
     request.assert_awaited_once_with(
         'sendWidget',
         {
@@ -1177,6 +1178,7 @@ async def test_a_widget_of_a_turn_without_a_message_goes_to_its_topic(
             'message_thread_id': 5,
             'html': '<p>a</p>',
             'chat_data': '{}',
+            'caption': None,
             'allow_queries': False,
             'reply_parameters': None,
         },
@@ -1193,7 +1195,7 @@ async def test_a_widget_with_on_request_allows_queries_and_keeps_it(
     reply = ai.Reply(CHAT_ID, 0, None)
     args = {'widget': {'path': 'a.html', 'on_request': 'h'}}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
-    assert await reply.send_widget(args, '<p>a</p>', None, '/w/h') is sent
+    assert await reply.send_widget(args, '<p>a</p>', None, None, '/w/h') is sent
     [call] = request.await_args_list
     assert call.args[1]['allow_queries'] is True
     assert db.ai_widget(CHAT_ID, 8) == '/w/h'
@@ -1203,8 +1205,8 @@ async def test_a_widget_with_on_request_allows_queries_and_keeps_it(
     rs.handle.message = MagicMock(name='message', chat_id=CHAT_ID, message_id=9)
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
-    await reply.send_widget(args, '<p>a</p>', None, '/w/h')
-    assert rs.widgets == [('<p>a</p>', None, True)]
+    await reply.send_widget(args, '<p>a</p>', None, None, '/w/h')
+    assert rs.widgets == [('<p>a</p>', None, None, True)]
     assert db.ai_widget(CHAT_ID, 9) == '/w/h'
 
 
@@ -1212,9 +1214,11 @@ async def test_a_send_returns_the_message_that_it_sent():
     rs, msg = guest('a')
     rs.handle.message = message = MagicMock(name='message')
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
-    args = {'sticker': 'cats_by_bot/0'}
+    args = {'path': 'a.jpg', 'text': 'c'}
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
-    assert await reply.send(args, STICKER) is message
+    media = PhotoPayload('f')
+    assert await reply.send(args, media, 'c') is message
+    assert (rs.replies, rs.output) == ([('c', None, None)], [media])
 
 
 def sent(text: str | None, caption: str | None = None, chat_id: int = CHAT_ID) -> MagicMock:
@@ -1555,7 +1559,7 @@ async def test_usage_gives_a_widget_the_context_and_the_quota(
         rs, msg = guest('/usage')
         rs.widgets = []
         await handle_usage(rs, msg)
-        [(html, data, queries)] = rs.widgets
+        [(html, data, _, queries)] = rs.widgets
         assert not queries
         assert html == ai.USAGE_WIDGET
         assert rs.replies == []
@@ -2944,8 +2948,8 @@ async def test_a_turn_without_a_message_replies_to_no_message(posts: AsyncMock):
     media = MagicMock(name='media')
     media.send = AsyncMock(return_value=(message := MagicMock(name='message')))
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
-    assert await reply.send(args, media) is message
-    media.send.assert_awaited_once_with(USER_ID, message_thread_id=3, reply_to=None)
+    assert await reply.send(args, media, 'c') is message
+    media.send.assert_awaited_once_with(USER_ID, caption='c', message_thread_id=3, reply_to=None)
 
     with pytest.raises(ValueError, match='message_id'):
         reply.target(None)
@@ -2964,8 +2968,8 @@ async def test_a_turn_about_a_message_without_a_responder_replies_to_it(
     media = MagicMock(name='media')
     media.send = AsyncMock(return_value=MagicMock(name='message'))
     await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
-    await reply.send(args, media)
-    media.send.assert_awaited_once_with(USER_ID, message_thread_id=3, reply_to=9)
+    await reply.send(args, media, None)
+    media.send.assert_awaited_once_with(USER_ID, caption=None, message_thread_id=3, reply_to=9)
 
     monkeypatch.setattr(ai, 'send_rich', rich := AsyncMock())
     args = {'markdown': '# hi'}

@@ -16,14 +16,15 @@ async def send_widget(
     chat_id: int,
     html: str,
     data: str | None,
+    caption: str | None,
     *,
     allow_queries: bool,
     message_thread_id: int | None,
     reply_to: int | None,
 ) -> Message:
-    '''Sends a widget of `html` whose chat data is `data`, in reply to the
-    message `reply_to`. A widget that `allow_queries` may send requests to the
-    bot.'''
+    '''Sends a widget of `html` whose chat data is `data`, with `caption` below
+    it, in reply to the message `reply_to`. A widget that `allow_queries` may
+    send requests to the bot.'''
     return await bot.do_api_request(
         'sendWidget',
         {
@@ -31,6 +32,7 @@ async def send_widget(
             'message_thread_id': message_thread_id,
             'html': html,
             'chat_data': data,
+            'caption': caption,
             'allow_queries': allow_queries,
             'reply_parameters': None
             if reply_to is None

@@ -198,10 +198,10 @@ session for `USER_ID` to audit. Its tools search and fetch the web, read and sea
 chat, read files with Claude Code's Read tool, write files with its Write and
 Edit tools, and run commands through
 `inoue/ai/shell.py`. Through `inoue/ai/send.py`,
-they send a file of the host, the media of a message, a sticker, which
+they send a file of the host with an optional caption, the media of a message, a sticker, which
 `inoue/ai/packs.py` shows by its pack, or a rich message written in Markdown,
 and react to a message with an emoji. In the private chat of `USER_ID`, they
-also send a widget from an HTML file, and the send tool points Claude to
+also send a widget from an HTML file with an optional caption, and the send tool points Claude to
 `inoue/ai/widget.md` for how to write one, and edit the chat data of such a
 widget. The media tool shows a widget as a screenshot in headless Chromium from
 `inoue/ai/screenshot.py`. The `AiWidget` table keeps

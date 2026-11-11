@@ -48,11 +48,12 @@ def test_a_file_is_sent_as_the_media_its_type_shows(name: str, kind: type):
 
 
 def attacher() -> tuple[
-    list[MediaPayload], Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]]
+    list[MediaPayload],
+    Callable[[Mapping[str, object], MediaPayload, str | None], Awaitable[Message | None]],
 ]:
     attached: list[MediaPayload] = []
 
-    async def attach(_args: Mapping[str, object], media: MediaPayload) -> None:
+    async def attach(_args: Mapping[str, object], media: MediaPayload, _: str | None) -> None:
         attached.append(media)
 
     return attached, attach
@@ -168,6 +169,33 @@ async def test_send_takes_a_sticker_of_a_pack_by_its_number(
             await tool.handler({'sticker': address})
 
 
+async def test_send_gives_a_file_or_a_widget_its_text_as_the_caption(tmp_path: Path):
+    (tmp_path / 'a.png').write_bytes(b'png')
+    (tmp_path / 'a.webp').write_bytes(b'webp')
+    (tmp_path / 'a.html').write_text('<p>a</p>')
+    sent = Message(7, datetime(2026, 11, 11, tzinfo=UTC), Chat(42, Chat.PRIVATE), caption='c')
+    deliver = AsyncMock(return_value=sent)
+    widget = AsyncMock(return_value=sent)
+    tool = send_tool(str(tmp_path), 42, None, lambda: True, deliver, AsyncMock(), widget)
+    result = await tool.handler({'path': 'a.png', 'text': 'c'})
+    assert json.loads(result['content'][0]['text'])['text'] == 'c'
+    [(_, media, caption)] = [c.args for c in deliver.await_args_list]
+    assert (media.content, caption) == (tmp_path / 'a.png', 'c')
+    args: send.WidgetSendArgs = {'widget': {'path': 'a.html'}, 'text': 'c'}
+    await tool.handler(args)
+    widget.assert_awaited_once_with(args, '<p>a</p>', None, 'c', None)
+    assert (await tool.handler({'path': 'a.webp', 'text': 'c'}))['is_error']
+    assert (await tool.handler({'sticker': 'cats_by_bot/1', 'text': 'c'}))['is_error']
+    assert deliver.await_count == 1
+    # Telegram counts the code points of a caption.
+    await tool.handler({'path': 'a.png', 'text': '\U0001d400' * 1024})
+    assert deliver.await_count == 2
+    result = await tool.handler({'path': 'a.png', 'text': 'c' * 1025})
+    assert result['content'][0]['text'] == 'The `text` has 1025 characters, over the limit of 1024.'
+    assert (await tool.handler({'widget': {'path': 'a.html'}, 'text': 'c' * 1025}))['is_error']
+    assert (deliver.await_count, widget.await_count) == (2, 1)
+
+
 async def test_react_takes_only_the_emoji_that_telegram_takes():
     react = AsyncMock()
     handler = react_tool(42, react, agents=False).handler
@@ -198,7 +226,7 @@ async def test_send_sends_an_html_file_as_a_widget_and_shows_only_its_data(tmp_p
         'from': {'name': '?'},
         'widget': {'data': '{"n":1}'},
     }
-    widget.assert_awaited_once_with(args, '<p>a</p>', '{"n":1}', None)
+    widget.assert_awaited_once_with(args, '<p>a</p>', '{"n":1}', None, None)
     assert attached == []
 
 
@@ -210,7 +238,7 @@ async def test_send_gives_a_widget_the_absolute_path_of_its_executable_on_reques
     tool = send_tool(str(tmp_path), 42, None, lambda: True, AsyncMock(), AsyncMock(), widget)
     args: send.WidgetSendArgs = {'widget': {'path': 'a.html', 'on_request': 'h'}}
     await tool.handler(args)
-    widget.assert_awaited_once_with(args, '<p>a</p>', None, str(handler))
+    widget.assert_awaited_once_with(args, '<p>a</p>', None, None, str(handler))
 
 
 async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows_the_shell(

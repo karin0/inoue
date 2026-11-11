@@ -392,9 +392,9 @@ async def test_the_media_tool_saves_the_file_beside_what_it_shows(
 async def test_the_media_tool_shows_and_saves_a_screenshot_of_a_widget(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    times: list[str] = []
+    times: list[str | None] = []
 
-    async def shoot(html: str, data: str | None, time: str) -> bytes:
+    async def shoot(html: str, data: str | None, time: str | None) -> bytes:
         times.append(time)
         return await screenshot.screenshot(html, data, time)
 
@@ -414,8 +414,11 @@ async def test_the_media_tool_shows_and_saves_a_screenshot_of_a_widget(
     with Image.open(io.BytesIO(png)) as im:
         assert im.convert('RGB').getpixel((0, 0)) == (255, 0, 0)
     assert (await media.handler({'message_id': 1, 'frames': 2}))['is_error']
-    # The app shows the time of the message in the owner's zone.
-    assert times == [f'{datetime.fromtimestamp(cast("int", m["date"])):%H:%M}']
+    # The app shows the time of the message in the owner's zone, and in the
+    # line of a caption below the widget.
+    receive(message(2, sender=BOT, widget={'html': html}, caption='c'))
+    await media.handler({'message_id': 2})
+    assert times == [f'{datetime.fromtimestamp(cast("int", m["date"])):%H:%M}', None]
 
 
 COLORS = ('red', 'lime', 'blue', 'white')

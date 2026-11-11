@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
-from telegram.constants import ReactionEmoji
+from telegram.constants import MessageLimit, ReactionEmoji
 
 from bot import (
     UPLOAD_LIMIT,
@@ -43,6 +43,7 @@ class SendArgs(TypedDict):
     message_id: NotRequired[int]
     sticker: NotRequired[str]
     markdown: NotRequired[str]
+    text: NotRequired[str]
 
 
 class WidgetArgs(TypedDict):
@@ -57,10 +58,12 @@ class WidgetSendArgs(SendArgs):
 
 WIDGET_GUIDE = Path('inoue/ai/widget.md').resolve()
 
-# Sends the widget of a send call with its HTML, its chat data and its
-# `on_request`.
+# Sends the media of a send call with its caption.
+type Deliver = Callable[[Mapping[str, object], MediaPayload, str | None], Awaitable[Message | None]]
+# Sends the widget of a send call with its HTML, its chat data, its caption and
+# its `on_request`.
 type WidgetSender = Callable[
-    [Mapping[str, object], str, str | None, str | None], Awaitable[Message | None]
+    [Mapping[str, object], str, str | None, str | None, str | None], Awaitable[Message | None]
 ]
 
 
@@ -83,7 +86,7 @@ def send_tool(
     chat_id: int,
     history: History | None,
     allowed: Callable[[], bool],
-    deliver: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
+    deliver: Deliver,
     rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
     widget: WidgetSender | None,
 ) -> SdkMcpTool[WidgetSendArgs]:
@@ -122,34 +125,44 @@ def send_tool(
         'the stickers tool shows, as `<pack>/<number>`; or a rich message in `markdown`, which '
         'Telegram shows formatted. A WebP file is sent as a sticker. Telegram reads GitHub '
         'Flavored Markdown with `||spoiler||`, `==marked text==` and `$formula$`, so escape a '
-        'literal dollar sign as `\\$`.'
+        'literal dollar sign as `\\$`. A `path` other than a WebP file takes an optional `text` '
+        f'beside it as its caption, of at most {MessageLimit.CAPTION_LENGTH} characters.'
     )
     forms = '`path`, `message_id`, `sticker` and `markdown`'
     if widget is not None:
         description += (
             ' Or send a widget embedded inside the message, by `widget`: the HTML file at '
-            '`path`, with the optional `data` and an optional `on_request`. Read '
-            f'{WIDGET_GUIDE} for how to write one.'
+            '`path` with the optional `data` and `on_request`, and an optional `text` beside '
+            f'`widget` as its caption. Read {WIDGET_GUIDE} for how to write one.'
         )
         forms = '`path`, `message_id`, `sticker`, `markdown` and `widget`'
 
     @tool('send', description, SendArgs if widget is None else WidgetSendArgs)
     async def send(args: WidgetSendArgs) -> ToolResult:
+        caption = args.get('text')
+        if caption is not None and (n := len(caption)) > MessageLimit.CAPTION_LENGTH:
+            return error(
+                f'The `text` has {n} characters, over the limit of {MessageLimit.CAPTION_LENGTH}.'
+            )
         match args:
-            case {'path': str(name)} if len(args) == 1:
-                sent = await deliver(args, media(name))
+            case {'path': str(name)} if len(args) == 1 + (caption is not None):
+                if isinstance(m := media(name), StickerPayload) and caption is not None:
+                    return error('A sticker takes no `text`.')
+                sent = await deliver(args, m, caption)
             case {'message_id': int(id)} if len(args) == 1 and history is not None:
-                sent = await deliver(args, await history.payload(id))
+                sent = await deliver(args, await history.payload(id), None)
             case {'message_id': int()} if len(args) == 1:
                 return error('This chat has no history to read.')
             case {'sticker': str(address)} if len(args) == 1:
-                sent = await deliver(args, await packs.sticker(address))
+                sent = await deliver(args, await packs.sticker(address), None)
             case {'markdown': str(markdown)} if len(args) == 1:
                 sent = await rich(args, markdown)
-            case {'widget': {'path': str(name)} as w} if len(args) == 1 and widget is not None:
+            case {'widget': {'path': str(name)} as w} if (
+                len(args) == 1 + (caption is not None) and widget is not None
+            ):
                 html = file(name).read_text(encoding='utf-8')
                 on_request = None if (e := w.get('on_request')) is None else executable(e)
-                sent = await widget(args, html, w.get('data'), on_request)
+                sent = await widget(args, html, w.get('data'), caption, on_request)
             case _:
                 return error(f'Give one of {forms}.')
         log.info('send: %d: %s', chat_id, args)
@@ -160,7 +173,7 @@ def send_tool(
         # The sender, the text and the media let a later prompt refer to the
         # message by its id, and `rich` only marks the rich form, which the
         # markdown of the call holds.
-        fields = describe(sent, '', await packs_of((sent,)))
+        fields = describe(sent, sent.caption or '', await packs_of((sent,)))
         if 'rich' in fields:
             fields['rich'] = True
         return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}

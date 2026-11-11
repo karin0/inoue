@@ -131,7 +131,7 @@ class FakeResponder(Responder):
         self.handle = FakeEditHandle(self.get_message_key(), self)
         self.takes = True
         self.rich: list[str] | None = []
-        self.widgets: list[tuple[str, str | None, bool]] | None = None
+        self.widgets: list[tuple[str, str | None, str | None, bool]] | None = None
 
     async def reply(
         self,
@@ -166,10 +166,10 @@ class FakeResponder(Responder):
         return self.widgets is not None
 
     async def reply_widget(
-        self, html: str, data: str | None, *, allow_queries: bool
+        self, html: str, data: str | None, caption: str | None, *, allow_queries: bool
     ) -> FakeEditHandle:
         assert self.widgets is not None
-        self.widgets.append((html, data, allow_queries))
+        self.widgets.append((html, data, caption, allow_queries))
         return self.handle
 
     def reply_copy(self, from_chat_id: int, message_id: int):

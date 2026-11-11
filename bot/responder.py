@@ -119,11 +119,11 @@ class Responder(Protocol):
         return False
 
     def reply_widget(
-        self, html: str, data: str | None, *, allow_queries: bool
+        self, html: str, data: str | None, caption: str | None, *, allow_queries: bool
     ) -> Awaitable[EditHandle]:
-        '''Replies with a widget of `html` whose chat data is `data`, which only
-        a responder that `takes_widget` does. A widget that `allow_queries` may
-        send requests to the bot.'''
+        '''Replies with a widget of `html` whose chat data is `data`, with
+        `caption` below it, which only a responder that `takes_widget` does. A
+        widget that `allow_queries` may send requests to the bot.'''
         raise TypeError(f'Cannot reply with a widget: {self}')
 
     def can_defer(self) -> bool:

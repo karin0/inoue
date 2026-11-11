@@ -10,8 +10,7 @@ from playwright.async_api import async_playwright
 if TYPE_CHECKING:
     from playwright.async_api import Route
 
-# The Telegram Android app gives a widget these on a phone, in a dark theme,
-# for a message without a caption below the widget.
+# The Telegram Android app gives a widget these on a phone, in a dark theme.
 WIDTH = 396
 SCALE = 2.625
 THEME = {
@@ -31,7 +30,8 @@ THEME = {
     'subtitle_text_color': '#728290',
     'text_color': '#fafafa',
 }
-# The time of the message covers the right corner of the bottom band.
+# Without a caption below the widget, the time of the message covers the right
+# corner of the bottom band.
 INSET = {'top': 0, 'right': 0, 'bottom': 24, 'left': 0, 'cornerLeft': 0, 'cornerRight': 55}
 # A bubble is 50 to 600 pixels tall, and the viewport clips the rest.
 MIN_HEIGHT = 50
@@ -47,35 +47,33 @@ SCREENSHOT_SECS = 10
 # The app sets the variables on the root inline and `!important`, and its
 # default styles, which these copy from the styles that it computes, lose to any
 # rule of the widget.
-_STYLE = f'''<!doctype html><style>
-:root {{
-  {' '.join(f'--tg-theme-{k.replace('_', '-')}: {v} !important;' for k, v in THEME.items())}
-  --tg-color-scheme: dark !important;
-  --tg-text-font-size: 16px !important;
-  --tg-text-line-height: 1.25 !important;
-  --tg-text-padding: 8px 9px !important;
-  --tg-content-safe-area-inset-bottom: {INSET['bottom']}px !important;
-  --tg-content-safe-area-corner-right: {INSET['cornerRight']}px !important;
-}}
-:where(:root) {{ color-scheme: dark; }}
-:where(body) {{
+_VARIABLES = {
+    **{f'theme-{k.replace('_', '-')}': v for k, v in THEME.items()},
+    'color-scheme': 'dark',
+    'text-font-size': '16px',
+    'text-line-height': '1.25',
+    'text-padding': '8px 9px',
+}
+_STYLE = '''
+:where(:root) { color-scheme: dark; }
+:where(body) {
   margin: var(--tg-text-padding);
   padding-bottom: var(--tg-content-safe-area-inset-bottom);
   color: var(--tg-theme-text-color);
   font: var(--tg-text-font-size) / var(--tg-text-line-height) system-ui, sans-serif;
-}}
-:where(a) {{ color: var(--tg-theme-link-color); }}
-:where(hr) {{ border: 0; border-top: 1px solid var(--tg-theme-section-separator-color); }}
-:where(h3) {{ margin: 0 0 0.35em; font-size: 1.2em; font-weight: 600; }}
-:where(p) {{ margin: 0.6em 0; }}
-:where(table) {{ margin: 0.6em 0; border-collapse: collapse; border-spacing: 0; }}
-:where(th, td) {{
+}
+:where(a) { color: var(--tg-theme-link-color); }
+:where(hr) { border: 0; border-top: 1px solid var(--tg-theme-section-separator-color); }
+:where(h3) { margin: 0 0 0.35em; font-size: 1.2em; font-weight: 600; }
+:where(p) { margin: 0.6em 0; }
+:where(table) { margin: 0.6em 0; border-collapse: collapse; border-spacing: 0; }
+:where(th, td) {
   padding: 0.3em 0.6em 0.3em 0;
   border-bottom: 1px solid var(--tg-theme-section-separator-color);
   text-align: start;
-}}
-:where(th) {{ font-weight: 600; }}
-:where(button) {{
+}
+:where(th) { font-weight: 600; }
+:where(button) {
   border: 0;
   border-radius: 8px;
   padding: 8px 14px;
@@ -85,7 +83,7 @@ _STYLE = f'''<!doctype html><style>
   font-size: 14px;
   font-weight: 500;
   line-height: 1.2;
-}}
+}
 </style>'''
 
 # A widget in the screenshot is visible and may send no requests.
@@ -117,14 +115,23 @@ SCREENSHOT = (
 _URL = 'https://widget.invalid/'
 
 
-async def screenshot(html: str, data: str | None, time: str) -> bytes:
+async def screenshot(html: str, data: str | None, time: str | None) -> bytes:
     '''A PNG screenshot of the widget of `html` with the chat data `data`, drawn
-    by headless Chromium in a bubble of a message sent at `time`.'''
-    setup = json.dumps({'theme': THEME, 'data': data, 'inset': INSET})
+    by headless Chromium in a bubble of a message sent at `time`, or of a
+    message with a caption below the widget for None.'''
+    inset = INSET if time is not None else dict.fromkeys(INSET, 0)
+    setup = json.dumps({'theme': THEME, 'data': data, 'inset': inset})
+    variables = {
+        **_VARIABLES,
+        'content-safe-area-inset-bottom': f'{inset['bottom']}px',
+        'content-safe-area-corner-right': f'{inset['cornerRight']}px',
+    }
+    root = ' '.join(f'--tg-{k}: {v} !important;' for k, v in variables.items())
+    document = f'<!doctype html><style>:root {{ {root} }}{_STYLE}{html}'
 
     async def load(route: Route):
         if route.request.url == _URL:
-            await route.fulfill(body=_STYLE + html, content_type='text/html; charset=utf-8')
+            await route.fulfill(body=document, content_type='text/html; charset=utf-8')
         else:
             await route.abort()
 
@@ -149,24 +156,25 @@ async def screenshot(html: str, data: str | None, time: str) -> bytes:
     return await asyncio.to_thread(_bubble, png, time)
 
 
-def _bubble(png: bytes, time: str) -> bytes:
-    '''The screenshot `png` over the color of the bubble, with the time over it
+def _bubble(png: bytes, time: str | None) -> bytes:
+    '''The screenshot `png` over the color of the bubble, with `time` over it
     and the corners of the bubble cut away.'''
     with Image.open(io.BytesIO(png)) as shot:
         im = Image.alpha_composite(
             Image.new('RGBA', shot.size, THEME['bg_color']), shot.convert('RGBA')
         )
     w, h = im.size
-    left, top = w - INSET['cornerRight'] * SCALE, h - INSET['bottom'] * SCALE
-    margin = 3 * SCALE
-    backing = (left + margin, top + margin, w - margin, h - margin)
-    overlay = Image.new('RGBA', im.size)
-    draw = ImageDraw.Draw(overlay)
-    draw.rounded_rectangle(backing, (backing[3] - backing[1]) / 2, TIME_BACKING)
-    font = ImageFont.load_default(12 * SCALE)
-    center = ((backing[0] + backing[2]) / 2, (backing[1] + backing[3]) / 2)
-    draw.text(center, time, 'white', font, 'mm')
-    im = Image.alpha_composite(im, overlay)
+    if time is not None:
+        left, top = w - INSET['cornerRight'] * SCALE, h - INSET['bottom'] * SCALE
+        margin = 3 * SCALE
+        backing = (left + margin, top + margin, w - margin, h - margin)
+        overlay = Image.new('RGBA', im.size)
+        draw = ImageDraw.Draw(overlay)
+        draw.rounded_rectangle(backing, (backing[3] - backing[1]) / 2, TIME_BACKING)
+        font = ImageFont.load_default(12 * SCALE)
+        center = ((backing[0] + backing[2]) / 2, (backing[1] + backing[3]) / 2)
+        draw.text(center, time, 'white', font, 'mm')
+        im = Image.alpha_composite(im, overlay)
     # The mask is drawn four times as large and shrunk to smooth its edges.
     mask = Image.new('L', (w * 4, h * 4))
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * 4 - 1, h * 4 - 1), RADIUS * SCALE * 4, 255)

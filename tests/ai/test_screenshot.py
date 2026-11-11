@@ -17,8 +17,10 @@ paint(TelegramWidget.chatData);
 </script>'''
 
 
-async def shoot(data: str | None = None, *, height: int = 100, script: str = '') -> Image.Image:
-    png = await screenshot.screenshot(WIDGET.format(height=height, script=script), data, '12:00')
+async def shoot(
+    data: str | None = None, *, height: int = 100, script: str = '', time: str | None = '12:00'
+) -> Image.Image:
+    png = await screenshot.screenshot(WIDGET.format(height=height, script=script), data, time)
     return Image.open(io.BytesIO(png))
 
 
@@ -49,6 +51,17 @@ async def test_a_screenshot_cuts_the_corners_of_the_bubble_and_draws_the_time():
     y = im.height - screenshot.INSET['bottom'] / 2 * screenshot.SCALE
     red, _, _, alpha = cast('tuple[int, ...]', im.getpixel((int(x), int(y))))
     assert (red < 200, alpha) == (True, 255)
+
+
+async def test_a_screenshot_with_a_caption_below_leaves_the_time_off_the_widget():
+    script = "paint(TelegramWidget.contentSafeAreaInset.cornerRight === 0 && 'lime');"
+    im = await shoot('#ff0000', script=script, time=None)
+    assert abs(im.height - (8 + 100 + 8) * screenshot.SCALE) <= 1
+    assert center(im) == ImageColor.getrgb('lime')
+    # Where the backing of the time would lie.
+    x = im.width - (screenshot.INSET['cornerRight'] - 4) * screenshot.SCALE
+    y = im.height - 6 * screenshot.SCALE
+    assert im.getpixel((int(x), int(y))) == (0, 255, 0, 255)
 
 
 async def test_the_default_styles_lay_out_a_widget_like_the_app():

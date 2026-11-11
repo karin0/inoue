@@ -393,9 +393,10 @@ class Record:
             if (w := m.api_kwargs.get('widget')) is not None:
                 if args.get('frames') is not None:
                     return error('A widget has no frames.')
-                png = await screenshot(
-                    w['html'], w.get('chat_data'), f'{m.date.astimezone():%H:%M}'
-                )
+                # The send tool puts a caption below the widget, and the app
+                # draws the time of such a message in the caption's line.
+                time = None if m.caption else f'{m.date.astimezone():%H:%M}'
+                png = await screenshot(w['html'], w.get('chat_data'), time)
                 shown = {
                     'content': [
                         {'type': 'text', 'text': SCREENSHOT},

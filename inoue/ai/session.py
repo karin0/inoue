@@ -90,7 +90,7 @@ from .mtproto import mtproto, page
 from .packs import stickers_tool
 from .peers import Peers
 from .schedule import Task, quota, report, schedule_tool, tell_tool
-from .send import WidgetSender, react_tool, send_tool
+from .send import Deliver, WidgetSender, react_tool, send_tool
 from .transcript import Transcript
 from .widgets import answer, edit_tool
 
@@ -334,7 +334,7 @@ def _options(
     prompt: str,
     history: History | None,
     shell_allowed: Callable[[], bool],
-    send: Callable[[Mapping[str, object], MediaPayload], Awaitable[Message | None]],
+    send: Deliver,
     rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
     widget: WidgetSender | None,
     react: Callable[[int | None, str | None], Awaitable[None]] | None,
@@ -539,17 +539,22 @@ class Reply:
         self._draft = ''
         await self._show()
 
-    async def send(self, args: Mapping[str, object], media: MediaPayload) -> Message | None:
-        '''Sends `media` for the send call with `args`.'''
+    async def send(
+        self, args: Mapping[str, object], media: MediaPayload, caption: str | None
+    ) -> Message | None:
+        '''Sends `media` with `caption` for the send call with `args`.'''
         await self._reach(args)
         if (o := self._origin) is None:
             sent = await media.send(
-                self._chat_id, message_thread_id=self._thread_id or None, reply_to=self._answers
+                self._chat_id,
+                caption=caption,
+                message_thread_id=self._thread_id or None,
+                reply_to=self._answers,
             )
         elif not o.rs.takes_media(media):
             raise ValueError('This answer is one inline message, which carries at most one media.')
         else:
-            sent = (await o.rs.reply(media=media)).get_message()
+            sent = (await o.rs.reply(caption, media=media)).get_message()
         self._sent = True
         return sent
 
@@ -571,10 +576,16 @@ class Reply:
         return sent
 
     async def send_widget(
-        self, args: Mapping[str, object], html: str, data: str | None, on_request: str | None
+        self,
+        args: Mapping[str, object],
+        html: str,
+        data: str | None,
+        caption: str | None,
+        on_request: str | None,
     ) -> Message | None:
-        '''Sends a widget of `html` whose chat data is `data` for the send call
-        with `args`, and whose requests `on_request` answers.'''
+        '''Sends a widget of `html` whose chat data is `data`, with `caption`
+        below it, for the send call with `args`, and whose requests `on_request`
+        answers.'''
         await self._reach(args)
         queries = on_request is not None
         if (o := self._origin) is None:
@@ -582,6 +593,7 @@ class Reply:
                 self._chat_id,
                 html,
                 data,
+                caption,
                 allow_queries=queries,
                 message_thread_id=self._thread_id or None,
                 reply_to=self._answers,
@@ -589,7 +601,9 @@ class Reply:
         elif not o.rs.takes_widget():
             raise ValueError('This answer cannot be a widget.')
         else:
-            sent = (await o.rs.reply_widget(html, data, allow_queries=queries)).get_message()
+            sent = (
+                await o.rs.reply_widget(html, data, caption, allow_queries=queries)
+            ).get_message()
         self._sent = True
         if on_request is not None:
             # Only a message, which an inline answer lacks, takes a widget.
@@ -1118,16 +1132,23 @@ class Session:
         assert self._now is not None
         return self._now
 
-    def _send(self, args: Mapping[str, object], media: MediaPayload) -> Awaitable[Message | None]:
-        return self._current().reply.send(args, media)
+    def _send(
+        self, args: Mapping[str, object], media: MediaPayload, caption: str | None
+    ) -> Awaitable[Message | None]:
+        return self._current().reply.send(args, media, caption)
 
     def _send_rich(self, args: Mapping[str, object], markdown: str) -> Awaitable[Message | None]:
         return self._current().reply.send_rich(args, markdown)
 
     def _send_widget(
-        self, args: Mapping[str, object], html: str, data: str | None, on_request: str | None
+        self,
+        args: Mapping[str, object],
+        html: str,
+        data: str | None,
+        caption: str | None,
+        on_request: str | None,
     ) -> Awaitable[Message | None]:
-        return self._current().reply.send_widget(args, html, data, on_request)
+        return self._current().reply.send_widget(args, html, data, caption, on_request)
 
     async def _react(self, message_id: int | None, emoji: str | None):
         '''Reacts as the react tool asks, and passes a reaction to the message of
@@ -1935,7 +1956,7 @@ async def handle_usage(rs: Responder, msg: Message):
         if s is not None:
             data['context'] = tokens
         await rs.reply_widget(
-            USAGE_WIDGET, json.dumps(data, separators=(',', ':')), allow_queries=False
+            USAGE_WIDGET, json.dumps(data, separators=(',', ':')), None, allow_queries=False
         )
         return
     if s is None:
