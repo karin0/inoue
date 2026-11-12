@@ -72,12 +72,15 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
 
         if not valid:
             # Only `handle_msg` accepts messages that are not from USER_ID.
-            valid = chat.id == CHAN_ID or (
+            # The channel itself must be the sender, since the sender of a
+            # callback query is whoever pressed a button under its post.
+            valid = sender_id == CHAN_ID and (
+                chat.id == CHAN_ID
                 # The content must be from CHAN_ID to be trusted, even if
                 # auto-forwarded to GROUP_ID.
                 # Note that we may only receive such updates if we are an admin
                 # or the privacy mode is disabled.
-                chat.id == GROUP_ID
+                or chat.id == GROUP_ID
                 and (msg := effective_msg)
                 and (from_user := msg.from_user)
                 and from_user.id == ChatID.SERVICE_CHAT

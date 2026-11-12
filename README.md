@@ -93,9 +93,11 @@ the render.
 Three levels, decided in three places.
 
 `inoue/__main__.py` decides whether an update is handled at all. It passes when
-the sender is `USER_ID`, when the chat is `CHAN_ID`, when the content reached
-`GROUP_ID` as an automatic forward from `CHAN_ID`, or when the sender is listed
-in `VISITOR_USER_IDS`. A private message of a bot in `REMOTE_AGENT_BOTS` passes only
+the sender is `USER_ID`, when the sender is the channel `CHAN_ID` itself, in
+the channel or in its automatic forward to `GROUP_ID`, or when the sender is
+listed in `VISITOR_USER_IDS`. The sender of a callback query is whoever pressed
+the button, so under a post of the channel only the buttons that `USER_ID`
+presses work. A private message of a bot in `REMOTE_AGENT_BOTS` passes only
 to `inoue/ai/remote.py`, which takes it when `REMOTE_AGENT_KEY` signed it. Everything else is dropped with a warning, and an update
 from a chat in `IGNORE_CHAT_IDS` is dropped silently before any of these
 checks.

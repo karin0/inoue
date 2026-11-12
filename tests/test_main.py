@@ -6,7 +6,7 @@ from telegram import Update
 
 from inoue import __main__ as main
 from inoue.ai import remote
-from inoue.env import USER_ID
+from inoue.env import CHAN_ID, GROUP_ID, USER_ID
 
 
 def widget_query(sender: int) -> Update:
@@ -67,3 +67,69 @@ async def test_only_a_message_of_a_bot_of_agent_bots_reaches_the_agents(
     await main.handle_update(update := bot_message(900), MagicMock())
     handle.assert_awaited_once_with(update.message, 900)
     handle_msg.assert_not_awaited()
+
+
+CHANNEL: dict[str, object] = {'id': CHAN_ID, 'type': 'channel', 'title': 'Channel'}
+GROUP: dict[str, object] = {'id': GROUP_ID, 'type': 'supergroup', 'title': 'Group'}
+
+
+def post(chat: dict[str, object]) -> dict[str, object]:
+    '''A post of the channel in `chat`, the channel or the group that receives
+    its automatic forward.'''
+    message: dict[str, object] = {
+        'message_id': 5,
+        'date': 0,
+        'chat': chat,
+        'sender_chat': CHANNEL,
+        'text': 'hi',
+    }
+    if chat is GROUP:
+        message |= {
+            'from': {'id': 777000, 'is_bot': False, 'first_name': 'Telegram'},
+            'is_automatic_forward': True,
+            'forward_origin': {'type': 'channel', 'date': 0, 'chat': CHANNEL, 'message_id': 5},
+        }
+    return message
+
+
+def press(sender: int, chat: dict[str, object]) -> Update:
+    return Update.de_json(
+        {
+            'update_id': 1,
+            'callback_query': {
+                'id': 'q',
+                'from': {'id': sender, 'is_bot': False, 'first_name': 'Reader'},
+                'message': post(chat),
+                'chat_instance': '1',
+                'data': 'tap',
+            },
+        },
+        None,
+    )
+
+
+@pytest.mark.parametrize('chat', [CHANNEL, GROUP])
+async def test_only_the_owner_presses_a_button_under_a_post_of_the_channel(
+    monkeypatch: pytest.MonkeyPatch, chat: dict[str, object]
+):
+    monkeypatch.setattr(main, 'handle_callback_query', handle := AsyncMock())
+    await main.handle_update(press(USER_ID + 1, chat), MagicMock())
+    handle.assert_not_awaited()
+    await main.handle_update(press(USER_ID, chat), MagicMock())
+    handle.assert_awaited_once()
+
+
+async def test_a_post_of_the_channel_and_its_automatic_forward_are_handled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(main, 'handle_post', handle_post := AsyncMock())
+    monkeypatch.setattr(main, 'handle_msg', handle_msg := AsyncMock())
+    monkeypatch.setattr(main, 'record', MagicMock())
+    await main.handle_update(
+        Update.de_json({'update_id': 1, 'channel_post': post(CHANNEL)}, None), MagicMock()
+    )
+    handle_post.assert_awaited_once()
+    await main.handle_update(
+        Update.de_json({'update_id': 1, 'message': post(GROUP)}, None), MagicMock()
+    )
+    handle_msg.assert_awaited_once()
