@@ -34,6 +34,14 @@ def _blocks(entry: dict) -> Iterator[tuple[str, str]]:
     match entry:
         case {'isMeta': True}:
             return
+        case {
+            'type': 'attachment',
+            'attachment': {'type': 'hook_additional_context', 'content': [*texts]},
+        }:
+            # The messages that joined a turn after a tool call.
+            for text in texts:
+                yield 'prompt', text
+            return
         case {'type': 'user' | 'assistant' as role, 'message': {'content': content}}:
             pass
         case _:

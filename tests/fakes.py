@@ -266,8 +266,9 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
     '''Writes the transcript of a session in `cwd` the way the CLI does under
     `config_dir`, where `CLAUDE_CONFIG_DIR` points. Each entry is a `user` or
     an `assistant` message with its content, or with a mapping of its fields
-    besides the role, or `COMPACT`, which starts a new context with a summary as
-    a compaction does.'''
+    besides the role, `COMPACT`, which starts a new context with a summary as
+    a compaction does, or `added` with the context that a hook added after the
+    entry before it.'''
     project = config_dir / 'projects' / re.sub(r'[^a-zA-Z0-9]', '-', os.path.realpath(cwd))
     project.mkdir(parents=True, exist_ok=True)
     lines: list[dict[str, object]] = []
@@ -293,6 +294,18 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
                     'message': {'role': 'user', 'content': 'This session is being continued.'},
                 }
             )
+            continue
+        if kind == 'added':
+            lines.append(
+                {
+                    'type': 'attachment',
+                    'uuid': (u := str(uuid.uuid4())),
+                    'parentUuid': parent,
+                    'sessionId': session_id,
+                    'attachment': {'type': 'hook_additional_context', 'content': [content]},
+                }
+            )
+            parent = u
             continue
         lines.append(
             {

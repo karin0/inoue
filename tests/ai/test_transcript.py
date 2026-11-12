@@ -39,6 +39,7 @@ def entries() -> tuple[tuple[str, object], ...]:
         ('assistant', [{'type': 'text', 'text': 'Found it.'}]),
         ('compact', None),
         ('user', '{"message": {"id": 2, "text": "and the dog"}}'),
+        ('added', '{"joined": [{"message": {"id": 3, "text": "or the bird"}}]}'),
     )
 
 
@@ -84,6 +85,11 @@ async def test_a_search_finds_what_compaction_left_out_with_its_neighbors(tmp_pa
 async def test_a_search_reads_the_prompts_and_the_summary(tmp_path: Path):
     found = await search(tmp_path, {'pattern': r'"text": "(find|and)|continued', 'context': 0})
     assert [(e['n'], e['kind']) for e in found] == [(0, 'prompt'), (4, 'summary'), (5, 'prompt')]
+
+
+async def test_a_search_reads_the_messages_that_joined_a_turn(tmp_path: Path):
+    found = await search(tmp_path, {'pattern': 'the bird', 'context': 0})
+    assert [(e['n'], e['kind']) for e in found] == [(6, 'prompt')]
 
 
 async def test_a_fork_without_a_transcript_searches_the_one_of_its_session(tmp_path: Path):

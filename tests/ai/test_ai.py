@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hmac
 import itertools
 import json
@@ -19,6 +20,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     CLIConnectionError,
     ContentBlock,
+    HookMatcher,
     RateLimitEvent,
     RateLimitInfo,
     ResultMessage,
@@ -90,7 +92,7 @@ if TYPE_CHECKING:
         Sequence,
     )
 
-    from claude_agent_sdk import RateLimitStatus, SdkMcpTool
+    from claude_agent_sdk import HookCallback, HookInput, RateLimitStatus, SdkMcpTool
 
     from inoue.ai.send import Deliver
 
@@ -105,7 +107,9 @@ DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
 
 class FakeClient:
     '''Answers each turn after `gate` opens and `hook` has run with its text,
-    and fails a turn whose text is "fail". `texts` records the text of each turn,
+    and fails a turn whose text is "fail". Each turn calls a tool, unless its
+    text is "think", and `added` records the context that the PostToolUse hooks
+    of `options` add after the call. `texts` records the text of each turn,
     which is the note of a task or the event of another turn without a message,
     or the prompt itself when it is a command. `/compact` compacts when
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
@@ -128,6 +132,7 @@ class FakeClient:
         self.options = options
         self.prompts: list[str] = []
         self.texts: list[str] = []
+        self.added: list[object] = []
         self.disconnected = False
         self.interrupted = False
         self.instances.append(self)
@@ -185,9 +190,13 @@ class FakeClient:
             'cache_creation_input_tokens': 500,
             'output_tokens': 9,
         }
-        yield AssistantMessage(
-            [ToolUseBlock('1', 'mcp__telegram__chat', {'id': 3})], 'model', usage=usage
-        )
+        if text == 'think':
+            yield AssistantMessage([], 'model', usage=usage)
+        else:
+            yield AssistantMessage(
+                [ToolUseBlock('1', 'mcp__telegram__chat', {'id': 3})], 'model', usage=usage
+            )
+            await self._after_tool()
         failed = text == 'fail'
         if not failed:
             yield AssistantMessage([TextBlock(f'answer to {text}')], 'model')
@@ -201,6 +210,17 @@ class FakeClient:
             result=None if failed else f'answer to {text}',
             errors=['boom'] if failed else None,
         )
+
+    async def _after_tool(self):
+        o = self.options
+        # A copy of a session has an id of its own.
+        session_id = o.session_id or (None if o.fork_session else o.resume)
+        event = {'hook_event_name': 'PostToolUse', 'session_id': session_id}
+        for matcher in (o.hooks or {}).get('PostToolUse', []):
+            for h in matcher.hooks:
+                match await h(cast('HookInput', event), '1', MagicMock()):
+                    case {'hookSpecificOutput': {'additionalContext': str(context)}}:
+                        self.added.append(json.loads(context))
 
     async def interrupt(self):
         self.interrupted = True
@@ -224,9 +244,16 @@ class FakeClient:
 
 
 def fake_options(*args: object) -> ClaudeAgentOptions:
-    '''Options with the PreCompact hook that runs ahead of a compaction.'''
+    '''Options with the PreCompact hook that runs ahead of a compaction, and the
+    hook that runs after a tool call.'''
     before = cast('Callable[[], Awaitable[None]]', args[13])
-    return ClaudeAgentOptions(hooks={'PreCompact': [ai._compaction_hook(before)]})
+    after_tool = cast('HookCallback', args[15])
+    return ClaudeAgentOptions(
+        hooks={
+            'PreCompact': [ai._compaction_hook(before)],
+            'PostToolUse': [HookMatcher(hooks=[after_tool])],
+        }
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -917,6 +944,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _private: object,
         _before_compaction: object,
         _agent: object,
+        _after_tool: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -974,6 +1002,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _private: object,
         _before_compaction: object,
         _agent: object,
+        _after_tool: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             seen.append(latest())
@@ -1010,6 +1039,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _private: object,
         _before_compaction: object,
         _agent: object,
+        _after_tool: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
             blocks: list[ContentBlock] = []
@@ -1373,6 +1403,7 @@ def test_every_turn_has_the_same_tools():
         [],
         AsyncMock(),
         None,
+        after_tool := AsyncMock(),
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -1389,6 +1420,10 @@ def test_every_turn_has_the_same_tools():
     [file_hook, transcript_hook] = cast('dict', options.hooks)['PreToolUse']
     assert file_hook.matcher == 'Read|Write|Edit'
     assert transcript_hook.matcher == 'mcp__telegram__transcript'
+    # The CLI reports a failed tool call as an event of its own.
+    for event in ('PostToolUse', 'PostToolUseFailure'):
+        [matcher] = cast('dict', options.hooks)[event]
+        assert (matcher.matcher, matcher.hooks) == (None, [after_tool])
     assert options.add_dirs == ['/']
     # A tool result appears twice in a line, with its image in base64.
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)
@@ -1412,6 +1447,7 @@ async def test_every_compaction_summarizes_the_chat():
         [],
         before,
         None,
+        AsyncMock(),
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']
@@ -2405,6 +2441,167 @@ async def owner(text: str) -> FakeResponder:
     rs, msg = owner_chat(text)
     await handle_ai(rs, msg, text)
     return rs
+
+
+def waiting(text: str, id: int) -> tuple[FakeResponder, asyncio.Task[None]]:
+    '''The message `id` of the owner in topic 3 of the private chat, which goes
+    to Claude while the gate is shut.'''
+    rs, msg = owner_chat(text, 3)
+    msg.message_id = id
+    return rs, asyncio.create_task(handle_ai(rs, msg, text))
+
+
+@pytest.fixture
+def running(monkeypatch: pytest.MonkeyPatch) -> None:
+    '''A shut gate, which keeps a turn running until it opens.'''
+    # A turn reads the transcript in a thread, which `spin` does not wait for.
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    FakeClient.gate.clear()
+
+
+@pytest.mark.usefixtures('running')
+async def test_a_message_of_the_owner_joins_the_running_turn_after_a_tool_call(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    history = FakeMtproto().chat(USER_ID)
+    monkeypatch.setattr(ai, '_history', lambda *_: history)
+    a, first = waiting('a', 1)
+    await spin()
+    b, second = waiting('b', 4)
+    c, third = waiting('c', 6)
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(first, second, third)
+    [client] = clients
+    assert client.texts == ['a']
+    [added] = client.added
+    joined_b, joined_c = cast('dict', added)['joined']
+    assert (joined_b['message']['id'], joined_b['message']['text']) == (4, 'b')
+    assert (joined_c['message']['id'], joined_c['message']['text']) == (6, 'c')
+    # Each of them misses the messages after the one before it.
+    assert history.calls == [(USER_ID, 1, 4), (USER_ID, 4, 6)]
+    assert joined_b['missed'] == [{'id': 2}]
+    # The texts of the turn reply to its own message.
+    assert answer(a) == 'answer to a'
+    for rs in (b, c):
+        assert rs.output == ['…']
+        assert cast('str', rs.handle.edits[-1][0]).startswith('joined the running turn')
+        assert rs.handle.deleted
+    assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 6
+
+
+@pytest.mark.usefixtures('running')
+async def test_a_message_starts_the_next_turn_when_the_running_one_calls_no_more_tool(
+    clients: list[FakeClient],
+):
+    _, first = waiting('think', 1)
+    await spin()
+    b, second = waiting('b', 2)
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(first, second)
+    [client] = clients
+    assert client.texts == ['think', 'b']
+    assert client.added == []
+    assert answer(b) == 'answer to b'
+    assert ai.sessions[USER_ID, 3]._waiting == []
+
+
+@pytest.mark.usefixtures('running')
+async def test_a_message_that_fails_to_join_starts_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    _, first = waiting('a', 1)
+    await spin()
+    b, second = waiting('b', 2)
+    await spin()
+    asked = ai.Session._asked
+
+    async def fails_once(self: ai.Session, *args: object) -> object:
+        monkeypatch.setattr(ai.Session, '_asked', asked)
+        raise OSError('disk')
+
+    monkeypatch.setattr(ai.Session, '_asked', fails_once)
+    monkeypatch.setattr(FakeClient, '_after_tool', suppressed(FakeClient._after_tool))
+    FakeClient.gate.set()
+    await asyncio.gather(first, second)
+    assert clients[0].texts == ['a', 'b']
+    assert answer(b) == 'answer to b'
+
+
+def suppressed(after_tool: Callable[[FakeClient], Awaitable[None]]):
+    '''`after_tool`, where the turn goes on after a hook that fails, as in the
+    CLI.'''
+
+    async def run(self: FakeClient):
+        with contextlib.suppress(OSError):
+            await after_tool(self)
+
+    return run
+
+
+@pytest.mark.usefixtures('running')
+async def test_a_message_joins_no_turn_outside_the_private_chat_of_the_owner(
+    clients: list[FakeClient],
+):
+    first = asyncio.create_task(ask('a'))
+    await spin()
+    second = asyncio.create_task(ask('b'))
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(first, second)
+    assert clients[0].texts == ['a', 'b']
+    assert clients[0].added == []
+
+
+async def test_a_message_joins_no_copy_of_the_session(clients: list[FakeClient]):
+    await waiting('a', 1)[1]
+    FakeClient.gate.clear()
+    rs, msg = btw('b', 2)
+    aside = asyncio.ensure_future(handle_btw(rs, msg, 'b'))
+    await spin()
+    _, turn = waiting('c', 3)
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(aside, turn)
+    client, copy = clients
+    assert (client.texts, copy.texts) == (['a', 'c'], ['b'])
+    assert copy.added == []
+
+
+@pytest.mark.usefixtures('running')
+@pytest.mark.usefixtures('posts')
+async def test_a_message_that_joins_a_turn_without_one_makes_it_a_turn_of_the_owner(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    FakeClient.gate.set()
+    await waiting('a', 1)[1]
+    session = ai.sessions[USER_ID, 3]
+    session._left = 1
+    FakeClient.gate.clear()
+    attended: list[bool] = []
+
+    async def see(_text: str):
+        attended.append(session._current().attended)
+
+    monkeypatch.setattr(FakeClient, 'hook', see)
+    wake = asyncio.create_task(session.wake())
+    await spin()
+    _, turn = waiting('b', 2)
+    await spin()
+    after_tool = FakeClient._after_tool
+
+    async def and_see(self: FakeClient):
+        await after_tool(self)
+        await see('')
+
+    monkeypatch.setattr(FakeClient, '_after_tool', and_see)
+    FakeClient.gate.set()
+    await asyncio.gather(wake, turn)
+    assert clients[0].texts == ['a', 'wake']
+    assert attended == [False, True]
+    assert session.left == ai.UNATTENDED_TURNS
+    assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 2
 
 
 def unattended(client: FakeClient) -> list[dict[str, object]]:

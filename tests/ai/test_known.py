@@ -4,9 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from claude_agent_sdk import get_session_messages
-
-from inoue.ai.known import Known, Rewind, rewind_point
+from inoue.ai.known import Known, Rewind, read, rewind_point
 from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
@@ -188,10 +186,28 @@ def test_an_answer_of_a_turn_without_a_message_refers_to_no_message(
     assert not known.is_answer({'id': 4, 'from': OWNER, 'text': 'W'})
 
 
+def test_a_message_that_joined_a_turn_is_held_while_the_turn_answers_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        ('user', tool_result([])),
+        ('added', prompt(joined=[{'message': {'id': 2, 'text': 'b'}}])),
+        ('assistant', answer('A')),
+    )
+    known = Known.read(SESSION, str(tmp_path))
+    assert known.fold({'id': 2, 'from': OWNER, 'text': 'b'}) == {'id': 2}
+    assert known.fold({'id': 3, 'from': BOT, 'text': 'A'}) == {'id': 3, 'answer_to': 1}
+
+
 def entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *items: tuple[str, object]):
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
     transcript(tmp_path, str(tmp_path), SESSION, *items)
-    return get_session_messages(SESSION, str(tmp_path))
+    return read(SESSION, str(tmp_path))
 
 
 @pytest.fixture
@@ -221,6 +237,26 @@ def test_a_rewind_drops_the_turn_whose_tool_result_held_a_message_it_removes(tur
     assert rewind_point(turns, 5, {5: 'hi'}, (), 7) == Rewind(turns[1].uuid, 1)
     # The message of another chat with the same id has another text.
     assert rewind_point(turns, 5, {5: 'other'}, (), 7) == Rewind(turns[4].uuid, 1)
+
+
+def test_a_rewind_drops_the_turn_that_a_message_it_removes_joined(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    ms = entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        ('user', tool_result([])),
+        ('added', prompt(joined=[{'message': {'id': 2, 'text': 'b'}}])),
+        ('assistant', answer('A')),
+        ('user', prompt(message={'id': 4, 'text': 'c'})),
+        ('user', tool_result([])),
+        ('added', prompt(joined=[{'message': {'id': 6, 'text': 'd'}}])),
+        ('assistant', answer('C')),
+        ('user', prompt(message={'id': 8, 'text': 'e'})),
+    )
+    # The session answered the message that joined the turn before.
+    assert rewind_point(ms, 6, {6: 'd'}, (), 8) == Rewind(ms[3].uuid, 2)
 
 
 def test_a_rewind_of_messages_that_no_turn_holds_keeps_the_context(turns: list):

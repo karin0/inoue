@@ -1,15 +1,15 @@
 import json
+import os
 import re
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from claude_agent_sdk import get_session_messages
+from claude_agent_sdk import SessionMessage, get_session_messages, project_key_for_directory
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping, Sequence
-
-    from claude_agent_sdk import SessionMessage
 
     from .mtproto import Fields
 
@@ -27,15 +27,55 @@ def head(text: str) -> str:
     return text.strip()[:256]
 
 
+def _added(session_id: str, cwd: str) -> dict[str, list[SessionMessage]]:
+    '''The context that the hooks of a session added, as user messages by the id
+    of the message that each follows in the transcript.'''
+    home = os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude'
+    path = Path(home, 'projects', project_key_for_directory(cwd), f'{session_id}.jsonl')
+    # The entry that each attachment follows, which may be another attachment.
+    parents: dict[str, str | None] = {}
+    texts: dict[str, list[str]] = {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                if '"attachment"' not in line:
+                    continue
+                match json.loads(line):
+                    case {'type': 'attachment', 'uuid': str(id), 'attachment': a} as entry:
+                        parents[id] = entry.get('parentUuid')
+                        match a:
+                            case {'type': 'hook_additional_context', 'content': [*content]}:
+                                texts[id] = content
+    # A session has no transcript before its first turn.
+    except FileNotFoundError:
+        return {}
+    added: dict[str, list[SessionMessage]] = {}
+    for id, content in texts.items():
+        parent = parents[id]
+        while parent in parents:
+            parent = parents[parent]
+        if parent is not None:
+            blocks = [{'type': 'text', 'text': t} for t in content]
+            added.setdefault(parent, []).append(
+                SessionMessage('user', id, session_id, {'role': 'user', 'content': blocks})
+            )
+    return added
+
+
+def read(session_id: str, cwd: str) -> list[SessionMessage]:
+    '''The messages of the context of a session, which its transcript records.
+    The SDK reads from it only what follows the last compaction, which replaces
+    everything before it with a summary, and leaves out the messages that
+    joined a turn, which follow here the tool result that they came after.'''
+    added = _added(session_id, cwd)
+    return [x for m in get_session_messages(session_id, cwd) for x in (m, *added.get(m.uuid, ()))]
+
+
 @dataclass(frozen=True, slots=True)
 class Known:
     '''The messages of a chat that the context of a session holds, which a
     prompt or a tool result gives again by reference, and the fields of the
-    prompts that a prompt leaves out while they stay the same.
-
-    The session's transcript is the record of its context, and the SDK reads
-    from it only what follows the last compaction, which replaces everything
-    before it with a summary.'''
+    prompts that a prompt leaves out while they stay the same.'''
 
     # The text of each answer, and the id of the message it answered, or None
     # for an answer of a turn without a message.
@@ -58,7 +98,21 @@ class Known:
         answering = False
         # The message that the latest turn answered, if any.
         answered: int | None = None
-        for m in get_session_messages(session_id, cwd):
+
+        def hold(o: Mapping[str, object], prompt: Mapping[str, object]) -> int | None:
+            '''Records the prompt `o` about the message `prompt`, and returns the
+            id of that message.'''
+            nonlocal sender
+            context.update((k, o[k]) for k in _CONTEXT if k in o)
+            if 'from' in prompt:
+                sender = prompt['from']
+            if not isinstance(id := prompt.get('id'), int):
+                return None
+            # A message without its sender is still in full.
+            messages[id] = _content(prompt)
+            return id
+
+        for m in read(session_id, cwd):
             content = m.message['content']
             if m.type == 'assistant':
                 for b in content:
@@ -69,17 +123,14 @@ class Known:
                 if not isinstance(o, dict):
                     pass
                 elif isinstance(prompt := o.get('message'), dict):
-                    id = prompt.get('id')
-                    answered = id if isinstance(id, int) else None
+                    answered = hold(o, prompt)
                     answering = answered is not None
-                    context.update((k, o[k]) for k in _CONTEXT if k in o)
-                    if 'from' in prompt:
-                        sender = prompt['from']
-                    # A message without its sender is still in full.
-                    if answered is not None:
-                        messages[answered] = _content(prompt)
                 elif 'event' in o:
                     answering, answered = True, None
+                else:
+                    # The texts of the turn reply to its own message.
+                    for j in _joined(o):
+                        hold(j, j['message'])
                 for id, text, media, widget in _messages(o):
                     messages[id] = (text, media, widget)
         return cls(answers, messages, context, sender)
@@ -129,6 +180,15 @@ def _objects(content: str | list[dict]) -> Iterator[object]:
         yield o
 
 
+def _joined(o: object) -> list[dict]:
+    '''The prompts of the messages that joined a turn in `o`.'''
+    match o:
+        case {'joined': [*joined]}:
+            return joined
+        case _:
+            return []
+
+
 def _content(m: Mapping[str, object]) -> tuple[object, object, object]:
     '''The text, the media and the widget of the message `m`, whose text a
     forwarded message gives as `forwarded_text`, and a message of another agent
@@ -169,14 +229,16 @@ def rewind_point(
 ) -> Rewind | None:
     '''The point right before the earliest turn of `entries` that holds one of
     the messages from `first` on, or None when no turn holds one. A turn holds a
-    message as its prompt, as one of `gone` that it gives in full with the text
-    there, or as an answer whose `head` is in `answers`. `answered` is the latest
-    message that the session answered.
+    message as its prompt, as one that joined it, as one of `gone` that it gives
+    in full with the text there, or as an answer whose `head` is in `answers`.
+    `answered` is the latest message that the session answered.
 
     The transcript keeps no turn from before the last compaction, whose summary
     may hold a message from before the first turn after it.'''
     compacted = bool(entries) and next(_objects(entries[0].message['content']), None) is None
     turns: list[tuple[int, int | None]] = []
+    # The messages that joined the turns.
+    joined: list[tuple[int, int]] = []
     hit: int | None = None
     for i, m in enumerate(entries):
         content = m.message['content']
@@ -192,6 +254,10 @@ def rewind_point(
                             hit = i
                     case {'message': dict()} | {'event': _}:
                         turns.append((i, None))
+                    case _:
+                        joined += ((i, j['message']['id']) for j in _joined(o))
+                        if any(id >= first for _, id in joined):
+                            hit = i
                 if any(gone.get(id, _ABSENT) == text for id, text, *_ in _messages(o)):
                     hit = i
         if hit is not None:
@@ -204,7 +270,7 @@ def rewind_point(
     start = next((i for i, _ in reversed(turns) if i <= hit), 0)
     if start == 0:
         raise ValueError(f'The context holds nothing before message {first}.')
-    if kept := [id for i, id in turns if i < start and id is not None]:
+    if kept := [id for i, id in (*turns, *joined) if i < start and id is not None]:
         latest = max(kept)
     elif not compacted:
         latest = None
