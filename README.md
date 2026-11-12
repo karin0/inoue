@@ -173,6 +173,28 @@ twice, and the turn goes on without a text that Telegram refuses. The answer to 
 guest message is one inline message, which joins the replies and carries at most
 one media with an `InputMedia` type, and it shows a sticker as a photo.
 
+The sessions of the private chat of `USER_ID` with the bot differ from those of
+another chat as the table lists. The paragraphs below describe each feature, and
+the last column gives the cause of each difference, which is a limit of
+Telegram, the other people who write in the chat or read its answers, or a
+choice, since only an agent, which works for `USER_ID` in a topic of the private
+chat, needs the feature.
+
+| | Private chat of `USER_ID` | Another chat | Cause |
+| --- | --- | --- | --- |
+| Directory | `AI_CWD`, or the directory that `/clear` gives | `AI_CWD/chats/<chat id>` | others write |
+| Shell, written files and files outside the directory | every turn | a turn whose text starts with `!` or `！` | others write |
+| Tools that read and post in other chats as `USER_ID`, and the edit tool | yes | no | others read |
+| Widgets | yes | no | Telegram accepts a widget only in a private chat |
+| History of the chat | the `Message` table | MTProto as `USER_ID` | the Bot API returns no history |
+| Answer to a guest message | | one inline message with at most one media, and no react tool | the bot is no member of the chat |
+| Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
+| `/rewind` and `/forget` | yes | no | they act on the `Message` table |
+| Schedule, tell and name tools, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |
+| Message that arrives while a turn runs | joins the turn | starts the next turn | choice |
+| `pre-compact` turn | yes | no | the turn writes files |
+| Idle session | wakes while turns without a message are left | compacts a large context and closes | choice |
+
 Each chat or topic has one session, recorded in the `AiSession` table, and the
 guest messages of a chat share one. The sessions of the private chat of
 `USER_ID` with the bot run in `AI_CWD` by default, and those of another chat run in
