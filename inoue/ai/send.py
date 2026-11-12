@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
-from telegram.constants import MessageLimit, ReactionEmoji
+from telegram import Dice
+from telegram.constants import DiceEmoji, MessageLimit, ReactionEmoji
 
 from bot import (
     UPLOAD_LIMIT,
@@ -43,6 +44,7 @@ class SendArgs(TypedDict):
     message_id: NotRequired[int]
     sticker: NotRequired[str]
     markdown: NotRequired[str]
+    dice: NotRequired[str]
     text: NotRequired[str]
 
 
@@ -60,6 +62,9 @@ WIDGET_GUIDE = Path('inoue/ai/widget.md').resolve()
 
 # Sends the media of a send call with its caption.
 type Deliver = Callable[[Mapping[str, object], MediaPayload, str | None], Awaitable[Message | None]]
+# Sends the text of a send call, which is the markdown of a rich message or the
+# emoji of a dice.
+type TextSender = Callable[[Mapping[str, object], str], Awaitable[Message | None]]
 # Sends the widget of a send call with its HTML, its chat data, its caption and
 # its `on_request`.
 type WidgetSender = Callable[
@@ -87,7 +92,8 @@ def send_tool(
     history: History | None,
     allowed: Callable[[], bool],
     deliver: Deliver,
-    rich: Callable[[Mapping[str, object], str], Awaitable[Message | None]],
+    rich: TextSender,
+    dice: TextSender,
     widget: WidgetSender | None,
 ) -> SdkMcpTool[WidgetSendArgs]:
     '''The send tool, which also sends a widget through `widget` unless it is
@@ -121,21 +127,21 @@ def send_tool(
 
     description = (
         'Send one of these to the chat: a file on the host by its `path`; the media of a message '
-        'by its `message_id`; a sticker that '
-        'the stickers tool shows, as `<pack>/<number>`; or a rich message in `markdown`, which '
+        'by its `message_id`; a sticker that the stickers tool shows, as `<pack>/<number>`; a '
+        '`dice` that Telegram rolls, by its emoji; or a rich message in `markdown`, which '
         'Telegram shows formatted. A WebP file is sent as a sticker. Telegram reads GitHub '
         'Flavored Markdown with `||spoiler||`, `==marked text==` and `$formula$`, so escape a '
         'literal dollar sign as `\\$`. A `path` other than a WebP file takes an optional `text` '
         f'beside it as its caption, of at most {MessageLimit.CAPTION_LENGTH} characters.'
     )
-    forms = '`path`, `message_id`, `sticker` and `markdown`'
+    forms = '`path`, `message_id`, `sticker`, `dice` and `markdown`'
     if widget is not None:
         description += (
             ' Or send a widget embedded inside the message, by `widget`: the HTML file at '
             '`path` with the optional `data` and `on_request`, and an optional `text` beside '
             f'`widget` as its caption. Read {tilde(WIDGET_GUIDE)} for how to write one.'
         )
-        forms = '`path`, `message_id`, `sticker`, `markdown` and `widget`'
+        forms = '`path`, `message_id`, `sticker`, `dice`, `markdown` and `widget`'
 
     @tool('send', description, SendArgs if widget is None else WidgetSendArgs)
     async def send(args: WidgetSendArgs) -> ToolResult:
@@ -150,11 +156,19 @@ def send_tool(
                     return error('A sticker takes no `text`.')
                 sent = await deliver(args, m, caption)
             case {'message_id': int(id)} if len(args) == 1 and history is not None:
-                sent = await deliver(args, await history.payload(id), None)
+                match await history.payload(id):
+                    case Dice(emoji=emoji):
+                        sent = await dice(args, emoji)
+                    case m:
+                        sent = await deliver(args, m, None)
             case {'message_id': int()} if len(args) == 1:
                 return error('This chat has no history to read.')
             case {'sticker': str(address)} if len(args) == 1:
                 sent = await deliver(args, await packs.sticker(address), None)
+            case {'dice': str(emoji)} if len(args) == 1:
+                if emoji not in DiceEmoji:
+                    return error(f'Telegram rolls only these emoji: {" ".join(DiceEmoji)}')
+                sent = await dice(args, emoji)
             case {'markdown': str(markdown)} if len(args) == 1:
                 sent = await rich(args, markdown)
             case {'widget': {'path': str(name)} as w} if (

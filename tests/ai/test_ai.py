@@ -251,8 +251,8 @@ class FakeClient:
 def fake_options(*args: object) -> ClaudeAgentOptions:
     '''Options with the PreCompact hook that runs ahead of a compaction, and the
     hook that runs after a tool call.'''
-    before = cast('Callable[[], Awaitable[None]]', args[13])
-    after_tool = cast('HookCallback', args[15])
+    before = cast('Callable[[], Awaitable[None]]', args[14])
+    after_tool = cast('HookCallback', args[16])
     return ClaudeAgentOptions(
         hooks={
             'PreCompact': [ai._compaction_hook(before)],
@@ -639,6 +639,7 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
         _allowed: object,
         _send: object,
         _rich: object,
+        _dice: object,
         _widget: object,
         react: object,
         *_: object,
@@ -942,6 +943,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         shell_allowed: Callable[[], bool],
         _attach: object,
         _rich: object,
+        _dice: object,
         _widget: object,
         _react: object,
         _known: object,
@@ -1000,6 +1002,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _allowed: object,
         _attach: object,
         _rich: object,
+        _dice: object,
         _widget: object,
         _react: object,
         _known: object,
@@ -1037,6 +1040,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _allowed: object,
         send: Deliver,
         _rich: object,
+        _dice: object,
         _widget: object,
         _react: object,
         _known: object,
@@ -1206,6 +1210,40 @@ async def test_media_that_a_reply_cannot_take_fails_the_send():
     with pytest.raises(ValueError, match='one inline message'):
         await reply.send(args, STICKER, None)
     assert rs.output == []
+
+
+async def test_a_dice_follows_the_texts_before_it_and_replies_through_the_responder():
+    rs, msg = guest('a')
+    rs.handle.message = message = MagicMock(name='message')
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
+    args = {'dice': '🎲'}
+    call = asyncio.ensure_future(reply.send_dice(args, '🎲'))
+    await asyncio.sleep(0)
+    assert rs.dice == []
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await call is message
+    assert rs.dice == ['🎲']
+
+
+async def test_a_dice_that_a_reply_cannot_take_fails_the_send():
+    rs, msg = guest('a')
+    rs.dice = None
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
+    args = {'dice': '🎲'}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    with pytest.raises(ValueError, match='one inline message'):
+        await reply.send_dice(args, '🎲')
+
+
+async def test_a_dice_of_a_turn_without_a_message_goes_to_its_topic(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(ai.bot, 'send_dice', send := AsyncMock(return_value=MagicMock()))
+    reply = ai.Reply(CHAT_ID, 5, None)
+    args = {'dice': '🎲'}
+    await reply.see(AssistantMessage([ToolUseBlock('1', ai.SEND_TOOL, args)], 'model'))
+    assert await reply.send_dice(args, '🎲') is send.return_value
+    send.assert_awaited_once_with(CHAT_ID, emoji='🎲', message_thread_id=5, reply_parameters=None)
 
 
 async def test_a_rich_message_follows_the_texts_before_it_and_replies_through_the_responder():
@@ -1401,6 +1439,7 @@ def test_every_turn_has_the_same_tools():
         lambda: False,
         AsyncMock(),
         AsyncMock(),
+        AsyncMock(),
         None,
         AsyncMock(),
         AsyncMock(),
@@ -1446,6 +1485,7 @@ async def test_every_compaction_summarizes_the_chat():
         lambda: False,
         AsyncMock(),
         AsyncMock(),
+        AsyncMock(),
         None,
         AsyncMock(),
         AsyncMock(),
@@ -1472,7 +1512,7 @@ async def test_only_a_session_of_the_private_chat_is_an_agent(
     agents: list[object] = []
 
     def options(*args: object):
-        agents.append(args[14])
+        agents.append(args[15])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
@@ -2133,7 +2173,7 @@ async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts
     private: list[list[str]] = []
 
     def options(*args: object) -> ClaudeAgentOptions:
-        private.append([t.name for t in cast('list[SdkMcpTool]', args[12])])
+        private.append([t.name for t in cast('list[SdkMcpTool]', args[13])])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
@@ -2150,7 +2190,7 @@ async def test_only_the_private_chat_sends_widgets(
     widgets: list[bool] = []
 
     def options(*args: object) -> ClaudeAgentOptions:
-        widgets.append(args[8] is not None)
+        widgets.append(args[9] is not None)
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
@@ -3130,7 +3170,7 @@ def private_tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, SdkMcpTool]:
     tools: dict[str, SdkMcpTool] = {}
 
     def options(*args: object) -> ClaudeAgentOptions:
-        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[12]))
+        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[13]))
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
@@ -3959,8 +3999,8 @@ def reacts(
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]] = {}
 
     def options(*args: object) -> ClaudeAgentOptions:
-        reacts[cast('int', args[14])] = cast(
-            'Callable[[int | None, str | None], Awaitable[None]]', args[9]
+        reacts[cast('int', args[15])] = cast(
+            'Callable[[int | None, str | None], Awaitable[None]]', args[10]
         )
         return fake_options(*args)
 

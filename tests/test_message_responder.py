@@ -6,7 +6,7 @@ from telegram import Message, ReplyParameters
 from telegram.constants import ChatType
 from telegram.error import BadRequest
 
-from bot import PhotoPayload, payload, rich, widget
+from bot import PhotoPayload, message_responder, payload, rich, widget
 from bot.message_responder import MessageResponder
 
 
@@ -37,6 +37,26 @@ async def test_a_media_reply_quotes_the_wrapped_message_or_the_one_given(
 
 
 @pytest.mark.parametrize(('topic', 'thread'), [(False, None), (True, 4)])
+async def test_a_dice_reply_quotes_the_wrapped_message_in_its_topic(
+    monkeypatch: pytest.MonkeyPatch, topic: bool, thread: int | None
+):
+    m = message()
+    m.is_topic_message = topic
+    m.message_thread_id = 4
+    sent = MagicMock(spec=Message, chat_id=1, message_id=11)
+    monkeypatch.setattr(message_responder.bot, 'send_dice', send := AsyncMock(return_value=sent))
+    rs = MessageResponder(m)
+    assert rs.takes_dice()
+    assert (await rs.reply_dice('🎲')).get_message() is sent
+    send.assert_awaited_once_with(
+        1,
+        emoji='🎲',
+        message_thread_id=thread,
+        reply_parameters=ReplyParameters(10, allow_sending_without_reply=True),
+    )
+
+
+@pytest.mark.parametrize(('topic', 'thread'), [(True, 4), (False, None)])
 async def test_a_rich_reply_quotes_the_wrapped_message_in_its_topic(
     monkeypatch: pytest.MonkeyPatch, topic: bool, thread: int | None
 ):

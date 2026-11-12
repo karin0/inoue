@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from PIL import Image, ImageColor
-from telegram import Message, Sticker, StickerSet
+from telegram import Dice, Message, Sticker, StickerSet
 from telegram.error import BadRequest
 from telethon.tl.types import InputPeerUser
 
@@ -741,7 +741,9 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     respond(m := message(2, sender=BOT, sticker=STICKER))
     (tmp_path / 'a.webp').write_bytes(b'webp')
     deliver = AsyncMock(return_value=Message.de_json(m, None))
-    tool = send_tool(str(tmp_path), USER_ID, None, lambda: False, deliver, AsyncMock(), None)
+    tool = send_tool(
+        str(tmp_path), USER_ID, None, lambda: False, deliver, AsyncMock(), AsyncMock(), None
+    )
     result = await tool.handler({'path': 'a.webp'})
     described = json.loads(result['content'][0]['text'])
     assert await read({}, known=holding(described)) == [{'id': 2}]
@@ -823,6 +825,7 @@ async def test_the_media_of_a_message_is_sent_again_by_its_file_id(
     receive(message(1) | extra)
     media = await history.Record(USER_ID, 0, None).payload(1)
     assert type(media) is kind
+    assert not isinstance(media, Dice)
     assert media.content == file_id
 
 
@@ -832,6 +835,11 @@ async def test_a_sticker_is_sent_again_with_its_pack_and_its_unique_id():
     assert isinstance(media, StickerPayload)
     assert isinstance(s := media.content, Sticker)
     assert (s.file_id, s.file_unique_id, s.set_name) == ('s', 's', 'cats_by_bot')
+
+
+async def test_the_dice_of_a_message_is_rolled_again():
+    receive(message(1) | {'dice': {'emoji': '🎯', 'value': 6}})
+    assert await history.Record(USER_ID, 0, None).payload(1) == Dice(6, '🎯')
 
 
 async def test_only_media_that_the_bot_api_sends_by_its_file_id_is_sent_again():

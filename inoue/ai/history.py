@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import tool
 from telegram import (
+    Dice,
     Document,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -353,8 +354,11 @@ class Record:
             raise ValueError(f'The original author of message {message_id} is hidden.')
         return await mtproto.entity(id, username)
 
-    async def payload(self, message_id: int) -> MediaPayload:
-        if (a := attachment(self._message(message_id))) is None:
+    async def payload(self, message_id: int) -> MediaPayload | Dice:
+        m = self._message(message_id)
+        if m.dice is not None:
+            return m.dice
+        if (a := attachment(m)) is None:
             raise ValueError(f'Message {message_id} has no media.')
         kind, f = a
         # A sticker keeps its pack and its unique id, which the stickers tool reads.

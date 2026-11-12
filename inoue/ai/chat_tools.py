@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
     from claude_agent_sdk import SdkMcpTool
+    from telegram import Dice
 
     from bot import MediaPayload
 
@@ -99,8 +100,9 @@ class History(Protocol):
         the turn answers, so a turn reads none of its own replies.'''
         ...
 
-    def payload(self, message_id: int) -> Awaitable[MediaPayload]:
-        '''The media of a message, which the send tool sends again.'''
+    def payload(self, message_id: int) -> Awaitable[MediaPayload | Dice]:
+        '''The media of a message, which the send tool sends again, or its
+        dice, which the send tool rolls again.'''
         ...
 
 

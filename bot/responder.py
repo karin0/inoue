@@ -114,6 +114,15 @@ class Responder(Protocol):
         `html` holds. Only a responder that `takes_rich` does.'''
         raise TypeError(f'Cannot reply with a rich message: {self}')
 
+    def takes_dice(self) -> bool:
+        '''Whether a reply can be a dice.'''
+        return False
+
+    def reply_dice(self, emoji: str) -> Awaitable[EditHandle]:
+        '''Replies with a dice of `emoji`, whose value Telegram rolls. Only a
+        responder that `takes_dice` does.'''
+        raise TypeError(f'Cannot reply with a dice: {self}')
+
     def takes_widget(self) -> bool:
         '''Whether a reply can be a widget.'''
         return False

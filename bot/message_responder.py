@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, Literal, cast
 
-from telegram import InlineKeyboardMarkup, Message
+from telegram import InlineKeyboardMarkup, Message, ReplyParameters
 from telegram.constants import ChatType
 from telegram.error import BadRequest
 
@@ -325,6 +325,19 @@ class MessageResponder(Responder):
             html=html,
             message_thread_id=m.message_thread_id if m.is_topic_message else None,
             reply_to=m.message_id,
+        )
+        return MessageEditHandle.from_message(sent)
+
+    def takes_dice(self) -> bool:
+        return True
+
+    async def reply_dice(self, emoji: str) -> MessageEditHandle:
+        m = self.msg
+        sent = await bot.send_dice(
+            m.chat_id,
+            emoji=emoji,
+            message_thread_id=m.message_thread_id if m.is_topic_message else None,
+            reply_parameters=ReplyParameters(m.message_id, allow_sending_without_reply=True),
         )
         return MessageEditHandle.from_message(sent)
 

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from PIL import Image
+from telegram import Dice
 from telegram.error import BadRequest
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.users import GetFullUserRequest
@@ -25,6 +26,7 @@ from telethon.tl.types import (
     InputUser,
     MessageActionChatEditTitle,
     MessageActionGroupCallScheduled,
+    MessageMediaDice,
     MessageMediaGeo,
     MessageMediaWebPage,
     MessageReplyHeader,
@@ -48,6 +50,7 @@ from telethon.tl.types import (
 from telethon.tl.types.messages import WebPagePreview
 from telethon.tl.types.users import UserFull as UserFullResult
 
+from bot import StickerPayload
 from inoue.ai import chat_tools, mtproto, packs
 from inoue.ai.known import Known
 from inoue.db import db
@@ -709,6 +712,7 @@ def sticker_message(id: int, sticker_set: object) -> MagicMock:
         photo=None,
         gif=None,
         sticker=MagicMock(id=id),
+        dice=None,
         file=MagicMock(mime_type='image/webp', sticker_set=sticker_set, emoji='🥰'),
         action=None,
         rich_message=None,
@@ -786,12 +790,20 @@ async def test_a_sticker_of_a_pack_is_sent_as_the_bot_api_sees_it(monkeypatch: p
     monkeypatch.setattr(mtproto.bot, 'get_sticker_set', get)
     reader = sticker_reader(sticker_message(4, CATS), sticker_message(5, CATS))
     media = await reader.chat(42).payload(5)
+    assert isinstance(media, StickerPayload)
     assert media.content is stickers[1]
     get.assert_awaited_once_with('cats_by_bot')
 
 
+async def test_a_dice_is_rolled_again_from_a_chat_over_mtproto():
+    reader = sticker_reader(MagicMock(dice=MessageMediaDice(value=3, emoticon='🎳')))
+    assert await reader.chat(42).payload(4) == Dice(3, '🎳')
+
+
 async def test_only_a_sticker_of_a_pack_is_sent_again_from_a_chat_over_mtproto():
-    reader = sticker_reader(sticker_message(4, InputStickerSetEmpty()), MagicMock(sticker=None))
+    reader = sticker_reader(
+        sticker_message(4, InputStickerSetEmpty()), MagicMock(sticker=None, dice=None)
+    )
     for id in (4, 5):
         with pytest.raises(ValueError, match=f'Message {id} has no sticker of a pack'):
             await reader.chat(42).payload(id)

@@ -117,7 +117,17 @@ class FakeResponder(Responder):
     and each widget in `widgets` as its html, its data and whether it allows
     queries, which is None when replies cannot be widgets.'''
 
-    __slots__ = ('_msg', 'replies', 'quotes', 'output', 'handle', 'takes', 'rich', 'widgets')
+    __slots__ = (
+        '_msg',
+        'replies',
+        'quotes',
+        'output',
+        'handle',
+        'takes',
+        'rich',
+        'dice',
+        'widgets',
+    )
 
     def __init__(self, text: str = '', *, message_id: int | None = None):
         super().__init__()
@@ -138,6 +148,7 @@ class FakeResponder(Responder):
         self.handle = FakeEditHandle(self.get_message_key(), self)
         self.takes = True
         self.rich: list[str] | None = []
+        self.dice: list[str] | None = []
         self.widgets: list[tuple[str, str | None, str | None, bool]] | None = None
 
     async def reply(
@@ -168,6 +179,14 @@ class FakeResponder(Responder):
         assert self.rich is not None
         self.rich.append(text)
         self.handle.rich.append((text, html))
+        return self.handle
+
+    def takes_dice(self) -> bool:
+        return self.dice is not None
+
+    async def reply_dice(self, emoji: str) -> FakeEditHandle:
+        assert self.dice is not None
+        self.dice.append(emoji)
         return self.handle
 
     def takes_widget(self) -> bool:

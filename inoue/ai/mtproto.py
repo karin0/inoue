@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import tool
+from telegram import Dice
 from telethon import TelegramClient
 from telethon.tl.custom.file import File
 from telethon.tl.functions.channels import GetFullChannelRequest
@@ -420,8 +421,10 @@ class MtprotoChat:
             raise ValueError(f'The original author of message {message_id} is hidden.')
         return peer
 
-    async def payload(self, message_id: int) -> StickerPayload[Sticker]:
+    async def payload(self, message_id: int) -> StickerPayload[Sticker] | Dice:
         m = await self._message(message_id)
+        if (d := m.dice) is not None:
+            return Dice(d.value, d.emoticon)
         # Telegram identifies other media by the account that reads it, and
         # these differ between MTProto and the Bot API.
         if (doc := m.sticker) is None or (s := _sticker_set(m)) is None:
