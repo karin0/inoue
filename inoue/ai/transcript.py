@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import HookMatcher, tool
 
+from . import shell
 from .chat_tools import SERVER, Fields, ToolResult
 
 if TYPE_CHECKING:
@@ -41,6 +42,17 @@ def _blocks(entry: dict) -> Iterator[tuple[str, str]]:
             # The messages that joined a turn after a tool call.
             for text in texts:
                 yield 'prompt', text
+            return
+        case {
+            'type': 'attachment',
+            'attachment': {
+                'type': 'hook_system_message',
+                'content': str(text),
+                'hookName': str(hook),
+            },
+        } if hook.endswith(f':{shell.TOOLS[0]}'):
+            # The calls that a shell command made.
+            yield 'tool_use', text
             return
         case {'type': 'user' | 'assistant' as role, 'message': {'content': content}}:
             pass
@@ -94,10 +106,10 @@ def search(path: Path, pattern: re.Pattern[str], context: int) -> list[Fields]:
 
 class Transcript:
     '''The transcript of the session `session_id`. The CLI tells a hook the path
-    of the transcript, so a hook on the tool records it before the tool runs. A
-    fork of the session reports the path of its own transcript, which the CLI
-    keeps in the same directory, since every session of a working directory
-    shares one.'''
+    of the transcript, so a hook records it before the tool runs, or before the
+    shell command that calls the tool. A fork of the session reports the path of
+    its own transcript, which the CLI keeps in the same directory, since every
+    session of a working directory shares one.'''
 
     __slots__ = ('_name', '_path')
 
@@ -112,7 +124,7 @@ class Transcript:
             self._path = Path(input['transcript_path']).with_name(self._name)
             return {}
 
-        return HookMatcher(matcher=TOOL, hooks=[record])
+        return HookMatcher(matcher='|'.join((TOOL, *shell.TOOLS)), hooks=[record])
 
     def tool(self) -> SdkMcpTool[TranscriptArgs]:
         @tool(
@@ -126,7 +138,7 @@ class Transcript:
             TranscriptArgs,
         )
         async def transcript(args: TranscriptArgs) -> ToolResult:
-            # The hook on this tool ran before it.
+            # The hook ran before this call, or before the shell command that makes it.
             assert self._path is not None
             try:
                 pattern = re.compile(args['pattern'])

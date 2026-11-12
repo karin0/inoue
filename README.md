@@ -221,7 +221,7 @@ a request needs no turn.
 Through `inoue/ai/transcript.py`, they search the session's own transcript,
 which keeps the tool results that a compaction leaves out of the context. The
 CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
-records its directory, which every session of one working directory shares, and
+and on the shell tool records its directory, which every session of one working directory shares, and
 a fork of the session searches the session's transcript. The `AiStickerPack` table keeps the packs that Claude saves for
 every chat, and `AiStickerNote` keeps the notes that Claude writes about a sticker
 by the sticker's unique id and pack, which the stickers tool searches or lists for a pack.
@@ -396,6 +396,23 @@ exits. A command finds the ID of its session, which `claude --resume` takes, in
 `INOUE_SESSION_ID`, and in the private chat of `USER_ID` the id of its agent in
 `INOUE_AGENT_ID`, so a tool such as a GitHub client can record which session
 ran it and which agent the tell tool can reach.
+
+A command also calls the session's other tools of inoue with `inoue <tool>`,
+which takes the arguments as a JSON object on its stdin or as its second
+argument, so a script passes a tool what it computes, such as the new data of
+a widget, and Claude writes only the script. The description of the shell tool
+gives only the command, whose `--help` describes the rest, since few commands
+call a tool. `inoue/ai/tool_socket.py` serves the calls on a Unix socket in a
+temporary directory that lasts as long as the command, and reaches each tool
+through the session's MCP server like Claude Code, so a call checks its
+arguments and counts against the turn in the same way. Claude Code records
+only the command and its output, so a PostToolUse hook on the shell tool
+returns a line for each call, with the tool and the start of its arguments and
+of its result, as its `systemMessage`. The CLI writes that text to the
+transcript and leaves it out of the context, so the transcript tool finds the
+calls while Claude reads only what the command printed. Claude Code's own
+tools, such as the web search, run inside the CLI, where a command cannot call
+them.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session also

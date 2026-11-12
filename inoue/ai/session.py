@@ -383,17 +383,23 @@ def _options(
         chat_tools.append(react_tool(chat_id, react, agents=agent is not None))
     transcript = Transcript(session_id)
     agent_ids = None if agent is None else functools.partial(agent_id, agent)
-    hosted: dict[str, list[Tool]] = {
-        shell.SERVER: [shell.shell_tool(cwd, chat_id, session_id, agent_ids, shell_allowed)],
-        SERVER: [
+    chat = create_sdk_mcp_server(
+        SERVER,
+        tools=[
             *chat_tools,
             send_tool(cwd, chat_id, history, shell_allowed, send, rich, widget),
             stickers_tool(CWD, history, agent),
             transcript.tool(),
         ],
-    }
+    )
+    calls: list[str] = []
+    shell_tool = shell.shell_tool(
+        cwd, chat_id, session_id, agent_ids, shell_allowed, chat['instance'], calls
+    )
+    calls_hook = shell.calls_hook(calls)
     servers: dict[str, McpServerConfig] = {
-        name: create_sdk_mcp_server(name, tools=ts) for name, ts in hosted.items()
+        shell.SERVER: create_sdk_mcp_server(shell.SERVER, tools=[shell_tool]),
+        SERVER: chat,
     }
     tools = ['WebSearch', 'WebFetch', 'Read', *shell.FILE_TOOLS]
     return dataclasses.replace(
@@ -408,8 +414,8 @@ def _options(
             'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
             'PreCompact': [_compaction_hook(before_compaction)],
             # The CLI reports a failed tool call as an event of its own.
-            'PostToolUse': [HookMatcher(hooks=[after_tool])],
-            'PostToolUseFailure': [HookMatcher(hooks=[after_tool])],
+            'PostToolUse': [HookMatcher(hooks=[after_tool]), calls_hook],
+            'PostToolUseFailure': [HookMatcher(hooks=[after_tool]), calls_hook],
         },
         # The CLI writes a tool result twice in one line of its output, and an
         # image in it as base64.

@@ -2,18 +2,31 @@ import asyncio
 import os
 import re
 
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 from unittest.mock import MagicMock
 
 import pytest
 
-from inoue.ai import shell
+from claude_agent_sdk import create_sdk_mcp_server, tool
+
+from inoue.ai import shell, tool_socket
+from inoue.ai.chat_tools import image
+from inoue.env import ME_LOWER
 from inoue.text import tilde
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from claude_agent_sdk import HookContext, HookInput, HookJSONOutput, SdkMcpTool
+    from mcp.server import Server
 
-    from claude_agent_sdk import HookInput, HookJSONOutput
+
+class EchoArgs(TypedDict):
+    text: NotRequired[str]
+
+
+def server(*tools: SdkMcpTool[Any]) -> Server[Any]:
+    return create_sdk_mcp_server('telegram', tools=list(tools))['instance']
+
 
 # CI has no systemd user instance, so the command runs without a scope and the
 # test records which scopes inoue stops.
@@ -76,7 +89,7 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
     stopped: list[str], tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
     allowed = False
-    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: allowed)
+    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: allowed, server(), [])
     refused = await tool.handler({'command': 'touch x'})
     assert refused['is_error']
     assert not (tmp_path / 'x').exists()
@@ -93,7 +106,7 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
 
 async def test_each_command_starts_in_the_directory_that_the_tool_names(tmp_path: Path):
     (tmp_path / 'a').mkdir()
-    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: True)
+    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: True, server(), [])
     assert f'in a new shell in {tilde(str(tmp_path))},' in tool.description
     await tool.handler({'command': 'cd a'})
     result = await tool.handler({'command': 'pwd'})
@@ -102,7 +115,7 @@ async def test_each_command_starts_in_the_directory_that_the_tool_names(tmp_path
 
 @pytest.mark.parametrize('secs', [0, shell.MAX_SECS + 1])
 async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs: int):
-    tool = shell.shell_tool('/', 42, 'sid', None, lambda: True)
+    tool = shell.shell_tool('/', 42, 'sid', None, lambda: True, server(), [])
     assert (await tool.handler({'command': 'true', 'timeout': secs}))['is_error']
     assert stopped == []
 
@@ -112,12 +125,152 @@ async def test_a_command_sees_the_ids_of_its_session_and_its_agent_at_its_start_
 ):
     monkeypatch.setattr(shell, 'AI_ENV', {'GIT_CONFIG_GLOBAL': '/app/gitconfig'})
     ids = iter(('topic-7', 'claw'))
-    tool = shell.shell_tool('/', 42, 'sid', lambda: next(ids), lambda: True)
-    bare = shell.shell_tool('/', 42, 'sid', None, lambda: True)
+    tool = shell.shell_tool('/', 42, 'sid', lambda: next(ids), lambda: True, server(), [])
+    bare = shell.shell_tool('/', 42, 'sid', None, lambda: True, server(), [])
     command = 'echo "$INOUE_SESSION_ID ${INOUE_AGENT_ID-unset} $GIT_CONFIG_GLOBAL"'
     for t, shown in ((tool, 'topic-7'), (tool, 'claw'), (bare, 'unset')):
         out = await t.handler({'command': command})
-        assert out['content'][0]['text'] == f'sid {shown} /app/gitconfig\n\n[exit status 0]'
+        assert (
+            out['content'][0]['text'] == f'sid {shown} /app/gitconfig\n\n[exit status 0]'
+        )
+
+
+def calling(*tools: SdkMcpTool[Any], calls: list[str] | None = None) -> SdkMcpTool[shell.ShellArgs]:
+    made: list[str] = [] if calls is None else calls
+    return shell.shell_tool('/', 42, 'sid', None, lambda: True, server(*tools), made)
+
+
+async def reported(calls: list[str]) -> str | None:
+    '''The text that the hook of `calls` writes to the transcript.'''
+    [report] = shell.calls_hook(calls).hooks
+    out = await report(cast('HookInput', {}), None, cast('HookContext', {}))
+    return cast('dict[str, str]', out).get('systemMessage')
+
+
+async def output(tool: SdkMcpTool[shell.ShellArgs], command: str) -> str:
+    return (await tool.handler({'command': command}))['content'][0]['text']
+
+
+@tool('echo', 'Echo.', EchoArgs)
+async def echo(args: EchoArgs) -> dict[str, Any]:
+    if (text := args.get('text')) == 'bad':
+        raise ValueError('The text is bad.')
+    return {'content': [{'type': 'text', 'text': f'got {text}'}]}
+
+
+async def test_a_command_calls_a_tool_with_the_arguments_on_its_stdin(
+    stopped: list[str], caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level('INFO', logger=ME_LOWER)
+    calls: list[str] = []
+    shown = await output(
+        calling(echo, calls=calls),
+        '''echo '{"text": "喵"}' | inoue echo | tr a-z A-Z; inoue echo''',
+    )
+    assert shown == 'GOT 喵\ngot None\n\n[exit status 0]'
+    lines = '[inoue echo {"text": "喵"}: "got 喵"]\n[inoue echo {}: "got None"]'
+    assert caplog.messages[-1].endswith(f'\n{lines}')
+    # The hook moves the calls to the transcript once.
+    assert await reported(calls) == lines
+    assert await reported(calls) is None
+
+
+def test_the_hook_of_the_calls_runs_only_after_the_shell_tool():
+    matcher = shell.calls_hook([]).matcher or ''
+    assert re.fullmatch(matcher, 'mcp__host__shell')
+    assert not re.fullmatch(matcher, 'mcp__telegram__chat')
+
+
+async def test_the_hook_cuts_the_arguments_and_the_result_of_a_call(stopped: list[str]):
+    n = tool_socket.SHOWN_CHARS
+    text = 'a' * (n + 50)
+    calls: list[str] = []
+    command = f'''echo '{{"text": "{text}"}}' | inoue echo >/dev/null'''
+    assert await output(calling(echo, calls=calls), command) == '\n[exit status 0]'
+    arguments, result = f'{{"text": "{text}"}}'[:n], f'"got {text}"'[:n]
+    assert calls == [f'[inoue echo {arguments}…: {result}…]']
+
+
+async def test_a_command_passes_the_arguments_of_a_call_on_its_command_line(stopped: list[str]):
+    calls: list[str] = []
+    shown = await output(
+        calling(echo, calls=calls), '''echo ignored | inoue echo '{"text": "喵"}' '''
+    )
+    assert shown == 'got 喵\n\n[exit status 0]'
+    assert calls == ['[inoue echo {"text": "喵"}: "got 喵"]']
+
+
+async def test_the_command_describes_its_usage(stopped: list[str]):
+    calls: list[str] = []
+    tool = calling(echo, calls=calls)
+    assert (
+        '`inoue <tool>` in the command calls your `mcp__telegram__<tool>` tool.' in tool.description
+    )
+    shown = await output(tool, 'inoue --help')
+    assert shown.startswith('usage: inoue [-h] tool [arguments]\n')
+    assert 'read from stdin by default' in shown
+    assert 'usage: inoue [-h] tool' in await output(tool, 'inoue echo {} {} 2>&1')
+    assert calls == []
+
+
+async def test_a_failed_call_prints_to_stderr_and_exits_with_1(stopped: list[str]):
+    calls: list[str] = []
+    tool = calling(echo, calls=calls)
+    for arguments, error in (
+        ('{"text": "bad"}', 'The text is bad.'),
+        ('{"text": 1}', "Input validation error: 1 is not of type 'string'"),
+        ('[]', 'The arguments must be a JSON object.'),
+    ):
+        command = f"echo '{arguments}' | inoue echo 2>&1 >/dev/null"
+        assert await output(tool, command) == f'{error}\n\n[exit status 1]'
+    assert await output(tool, 'inoue shell 2>&1') == "Tool 'shell' not found\n\n[exit status 1]"
+    assert calls[:2] == [
+        '[inoue echo {"text": "bad"} failed: "The text is bad."]',
+        '''[inoue echo {"text": 1} failed: "Input validation error: 1 is not of type 'string'"]''',
+    ]
+
+
+async def test_a_call_saves_each_image_of_its_result_as_a_file(stopped: list[str]):
+    @tool('draw', 'Draw.', {})
+    async def draw(_args: dict[str, Any]) -> dict[str, Any]:
+        return image(b'pixels', 'image/png')
+
+    calls: list[str] = []
+    path, status = (await output(calling(draw, calls=calls), 'inoue draw')).split('\n\n')
+    assert calls == ['[inoue draw {}: "image"]']
+    try:
+        assert path.endswith('.png')
+        assert Path(path).read_bytes() == b'pixels'
+        assert status == '[exit status 0]'
+    finally:
+        Path(path).unlink()
+
+
+async def test_a_call_ends_with_the_command_that_made_it(stopped: list[str]):
+    ended = asyncio.Event()
+
+    @tool('wait', 'Wait.', {})
+    async def wait(_args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            await asyncio.sleep(30)
+        finally:
+            ended.set()
+        return {'content': []}
+
+    calls: list[str] = []
+    shown = await output(calling(wait, calls=calls), 'timeout 0.5 inoue wait')
+    assert shown == '\n[exit status 124]'
+    assert calls == ['[inoue wait {} cancelled]']
+    assert ended.is_set()
+
+
+async def test_the_command_that_calls_tools_lasts_only_as_long_as_its_shell_command(
+    stopped: list[str],
+):
+    tool = calling(echo)
+    directory = Path((await output(tool, 'dirname "$(command -v inoue)"')).split('\n')[0])
+    assert directory.is_absolute()
+    assert not directory.exists()
 
 
 @pytest.mark.parametrize('name', shell.FILE_TOOLS)

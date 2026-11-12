@@ -267,8 +267,9 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
     `config_dir`, where `CLAUDE_CONFIG_DIR` points. Each entry is a `user` or
     an `assistant` message with its content, or with a mapping of its fields
     besides the role, `COMPACT`, which starts a new context with a summary as
-    a compaction does, or `added` with the context that a hook added after the
-    entry before it.'''
+    a compaction does, `added` with the context that a hook added after the
+    entry before it, or `called` with the calls that the hook of the shell tool
+    reported after it.'''
     project = config_dir / 'projects' / re.sub(r'[^a-zA-Z0-9]', '-', os.path.realpath(cwd))
     project.mkdir(parents=True, exist_ok=True)
     lines: list[dict[str, object]] = []
@@ -294,6 +295,23 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
                     'message': {'role': 'user', 'content': 'This session is being continued.'},
                 }
             )
+            continue
+        if kind == 'called':
+            lines.append(
+                {
+                    'type': 'attachment',
+                    'uuid': (u := str(uuid.uuid4())),
+                    'parentUuid': parent,
+                    'sessionId': session_id,
+                    'attachment': {
+                        'type': 'hook_system_message',
+                        'content': content,
+                        'hookName': 'PostToolUse:mcp__host__shell',
+                        'hookEvent': 'PostToolUse',
+                    },
+                }
+            )
+            parent = u
             continue
         if kind == 'added':
             lines.append(

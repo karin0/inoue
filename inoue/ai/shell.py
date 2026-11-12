@@ -13,6 +13,8 @@ from inoue.env import AI_ENV, ME_LOWER
 from inoue.log import log
 from inoue.text import tilde
 
+from . import tool_socket
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
         HookJSONOutput,
         SdkMcpTool,
     )
+    from mcp.server import Server
 
 SERVER = 'host'
 TOOLS = (f'mcp__{SERVER}__shell',)
@@ -194,9 +197,12 @@ def shell_tool(
     session_id: str,
     agent: Callable[[], str] | None,
     allowed: Callable[[], bool],
+    tools: Server[Any],
+    calls: list[str],
 ) -> SdkMcpTool[ShellArgs]:
     '''The shell tool, whose commands find the id of their agent, which may change
-    between commands, through `agent`.'''
+    between commands, through `agent`, and call the tools of `tools`. `calls`
+    gets a line for each call, which `calls_hook` reports.'''
     base = {**os.environ, **AI_ENV, 'INOUE_SESSION_ID': session_id}
 
     @tool(
@@ -206,7 +212,8 @@ def shell_tool(
         f'`timeout` seconds, {DEFAULT_SECS} by default and at most {MAX_SECS}, and every '
         f'process it leaves behind is killed when it exits. {tilde(sys.executable)} is the '
         'interpreter running this bot, with its packages such as Pillow, NumPy and yt-dlp. '
-        'Install nothing into it.',
+        f'`{tool_socket.COMMAND} <tool>` in the command calls your `mcp__{tools.name}__<tool>` '
+        'tool.',
         ShellArgs,
     )
     async def shell(args: ShellArgs) -> dict[str, Any]:
@@ -220,11 +227,35 @@ def shell_tool(
             return _result(f'timeout must be between 1 and {MAX_SECS}.', error=True)
         t0 = time.monotonic()
         env = base if agent is None else {**base, 'INOUE_AGENT_ID': agent()}
-        out = await run(command, secs, cwd, env)
-        log.info('shell: %d: %s (%.1fs)\n%s', chat_id, command, time.monotonic() - t0, out)
+        made: list[str] = []
+        async with tool_socket.serving(tools, made.append) as directory:
+            path = f'{directory}{os.pathsep}{env["PATH"]}'
+            out = await run(command, secs, cwd, {**env, 'PATH': path})
+        calls.extend(made)
+        shown = '\n'.join((out, *made))
+        log.info('shell: %d: %s (%.1fs)\n%s', chat_id, command, time.monotonic() - t0, shown)
         return _result(out)
 
     return shell
+
+
+def calls_hook(calls: list[str]) -> HookMatcher:
+    '''The hook that moves `calls` to the transcript after a command of the shell
+    tool. The CLI writes the `systemMessage` of the hook to the transcript as an
+    attachment and leaves it out of the context, so the transcript tool finds
+    the calls of a command while the model reads only what the command printed.'''
+
+    async def report(
+        _input: HookInput, _tool_use_id: str | None, _context: HookContext
+    ) -> HookJSONOutput:
+        if not calls:
+            return {}
+        out = Output()
+        out.add('\n'.join(calls).encode())
+        calls.clear()
+        return {'systemMessage': out.text()}
+
+    return HookMatcher(matcher=TOOLS[0], hooks=[report])
 
 
 def file_hook(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> HookMatcher:

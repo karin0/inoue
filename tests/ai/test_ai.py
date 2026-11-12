@@ -1420,11 +1420,12 @@ def test_every_turn_has_the_same_tools():
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
     [file_hook, transcript_hook] = cast('dict', options.hooks)['PreToolUse']
     assert file_hook.matcher == 'Read|Write|Edit'
-    assert transcript_hook.matcher == 'mcp__telegram__transcript'
+    assert transcript_hook.matcher == 'mcp__telegram__transcript|mcp__host__shell'
     # The CLI reports a failed tool call as an event of its own.
     for event in ('PostToolUse', 'PostToolUseFailure'):
-        [matcher] = cast('dict', options.hooks)[event]
+        [matcher, calls] = cast('dict', options.hooks)[event]
         assert (matcher.matcher, matcher.hooks) == (None, [after_tool])
+        assert calls.matcher == 'mcp__host__shell'
     assert options.add_dirs == ['/']
     # A tool result appears twice in a line, with its image in base64.
     assert cast('int', options.max_buffer_size) > 2 * 4 * -(-ai.IMAGE_LIMIT // 3)

@@ -40,6 +40,7 @@ def entries() -> tuple[tuple[str, object], ...]:
         ('compact', None),
         ('user', '{"message": {"id": 2, "text": "and the dog"}}'),
         ('added', '{"joined": [{"message": {"id": 3, "text": "or the bird"}}]}'),
+        ('called', '[inoue edit {"message_id": 812}: "Done."]'),
     )
 
 
@@ -92,6 +93,11 @@ async def test_a_search_reads_the_messages_that_joined_a_turn(tmp_path: Path):
     assert [(e['n'], e['kind']) for e in found] == [(6, 'prompt')]
 
 
+async def test_a_search_reads_the_calls_that_a_shell_command_made(tmp_path: Path):
+    found = await search(tmp_path, {'pattern': 'inoue edit', 'context': 0})
+    assert [(e['n'], e['kind']) for e in found] == [(7, 'tool_use')]
+
+
 async def test_a_fork_without_a_transcript_searches_the_one_of_its_session(tmp_path: Path):
     found = await search(tmp_path, {'pattern': 'continued', 'context': 0}, FORK)
     assert [(e['n'], e['kind']) for e in found] == [(4, 'summary')]
@@ -108,5 +114,10 @@ async def test_a_bad_pattern_says_so(tmp_path: Path):
         await search(tmp_path, {'pattern': '('})
 
 
-def test_the_hook_runs_only_before_the_tool():
-    assert re.fullmatch(Transcript(SID).hook().matcher or '', 'mcp__telegram__transcript')
+@pytest.mark.parametrize('name', ['mcp__telegram__transcript', 'mcp__host__shell'])
+def test_the_hook_runs_before_the_tool_and_the_shell_command_that_may_call_it(name: str):
+    assert re.fullmatch(Transcript(SID).hook().matcher or '', name)
+
+
+def test_the_hook_leaves_out_every_other_tool():
+    assert not re.fullmatch(Transcript(SID).hook().matcher or '', 'mcp__telegram__chat')
