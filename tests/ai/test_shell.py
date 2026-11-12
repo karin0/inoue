@@ -20,6 +20,13 @@ if TYPE_CHECKING:
     from mcp.server import Server
 
 
+def untimed(text: str) -> str:
+    '''`text` without the seconds that its command took.'''
+    text, n = re.subn(r', \d+\.\ds\]\Z', ']', text)
+    assert n == 1
+    return text
+
+
 class EchoArgs(TypedDict):
     text: NotRequired[str]
 
@@ -46,7 +53,7 @@ def stopped(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 async def test_the_output_merges_both_streams_and_ends_with_the_status(stopped: list[str]):
     out = await shell.run('echo out; echo err >&2; exit 3', 5, '/', os.environ)
-    assert out == 'out\nerr\n\n[exit status 3]'
+    assert untimed(out) == 'out\nerr\n\n[exit status 3]'
     assert len(stopped) == 1
 
 
@@ -57,7 +64,7 @@ async def test_a_long_output_keeps_its_head_and_tail(stopped: list[str]):
     )
     head, tail = out.split('\n[8 bytes omitted]\n')
     assert head == 'a' * n
-    assert tail == 'b' * (n - 1) + 'c\n[exit status 0]'
+    assert untimed(tail) == 'b' * (n - 1) + 'c\n[exit status 0]'
 
 
 async def test_a_hung_command_times_out_and_is_stopped(
@@ -101,7 +108,7 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
     refusal, run = [r for r in caplog.records if r.getMessage().startswith('shell: 42:')]
     assert (refusal.levelname, run.levelname) == ('WARNING', 'INFO')
     assert 'touch x; echo done' in run.getMessage()
-    assert run.getMessage().endswith('done\n\n[exit status 0]')
+    assert untimed(run.getMessage()).endswith('done\n\n[exit status 0]')
 
 
 async def test_each_command_starts_in_the_directory_that_the_tool_names(tmp_path: Path):
@@ -131,7 +138,7 @@ async def test_a_command_sees_the_ids_of_its_session_and_its_agent_at_its_start_
     for t, shown in ((tool, 'topic-7'), (tool, 'claw'), (bare, 'unset')):
         out = await t.handler({'command': command})
         assert (
-            out['content'][0]['text'] == f'sid {shown} /app/gitconfig\n\n[exit status 0]'
+            untimed(out['content'][0]['text']) == f'sid {shown} /app/gitconfig\n\n[exit status 0]'
         )
 
 
@@ -148,7 +155,7 @@ async def reported(calls: list[str]) -> str | None:
 
 
 async def output(tool: SdkMcpTool[shell.ShellArgs], command: str) -> str:
-    return (await tool.handler({'command': command}))['content'][0]['text']
+    return untimed((await tool.handler({'command': command}))['content'][0]['text'])
 
 
 @tool('echo', 'Echo.', EchoArgs)
@@ -189,6 +196,11 @@ async def test_the_hook_cuts_the_arguments_and_the_result_of_a_call(stopped: lis
     assert await output(calling(echo, calls=calls), command) == '\n[exit status 0]'
     arguments, result = f'{{"text": "{text}"}}'[:n], f'"got {text}"'[:n]
     assert calls == [f'[inoue echo {arguments}…: {result}…]']
+
+
+async def test_the_output_ends_with_the_seconds_that_the_command_took(stopped: list[str]):
+    out = await shell.run('sleep 0.3', 5, '/', os.environ)
+    assert re.fullmatch(r'\n\[exit status 0, 0\.[3-9]s\]', out)
 
 
 async def test_a_command_passes_the_arguments_of_a_call_on_its_command_line(stopped: list[str]):

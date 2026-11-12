@@ -171,10 +171,11 @@ def status(code: int) -> str:
 
 async def run(command: str, secs: int, cwd: str, env: Mapping[str, str]) -> str:
     '''Runs `command` until its shell exits, and then stops every process it
-    left behind.'''
+    left behind. Returns its output, its status and the seconds that it took.'''
     out = Output()
+    t0 = time.monotonic()
     code = await _scoped(command, secs, cwd, env, None, out, None)
-    return f'{out.text()}\n[{status(code)}]'
+    return f'{out.text()}\n[{status(code)}, {time.monotonic() - t0:.1f}s]'
 
 
 async def call(
@@ -225,7 +226,6 @@ def shell_tool(
         secs = args.get('timeout', DEFAULT_SECS)
         if not 0 < secs <= MAX_SECS:
             return _result(f'timeout must be between 1 and {MAX_SECS}.', error=True)
-        t0 = time.monotonic()
         env = base if agent is None else {**base, 'INOUE_AGENT_ID': agent()}
         made: list[str] = []
         async with tool_socket.serving(tools, made.append) as directory:
@@ -233,7 +233,7 @@ def shell_tool(
             out = await run(command, secs, cwd, {**env, 'PATH': path})
         calls.extend(made)
         shown = '\n'.join((out, *made))
-        log.info('shell: %d: %s (%.1fs)\n%s', chat_id, command, time.monotonic() - t0, shown)
+        log.info('shell: %d: %s\n%s', chat_id, command, shown)
         return _result(out)
 
     return shell
