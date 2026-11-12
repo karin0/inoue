@@ -2492,8 +2492,9 @@ async def test_a_message_of_the_owner_joins_the_running_turn_after_a_tool_call(
 
 @pytest.mark.usefixtures('running')
 async def test_a_message_starts_the_next_turn_when_the_running_one_calls_no_more_tool(
-    clients: list[FakeClient],
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
     _, first = waiting('think', 1)
     await spin()
     b, second = waiting('b', 2)
@@ -2504,6 +2505,8 @@ async def test_a_message_starts_the_next_turn_when_the_running_one_calls_no_more
     assert client.texts == ['think', 'b']
     assert client.added == []
     assert answer(b) == 'answer to b'
+    # Only the message that the turn left gets the reaction.
+    react.assert_awaited_once_with(USER_ID, 2, ai.UNJOINED)
     assert ai.sessions[USER_ID, 3]._waiting == []
 
 
@@ -2522,11 +2525,15 @@ async def test_a_message_that_fails_to_join_starts_the_next_turn(
         raise OSError('disk')
 
     monkeypatch.setattr(ai.Session, '_asked', fails_once)
+    # The turn runs without the reaction that Telegram refuses.
+    react = AsyncMock(side_effect=BadRequest('REACTION_INVALID'))
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', react)
     monkeypatch.setattr(FakeClient, '_after_tool', suppressed(FakeClient._after_tool))
     FakeClient.gate.set()
     await asyncio.gather(first, second)
     assert clients[0].texts == ['a', 'b']
     assert answer(b) == 'answer to b'
+    react.assert_awaited_once_with(USER_ID, 2, ai.UNJOINED)
 
 
 def suppressed(after_tool: Callable[[FakeClient], Awaitable[None]]):

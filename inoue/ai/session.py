@@ -172,6 +172,8 @@ SILENT = '[[silent]]'
 # Telegram sends each message of an album as its own update, so a turn answers
 # an album once this time passes without another of its messages.
 ALBUM_SECS = 1
+# The reaction to a message that the turn running at its arrival did not take.
+UNJOINED = ReactionEmoji.ALIEN_MONSTER
 # A reaction waits this long for the one that replaces it.
 REACTION_SECS = 3
 
@@ -697,6 +699,15 @@ class Reply:
         self._sent = True
         await self.step('joined the running turn')
 
+    async def unjoined(self):
+        '''Marks the message of this reply as one that the turn running at its
+        arrival did not take.'''
+        assert self._answers is not None
+        try:
+            await bot.set_message_reaction(self._chat_id, self._answers, UNJOINED)
+        except TelegramError as e:
+            log.warning('ai: reaction: %s', e)
+
     async def finish(self):
         # The answer to a guest message joins every text into one message.
         if (o := self._origin) is not None and o.guest and self._texts:
@@ -954,7 +965,8 @@ class Session:
         adding the messages missed since the one that the last turn answered. An
         `ephemeral` turn runs in a copy of the session, which the session never
         resumes. A turn that runs meanwhile in the private chat of `USER_ID` may
-        take the message after a tool call, which then starts no turn.'''
+        take the message after a tool call, which then starts no turn, and a
+        reaction marks the message that such a turn left.'''
         shown = frozenset(shown)
         latest = max(shown)
 
@@ -973,11 +985,14 @@ class Session:
             async with self._lock, self._copy() as client:
                 return await turn(client)
         waiting = _Waiting(prompt, shown, reply)
+        joins = self._key[0] == USER_ID and self._now is not None
         self._waiting.append(waiting)
         try:
             async with self._lock:
                 if waiting in self._waiting:
                     self._waiting.remove(waiting)
+                    if joins:
+                        await reply.unjoined()
                     return await self._serve(turn)
                 # The turn that took the message has stored its own.
                 db.set_ai_last_message(*self._key, latest)

@@ -162,7 +162,7 @@ after it go to Claude as well. In the private chat of `USER_ID`, a message that
 arrives while a turn runs joins that turn after its next tool call, where Claude
 reads it as a message of the owner, and its status message says so until the
 turn ends. A turn that calls no more tools leaves the message to start the next
-turn.
+turn, and the bot marks that message with a 👾 reaction.
 Each text that Claude writes in a turn, before or after a tool call, and each
 media that it sends goes out at once as a reply of its own to the message of the
 turn, or to the message whose id a leading `[[reply_to:<id>]]` of a text gives,
