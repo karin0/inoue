@@ -115,13 +115,15 @@ class FakeClient:
     or the prompt itself when it is a command. `/compact` compacts when
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
     when the context fills up, each after the PreCompact hooks of `options`.
-    The API call of each turn reads `tokens` besides those of `usage`. Each turn reports
+    The API call of each turn reads `tokens` besides those of `usage`, and the
+    context holds `tokens` of messages besides `fixed` tokens. Each turn reports
     `rate_limit` when it is set. A `dead` client refuses every prompt, as the
     SDK does once the CLI exits.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
     tokens = 0
+    fixed = 6600
     compacts = True
     dead = False
     hook: ClassVar[Callable[[str], Awaitable[object]] | None] = None
@@ -226,9 +228,16 @@ class FakeClient:
         type(self).gate.set()
 
     async def get_context_usage(self) -> dict[str, object]:
-        total = self.tokens
+        if self.dead:
+            raise CLIConnectionError('dead')
+        total = self.fixed + self.tokens
+        categories = {
+            'System prompt': 400,
+            'MCP tools': self.fixed - 400,
+            'Messages': self.tokens,
+        }
         return {
-            'categories': [{'name': 'Messages', 'tokens': total}],
+            'categories': [{'name': k, 'tokens': v} for k, v in categories.items()],
             'totalTokens': total,
             'maxTokens': 1000,
             'percentage': total / 10,
@@ -1546,7 +1555,7 @@ async def test_compact_compacts_the_session_now(
     await handle_compact(rs, msg)
     assert clients[0].texts == ['a', '/compact']
     assert rs.output == ['…']
-    assert [e[0] for e in rs.handle.edits] == ['compact · 0s', 'Compacted 800 tokens to 400.']
+    assert [e[0] for e in rs.handle.edits] == ['compact · 0s', 'Compacted 7400 tokens to 7000.']
 
 
 async def test_the_status_of_compact_in_the_private_chat_shows_the_turn_before(
@@ -1558,7 +1567,7 @@ async def test_the_status_of_compact_in_the_private_chat_shows_the_turn_before(
     assert [e[0] for e in rs.handle.edits] == [
         'pre-compact · 0s',
         'compact · 0s',
-        'Compacted 0 tokens to 0.',
+        'Compacted 6600 tokens to 6600.',
     ]
 
 
@@ -1894,7 +1903,10 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
             block(
                 '<code>topic-3</code>',
                 (
-                    f'wakes at {clock(idle[USER_ID, 3])} · {left} turns left · 89k tokens',
+                    (
+                        f'wakes at {clock(idle[USER_ID, 3])} · {left} turns left · 89k tokens, '
+                        '7k fixed'
+                    ),
                     f'<code>{agent_id}</code>',
                     f'<code>{agent}</code>',
                 ),
@@ -1940,7 +1952,7 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
     await handle_ai(rs, msg, 'a')
     [(_, _, at, _)] = db.ai_idle_sessions()
     text = await listing()
-    assert f'<p>closes at {clock(at)} · 0 turns left · 89k tokens<br>' in text
+    assert f'<p>closes at {clock(at)} · 0 turns left · 89k tokens, 7k fixed<br>' in text
     assert text.endswith(f'{stop_button(USER_ID, 3)}</tg-button-row>{REFRESH}')
     # A wake of the idle timer may have taken the last turn after the list.
     await ai.sessions[USER_ID, 3].wake()
@@ -1951,7 +1963,19 @@ async def test_the_list_shows_when_a_large_session_compacts(monkeypatch: pytest.
     monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS)
     await ask('a')
     [(_, _, at, _)] = db.ai_idle_sessions()
-    assert f'<p>compacts at {clock(at)} · 239k tokens<br>' in await listing()
+    assert f'<p>compacts at {clock(at)} · 239k tokens, 7k fixed<br>' in await listing()
+
+
+async def test_the_list_shows_only_the_context_of_a_session_whose_cli_died(
+    clients: list[FakeClient], caplog: pytest.LogCaptureFixture
+):
+    await ask('a')
+    clients[0].dead = True
+    [(_, _, at, _)] = db.ai_idle_sessions()
+    assert f'<p>closes at {clock(at)} · 89k tokens<br>' in await listing()
+    assert [r.levelname for r in caplog.records if 'no context usage' in r.getMessage()] == [
+        'WARNING'
+    ]
 
 
 async def wake(thread_id: int) -> tuple[MagicMock, MagicMock]:

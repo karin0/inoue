@@ -158,6 +158,7 @@ UNATTENDED_TURNS = 25
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
+USAGE_SECS = 5
 # The length of the arguments of a tool call in the status message.
 STATUS_ARGS = 200
 SEND_TOOL = f'mcp__{SERVER}__send'
@@ -1467,6 +1468,21 @@ class Session:
             await asyncio.wait({reading})
         return self._tokens
 
+    async def fixed(self) -> int | None:
+        '''The tokens of the context besides its messages, such as the system
+        prompt and the tools, which only a connected CLI reports.'''
+        if (client := self._client) is None:
+            return None
+        try:
+            async with asyncio.timeout(USAGE_SECS):
+                usage = await client.get_context_usage()
+        except (CLIConnectionError, TimeoutError) as e:
+            log.warning('ai: %s: no context usage: %r', self._id, e)
+            return None
+        # The CLI leaves out a category that has no tokens.
+        messages = sum(c['tokens'] for c in usage['categories'] if c['name'] == 'Messages')
+        return usage['totalTokens'] - messages
+
     async def _use[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
         async with self._lock:
             return await self._serve(work)
@@ -2153,9 +2169,8 @@ async def _listing() -> str:
     session, one that wakes each agent that has a turn left and runs none, and
     one that shows the list again, under the time of the list.'''
     loaded = dict(sessions)
-    context = dict(
-        zip(loaded, await asyncio.gather(*(s.context() for s in loaded.values())), strict=True)
-    )
+    sizes = await asyncio.gather(*(asyncio.gather(s.context(), s.fixed()) for s in loaded.values()))
+    context = dict(zip(loaded, sizes, strict=True))
     idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
     tasks: dict[int, list[Task]] = {}
     for t in _tasks():
@@ -2179,8 +2194,10 @@ async def _listing() -> str:
         facts = [state or 'closed']
         if s is not None and chat_id == USER_ID:
             facts.append(f'{s.left} turns left')
-        if (tokens := context.get(k)) is not None:
-            facts.append(f'{tokens / 1000:.0f}k tokens')
+        tokens, fixed = context.get(k, (None, None))
+        if tokens is not None:
+            size = f'{tokens / 1000:.0f}k tokens'
+            facts.append(size if fixed is None else f'{size}, {fixed / 1000:.0f}k fixed')
         lines = [
             ' · '.join(facts),
             *([_code(sid)] if sid is not None else ()),
