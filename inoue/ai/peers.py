@@ -390,15 +390,12 @@ class Peers:
             'post',
             'Post in another chat as the owner, by its `chat`, a username or an id, '
             'and optionally in one forum `topic` and in reply to `reply_to`: a `text`, a file on '
-            'the host by its `path`, absolute or relative to your working directory, with '
-            'the `text` as its caption, or a sticker that the stickers tool shows, as '
-            '`<pack>/<number>`. With `wait`, also return the messages that arrive after it, '
-            'once one has arrived and the chat or the topic has been quiet for '
-            f'{QUIET_SECS} seconds with nobody typing, or after `wait` seconds, at most '
-            f'{WAIT_LIMIT}. Without `topic`, a post in a forum goes to the topic of '
-            '`reply_to`, or else to the General topic. The owner grants you a chat once per '
-            'session, which the call waits for, and a post in a forum needs the '
-            'grant of its topic only.',
+            'the host by its `path`, with the `text` as its caption, or a sticker that the '
+            'stickers tool shows, as `<pack>/<number>`. With `wait`, also return the messages '
+            'that arrive after it, once one has arrived and the chat or the topic has been '
+            f'quiet for {QUIET_SECS} seconds with nobody typing, or after `wait` seconds, at '
+            f'most {WAIT_LIMIT}. The owner grants you a chat once per session, which the call '
+            'waits for, and a post in a forum needs the grant of its topic only.',
             PostArgs,
         )
         async def post(args: PostArgs) -> ToolResult:
