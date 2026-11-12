@@ -19,10 +19,12 @@ if TYPE_CHECKING:
 class FakePlanner:
     def __init__(self):
         self.added: list[tuple[int, str]] = []
+        self.ephemeral: list[bool] = []
         self.told: list[tuple[str, str]] = []
 
-    def add_task(self, at: int, note: str) -> int:
+    def add_task(self, at: int, note: str, *, ephemeral: bool) -> int:
         self.added.append((at, note))
+        self.ephemeral.append(ephemeral)
         return len(self.added)
 
     def tasks(self) -> list[Task]:
@@ -85,6 +87,13 @@ async def test_a_task_may_have_no_note(args: dict):
     assert await call(planner, args) == (False, 'Set task 1.')
     [(_, note)] = planner.added
     assert note == ''
+
+
+async def test_a_task_is_ephemeral_only_when_asked():
+    planner = FakePlanner()
+    await call(planner, {'note': 'x'})
+    await call(planner, {'ephemeral': True})
+    assert planner.ephemeral == [False, True]
 
 
 async def tell(planner: FakePlanner, args: dict) -> tuple[bool, str]:

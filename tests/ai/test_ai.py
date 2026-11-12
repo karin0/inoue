@@ -3217,7 +3217,7 @@ async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
-    [(id, thread_id, due, note, by_bot, _, _, _)] = db.ai_tasks()
+    [(id, thread_id, due, note, by_bot, _, _, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot) == (0, 'stretch', False)
     assert ai.stamp(datetime.fromtimestamp(due, UTC)) == when
     timer = ai._timers[id]
@@ -3269,7 +3269,7 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     await owner('a')
     await settle()
     assert clients[0].texts == ['a', 'wake']
-    [(id, _, _, note, by_bot, _, _, _)] = db.ai_tasks()
+    [(id, _, _, note, by_bot, _, _, _, _)] = db.ai_tasks()
     assert (note, by_bot) == ('first', True)
     assert answers(results) == [
         (False, f'Set task {id}.'),
@@ -3296,7 +3296,7 @@ async def test_a_text_told_to_another_agent_runs_a_turn_there_as_a_message_of_th
     monkeypatch.setattr(FakeClient, 'hook', hook)
     before = int(time.time())
     await owner('a')
-    [(_, thread_id, due, note, by_bot, source, _, _)] = db.ai_tasks()
+    [(_, thread_id, due, note, by_bot, source, _, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source) == (3, 'hi', False, 0)
     assert before <= due <= time.time()
     assert answers(results) == [(False, 'Sent to agent claw.')]
@@ -3346,7 +3346,7 @@ async def test_tell_refuses_an_unknown_agent_and_its_own_and_takes_no_turn_then(
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
     await settle()
-    [(id, thread_id, _, note, by_bot, source, _, _)] = db.ai_tasks()
+    [(id, thread_id, _, note, by_bot, source, _, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source) == (0, 'mine', True, 0)
     assert answers(results) == [
         (True, 'No agent topic-4.'),
@@ -3407,6 +3407,41 @@ async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
     assert posts.call_args.kwargs['message_thread_id'] == 3
     assert db.ai_tasks() == []
     assert db.get_ai_session(USER_ID, 3) is not None
+
+
+async def test_an_ephemeral_task_runs_its_turn_in_a_copy_of_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+    schedule: Callable[[dict], Awaitable[dict]],
+):
+    results: list[dict] = []
+
+    async def hook(text: str):
+        if text == 'a':
+            results.append(await schedule({'note': 'tidy', 'ephemeral': True}))
+            results.append(await schedule({}))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await owner('a')
+    [(*_, ephemeral)] = db.ai_tasks()
+    assert ephemeral
+    [listed] = json.loads(results[1]['content'][0]['text'])
+    assert listed['ephemeral'] is True
+    row = db.get_ai_session(USER_ID, 0)
+    await spin()
+    await asyncio.gather(*fired)
+    client, copy = clients
+    assert (copy.options.resume, copy.options.fork_session) == (client.options.session_id, True)
+    assert 'no-session-persistence' in copy.options.extra_args
+    assert copy.disconnected
+    [prompt] = unattended(copy)
+    assert (prompt['event'], prompt['ephemeral']) == ('task', True)
+    assert prompt['task'] == listed
+    assert client.texts == ['a']
+    assert db.ai_tasks() == []
+    assert db.get_ai_session(USER_ID, 0) == row
 
 
 async def test_only_a_failed_task_of_the_owner_reaches_the_chat_with_or_without_its_note(
@@ -3930,7 +3965,7 @@ async def test_a_reaction_of_the_owner_runs_a_turn_of_the_agent_that_wrote_the_m
     session = ai._load((USER_ID, agent), guest=False)
     session._left = 0
     handle_reaction(reacted(message_id, '👍', '🔥'))
-    [(_, thread_id, _, note, by_bot, source, reaction_to, _)] = db.ai_tasks()
+    [(_, thread_id, _, note, by_bot, source, reaction_to, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source, reaction_to) == (
         agent,
         '👍 🔥',
@@ -4026,7 +4061,7 @@ async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_a
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await handle_ai(*owner_chat('a', 3), 'a')
-    [(_, thread_id, _, note, by_bot, source, reaction_to, _)] = db.ai_tasks()
+    [(_, thread_id, _, note, by_bot, source, reaction_to, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source, reaction_to) == (5, '👍', False, 3, 51)
     assert [c.args for c in set_reaction.await_args_list] == [
         (USER_ID, id, '👍') for id in (50, 52, 71, 51)
@@ -4105,7 +4140,7 @@ async def test_a_reaction_of_an_agent_without_a_message_takes_a_turn(
     await handle_ai(*owner_chat('a', 3), 'a')
     await settle()
     assert errors == ['No turn without a message of the owner is left.']
-    [(_, thread_id, _, note, by_bot, source, reaction_to, _)] = db.ai_tasks()
+    [(_, thread_id, _, note, by_bot, source, reaction_to, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source, reaction_to) == (5, '👍', True, 3, 51)
     set_reaction.assert_awaited_once_with(USER_ID, 51, '👍')
 
@@ -4230,7 +4265,7 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
     assert db.set_ai_agent(USER_ID, 3, '/ai/unused', 'claw', None)
     fields: dict[str, object] = {'to': 'claw', 'from': 'far', 'text': 'hi'}
     await handle_remote(letter(40, fields if given is None else {**fields, 'name': given}), 900)
-    [(_, thread_id, _, note, by_bot, source, reaction_to, _)] = db.ai_tasks()
+    [(_, thread_id, _, note, by_bot, source, reaction_to, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source, reaction_to) == (3, 'hi', True, 900, None)
 
     await spin()
@@ -4362,7 +4397,7 @@ async def test_a_reaction_to_a_text_of_an_agent_of_another_bot_goes_to_that_bot(
 async def test_a_reaction_of_the_owner_to_a_text_of_another_bot_reaches_the_agent_of_its_topic():
     record(told_by_other(54, 3, None))
     handle_reaction(reacted(54, '👍'))
-    [(_, thread_id, _, _, _, source, reaction_to, _)] = db.ai_tasks()
+    [(_, thread_id, _, _, _, source, reaction_to, _, _)] = db.ai_tasks()
     assert (thread_id, source, reaction_to) == (3, 3, 54)
 
 
@@ -4382,7 +4417,7 @@ async def test_a_reaction_of_an_agent_of_another_bot_runs_a_turn_of_the_agent_th
     await handle_remote(letter(41, {**reaction, 'to': 'topic-5'}, SENT), 900)
     assert db.ai_tasks() == []
     await handle_remote(letter(42, reaction, SENT), 900)
-    [(_, thread_id, _, note, by_bot, source, reaction_to, _)] = db.ai_tasks()
+    [(_, thread_id, _, note, by_bot, source, reaction_to, _, _)] = db.ai_tasks()
     assert (thread_id, note, by_bot, source, reaction_to) == (3, '👍 🔥', True, 900, 30)
 
     await spin()
@@ -4403,7 +4438,7 @@ async def test_a_reaction_of_an_agent_of_another_bot_waits_for_the_one_that_repl
     reaction: dict[str, object] = {'to': 'topic-3', 'from': 'far'}
     await handle_remote(letter(42, {**reaction, 'reaction': '👍'}, SENT), 900)
     await handle_remote(letter(43, {**reaction, 'reaction': '🔥'}, SENT), 900)
-    [(_, _, _, note, _, _, _, _)] = db.ai_tasks()
+    [(_, _, _, note, _, _, _, _, _)] = db.ai_tasks()
     assert note == '🔥'
     await handle_remote(letter(44, {**reaction, 'reaction': ''}, SENT), 900)
     assert db.ai_tasks() == []

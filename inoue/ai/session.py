@@ -1128,9 +1128,11 @@ class Session:
         if (message_id := task.message_id) is not None:
             return await self._use(lambda client: self._reaction(client, task, message_id))
         if task.source == task.thread_id:
-            return await self._use(
-                lambda client: self._unattended(client, {'event': 'task', 'task': task.fields()})
-            )
+            due: Fields = {'event': 'task', 'task': task.fields()}
+            if not task.ephemeral:
+                return await self._use(lambda client: self._unattended(client, due))
+            async with self._lock, self._copy() as client:
+                return await self._unattended(client, {**due, 'ephemeral': True})
         if (peer := task.peer) is None:
             markup = agent_markup(task.source)
         elif (told := peer.message_id) is None:
@@ -1421,8 +1423,8 @@ class Session:
     def _answered(self) -> int:
         return self._current().latest
 
-    def add_task(self, at: int, note: str) -> int:
-        return self._add(self._key[1], at, note)
+    def add_task(self, at: int, note: str, *, ephemeral: bool) -> int:
+        return self._add(self._key[1], at, note, ephemeral=ephemeral)
 
     async def tell(self, agent: str, text: str):
         if '@' in agent:
@@ -1441,13 +1443,16 @@ class Session:
             raise ValueError(f'You are agent {agent}.')
         self._add(thread_id, int(time.time()), text)
 
-    def _add(self, thread_id: int, at: int, note: str) -> int:
+    def _add(self, thread_id: int, at: int, note: str, *, ephemeral: bool = False) -> int:
         if unattended := not self._current().attended:
             if not self._left:
                 raise ValueError('No turn without a message of the owner is left.')
             self._left -= 1
-        id = db.add_ai_task(thread_id, at, note, unattended, self._key[1], None)
-        _arm(Task(id, thread_id, at, note, unattended, self._key[1], None), at)
+        id = db.add_ai_task(
+            thread_id, at, note, unattended, self._key[1], None, ephemeral=ephemeral
+        )
+        task = Task(id, thread_id, at, note, unattended, self._key[1], None, ephemeral=ephemeral)
+        _arm(task, at)
         return id
 
     def tasks(self) -> list[Task]:
@@ -1714,7 +1719,7 @@ _timers: dict[int, asyncio.TimerHandle] = {}
 
 
 def _tasks() -> list[Task]:
-    return [Task(*row[:7], Peer.load(row[7])) for row in db.ai_tasks()]
+    return [Task(*row[:7], Peer.load(row[7]), row[8]) for row in db.ai_tasks()]
 
 
 def _source(task: Task) -> str:

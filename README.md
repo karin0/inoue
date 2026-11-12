@@ -210,7 +210,10 @@ event `wake`, since the CLI writes the copy only in a turn, so the copy goes on 
 directory of the copy that differs from the session's, since the copy keeps the tool definitions of the session, whose shell tool gives the session's directory. The session's
 lock keeps its own turns out until then. `/btw` answers the text that follows it
 in a fork of the session, as the `pre-compact` turn below does, so the context of
-the session keeps nothing of that turn. `/compact` compacts
+the session keeps nothing of that turn. A task that Claude sets with `ephemeral`
+runs its turn in such a fork too, so what the turn reads stays out of the
+context, and the turn hands its result over in files, in the chat, or in another
+task. `/compact` compacts
 its context at once, with a status message that names each step and ends with
 the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it

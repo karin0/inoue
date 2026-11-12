@@ -65,6 +65,8 @@ class Task:
     # a message of the chat with that bot.
     message_id: int | None
     peer: Peer | None = None
+    # Whether the turn of the task runs in a copy of the session.
+    ephemeral: bool = False
 
     def fields(self) -> Fields:
         fields: Fields = {
@@ -74,11 +76,13 @@ class Task:
         }
         if self.unattended:
             fields['unattended'] = True
+        if self.ephemeral:
+            fields['ephemeral'] = True
         return fields
 
 
 class Planner(Protocol):
-    def add_task(self, at: int, note: str) -> int:
+    def add_task(self, at: int, note: str, *, ephemeral: bool) -> int:
         '''Sets a task for this session and returns its id.'''
         ...
 
@@ -94,6 +98,7 @@ class Planner(Protocol):
 class ScheduleArgs(TypedDict):
     at: NotRequired[str]
     note: NotRequired[str]
+    ephemeral: NotRequired[bool]
     cancel: NotRequired[int]
 
 
@@ -110,11 +115,12 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
     @tool(
         'schedule',
         'Set, list or cancel your tasks, each of which starts a turn of its own with the '
-        'event `task` at its time. With `at` or `note`, set a task at `at`, '
+        'event `task` at its time. With `at`, `note` or `ephemeral`, set a task at `at`, '
         "a time in the form of a message's `date`, or now without it, with the `note` if "
-        'given. In a turn without a message, each task you set takes one of `turns_left`. '
-        'Without arguments, list your tasks, where `unattended` marks a task set in a '
-        'turn without a message of the owner. With `cancel`, cancel your task with that id.',
+        'given, whose turn is ephemeral when `ephemeral` is true. In a turn without a '
+        'message, each task you set takes one of `turns_left`. Without arguments, list '
+        'your tasks, where `unattended` marks a task set in a turn without a message of '
+        'the owner. With `cancel`, cancel your task with that id.',
         ScheduleArgs,
     )
     async def schedule(args: ScheduleArgs) -> ToolResult:
@@ -136,7 +142,8 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
                     if t <= time.time():
                         return error(f'{at} has passed.')
                 note = args.get('note', '').strip()
-                return _text(f'Set task {planner.add_task(t, note)}.')
+                ephemeral = args.get('ephemeral', False)
+                return _text(f'Set task {planner.add_task(t, note, ephemeral=ephemeral)}.')
             case _:
                 return error('Give `cancel` alone.')
 
