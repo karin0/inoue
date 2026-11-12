@@ -216,8 +216,8 @@ the result, and closes the session until its next turn, so the session
 does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
 in the CLI, and in the private chat of `USER_ID` the id of its agent. In that
 chat, `/agents` lists each open session and each agent that
-has a task, with its session id once it has one, its directory, whether a turn runs or when it wakes
-or closes, the size of the context of a loaded session, and its tasks and the texts that wait for
+has a task, with its session id once it has one, its directory, whether a turn runs or when it wakes,
+compacts or closes, the size of the context of a loaded session, and its tasks and the texts that wait for
 it, in a rich message that ends with the time of the list. Its buttons show the list again, stop an
 open session, interrupting its turn and closing it until its next turn, and
 wake an agent at once, which shows what it does while `USER_ID` is away without
@@ -442,9 +442,9 @@ resumes only while its transcript lasts, and every start of a CLI that shares
 the configuration directory deletes the transcripts older than
 `cleanupPeriodDays` of its settings, 30 days by default, after which each turn
 of the session fails until `/clear`. A session idle for
-most of the prompt cache's hour that does not wake compacts its messages while
-the cache still holds them and closes, so the next turn resumes from the summary, if the messages are
-large enough that reading them uncached would cost more than losing their detail.
+most of the prompt cache's hour that does not wake compacts its context while
+the cache still holds it and closes, so the next turn resumes from the summary, if the context is
+large enough that reading it uncached would cost more than losing its detail.
 The `AiSession` table keeps when the idle period of each open session ends, and
 whether a guest message loaded the session, which decides its tools. A restart
 arms the period again, so a period that ended while inoue was stopped ends at

@@ -22,7 +22,6 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     CLIConnectionError,
-    ContextUsageResponse,
     HookMatcher,
     RateLimitEvent,
     ResultMessage,
@@ -115,7 +114,6 @@ if TYPE_CHECKING:
     from datetime import timedelta
 
     from claude_agent_sdk import (
-        ContextUsageResponse,
         HookCallback,
         HookContext,
         HookInput,
@@ -144,9 +142,8 @@ def workdir(chat_id: int) -> str:
 
 
 # The prompt cache lives for an hour, so a session idle for this long wakes
-# while its context is cached, or compacts its context on cached reads and
-# closes. Only the messages count, since compacting leaves the system prompt
-# and the tools as they are.
+# while its context is cached, or compacts a context of more than
+# `COMPACT_TOKENS` on cached reads and closes.
 CACHE_SECS = 60 * 60
 IDLE_SECS = CACHE_SECS - 3 * 60
 # How much of the note of a task `/agents` shows.
@@ -817,11 +814,6 @@ def _context(session_id: str, cwd: str) -> int | None:
         ):
             return tokens
     return None
-
-
-def _message_tokens(usage: ContextUsageResponse) -> int:
-    # The CLI leaves out a category that has no tokens.
-    return sum(c['tokens'] for c in usage['categories'] if c['name'] == 'Messages')
 
 
 type Key = tuple[int, int]
@@ -1551,8 +1543,17 @@ class Session:
         if idle is None:
             return None
         # As `_expire` decides.
-        wakes = self._key[0] == USER_ID and self._left
-        return f'{"wakes" if wakes else "closes"} at {_clock(idle)}'
+        if self._key[0] == USER_ID and self._left:
+            end = 'wakes'
+        else:
+            end = 'compacts' if self._large(self._tokens) else 'closes'
+        return f'{end} at {_clock(idle)}'
+
+    @staticmethod
+    def _large(tokens: int | None) -> bool:
+        '''Whether a session whose context holds `tokens` compacts before it
+        closes.'''
+        return tokens is not None and tokens > COMPACT_TOKENS
 
     @property
     def id(self) -> str:
@@ -1650,13 +1651,12 @@ class Session:
         large context first when `compact` holds, which connects a session that
         a restart restored.'''
         try:
-            if compact:
-                client = await self._connect()
-                if (
-                    _message_tokens(await client.get_context_usage()) > COMPACT_TOKENS
-                    and (result := await self._compact(client, 'idle')) is not None
-                ):
-                    log.warning('ai: %s: not compacted: %r', self._id, result)
+            if (
+                compact
+                and self._large(await self.context())
+                and (result := await self._compact(await self._connect(), 'idle')) is not None
+            ):
+                log.warning('ai: %s: not compacted: %r', self._id, result)
         finally:
             db.set_ai_idle(*self._key, None)
             await self._disconnect()

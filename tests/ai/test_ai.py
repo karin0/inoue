@@ -115,15 +115,13 @@ class FakeClient:
     or the prompt itself when it is a command. `/compact` compacts when
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
     when the context fills up, each after the PreCompact hooks of `options`.
-    The context holds `tokens` of messages besides `fixed` tokens of system
-    prompt. Each turn reports
+    The API call of each turn reads `tokens` besides those of `usage`. Each turn reports
     `rate_limit` when it is set. A `dead` client refuses every prompt, as the
     SDK does once the CLI exits.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
     tokens = 0
-    fixed = 0
     compacts = True
     dead = False
     hook: ClassVar[Callable[[str], Awaitable[object]] | None] = None
@@ -187,7 +185,7 @@ class FakeClient:
                 return
         usage = {
             'input_tokens': 2,
-            'cache_read_input_tokens': 88000,
+            'cache_read_input_tokens': 88000 + self.tokens,
             'cache_creation_input_tokens': 500,
             'output_tokens': 9,
         }
@@ -228,12 +226,9 @@ class FakeClient:
         type(self).gate.set()
 
     async def get_context_usage(self) -> dict[str, object]:
-        categories = [{'name': 'System prompt', 'tokens': self.fixed}]
-        if self.tokens:
-            categories.append({'name': 'Messages', 'tokens': self.tokens})
-        total = self.fixed + self.tokens
+        total = self.tokens
         return {
-            'categories': categories,
+            'categories': [{'name': 'Messages', 'tokens': total}],
             'totalTokens': total,
             'maxTokens': 1000,
             'percentage': total / 10,
@@ -386,12 +381,12 @@ async def test_an_idle_session_warns_when_it_fails_to_compact(
     assert [r.levelname for r in caplog.records if 'not compacted' in r.getMessage()] == ['WARNING']
 
 
-async def test_an_idle_session_with_few_messages_closes_without_compacting(
+async def test_an_idle_session_with_a_small_context_closes_without_compacting(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(FakeClient, 'fixed', ai.COMPACT_TOKENS + 1)
-    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS)
+    # The call of the turn reads 88502 tokens besides these.
+    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS - 88502)
     await ask('a')
     await settle()
     assert clients[0].texts == ['a']
@@ -1952,6 +1947,13 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
     assert clients[0].texts == ['a']
 
 
+async def test_the_list_shows_when_a_large_session_compacts(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS)
+    await ask('a')
+    [(_, _, at, _)] = db.ai_idle_sessions()
+    assert f'<p>compacts at {clock(at)} · 239k tokens<br>' in await listing()
+
+
 async def wake(thread_id: int) -> tuple[MagicMock, MagicMock]:
     '''Presses the wake button of an agent under the message of `/agents`,
     and returns the query and the handle of that message.'''
@@ -2893,23 +2895,31 @@ async def test_a_restart_wakes_an_idle_private_session_at_its_time(
     assert not db.ai_idle_sessions()
 
 
+@pytest.mark.parametrize('compacts', [True, False])
 async def test_a_restart_compacts_a_large_idle_session_at_its_time(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path, compacts: bool
 ):
-    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
     await ask('a')
+    sid = stored_session()
+    assert sid is not None
+    # The call read 2 tokens besides the cached ones.
+    cached = ai.COMPACT_TOKENS - (1 if compacts else 2)
+    transcript(tmp_path, ai.workdir(CHAT_ID), sid, ('user', 'a'), call('claude', cached))
     await restart(monkeypatch, ahead=1)
     await settle()
-    assert [c.texts for c in clients] == [['a'], ['/compact']]
+    # A session with a small context closes without a client.
+    assert [c.texts for c in clients] == [['a'], ['/compact']][: 1 + compacts]
     assert all(c.disconnected for c in clients)
     assert not db.ai_idle_sessions()
 
 
 @pytest.mark.parametrize('guest_query', [None, 'guest'])
 async def test_a_restart_restores_an_idle_session_as_the_message_that_loaded_it(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], guest_query: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    tmp_path: Path,
+    guest_query: str | None,
 ):
-    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
     prompt = ai.system_prompt
     guests: list[bool] = []
 
@@ -2921,6 +2931,9 @@ async def test_a_restart_restores_an_idle_session_as_the_message_that_loaded_it(
     rs, msg = guest('a')
     msg.guest_query_id = guest_query
     await handle_ai(rs, msg, 'a')
+    sid = stored_session()
+    assert sid is not None
+    transcript(tmp_path, ai.workdir(CHAT_ID), sid, call('claude', ai.COMPACT_TOKENS))
     await restart(monkeypatch, ahead=1)
     await settle()
     assert [c.texts for c in clients] == [['a'], ['/compact']]
@@ -2949,9 +2962,10 @@ async def test_an_idle_session_stores_its_next_timer_while_it_wakes_or_compacts(
 ):
     # A turn reads the transcript in a thread, which `spin` does not wait for.
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
-    monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
     await (owner if private else ask)('a')
     FakeClient.gate.clear()
+    # A restored session reads its context from the transcript in a thread too.
+    monkeypatch.setattr(ai.Session, 'context', AsyncMock(return_value=ai.COMPACT_TOKENS + 1))
     await restart(monkeypatch, ahead=-1)
     await spin()
     assert [c.texts for c in clients] == [['a'], [text]]
