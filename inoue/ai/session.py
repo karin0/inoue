@@ -2145,7 +2145,7 @@ async def _listing() -> str:
     '''The body of `/agents` as the HTML of a rich message, which lists each open
     session and each agent that has a task, with a button that stops each open
     session, one that wakes each agent that has a turn left and runs none, and
-    one that shows the list again.'''
+    one that shows the list again, under the time of the list.'''
     loaded = dict(sessions)
     context = dict(
         zip(loaded, await asyncio.gather(*(s.context() for s in loaded.values())), strict=True)
@@ -2192,8 +2192,11 @@ async def _listing() -> str:
         if buttons:
             block += f'<tg-button-row>{"".join(buttons)}</tg-button-row>'
         blocks.append(block)
+    # The seconds tell apart two lists of the same minute.
+    foot = f'<p>Refreshed at {datetime.fromtimestamp(time.time()):%m-%d %H:%M:%S}</p>'
     refresh = '<tg-button type="callback_data" data="agents">Refresh</tg-button>'
-    return f'{"".join(blocks) or "<p>No session.</p>"}<hr/><tg-button-row>{refresh}</tg-button-row>'
+    body = ''.join(blocks) or '<p>No session.</p>'
+    return f'{body}<hr/>{foot}<tg-button-row>{refresh}</tg-button-row>'
 
 
 @command

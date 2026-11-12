@@ -4,6 +4,7 @@ import hmac
 import itertools
 import json
 import os
+import re
 import time
 import uuid
 import zlib
@@ -1747,6 +1748,25 @@ REFRESH = (
     '<hr/><tg-button-row><tg-button type="callback_data" data="agents">Refresh</tg-button>'
     '</tg-button-row>'
 )
+REFRESHED = re.compile(r'<p>Refreshed at \d\d-\d\d \d\d:\d\d:\d\d</p>')
+
+
+def timeless(text: str) -> str:
+    '''The rich message of `/agents` without the time of its list.'''
+    text, n = REFRESHED.subn('', text)
+    assert n == 1
+    return text
+
+
+def shown(handle: MagicMock) -> str:
+    '''The list that a button of `/agents` showed in its message, without its
+    time.'''
+    handle.edit_rich.assert_awaited_once()
+    (text,), kwargs = handle.edit_rich.await_args
+    assert kwargs == {'html': True}
+    return timeless(text)
+
+
 EMPTY = f'<p>No session.</p>{REFRESH}'
 
 
@@ -1775,7 +1795,16 @@ async def listing() -> str:
     assert rs.replies == []
     [(text, html)] = rs.handle.rich
     assert html
-    return text
+    return timeless(text)
+
+
+async def test_agents_shows_the_time_of_the_list(monkeypatch: pytest.MonkeyPatch):
+    at = time.mktime((2026, 11, 12, 14, 3, 27, 0, 0, -1))
+    monkeypatch.setattr(time, 'time', lambda: at)
+    rs, msg = owner_chat('/agents')
+    await handle_agents(rs, msg)
+    [(text, _)] = rs.handle.rich
+    assert text == EMPTY.replace('<hr/>', '<hr/><p>Refreshed at 11-12 14:03:27</p>')
 
 
 async def test_agents_list_only_in_the_private_chat():
@@ -1984,7 +2013,7 @@ async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[Fak
     assert clients[0].disconnected
     assert session._idle is None
     assert db.ai_idle_sessions() == []
-    handle.edit_rich.assert_awaited_once_with(EMPTY, html=True)
+    assert shown(handle) == EMPTY
     query.answer.assert_awaited_once()
 
 
@@ -1993,7 +2022,7 @@ async def test_the_refresh_button_shows_the_list_again():
     rs.as_edit_handle.return_value = handle = MagicMock(edit_rich=AsyncMock())
     query = MagicMock(answer=AsyncMock())
     await ai.handle_refresh(rs, query)
-    handle.edit_rich.assert_awaited_once_with(EMPTY, html=True)
+    assert shown(handle) == EMPTY
     query.answer.assert_awaited_once_with()
 
 
