@@ -2495,8 +2495,8 @@ async def test_a_turn_in_the_owner_chat_carries_the_name_and_the_id_of_its_agent
     msg.is_topic_message, msg.message_thread_id = True, 3
     await handle_ai(rs, msg, 'a')
     assert [json.loads(c.prompts[0])['bot'] for c in clients] == [
-        {'name': 'The Claw', 'username': 'the_bot', 'agent': 'claw'},
-        {**BOT, 'agent': 'topic-5'},
+        {'name': 'The Claw', 'agent': 'claw'},
+        {'name': 'Bot', 'agent': 'topic-5'},
         BOT,
     ]
 

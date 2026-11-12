@@ -209,7 +209,7 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     person = named(*sender)
     match author(m):
         case int(writer):
-            person['name'] = visible(agent_name(writer))
+            person = named(agent_name(writer), None, sender[2])
         case Told() as far:
             # This bot posted the text of an agent of another bot.
             person = named(far.shown, None, None)

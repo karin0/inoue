@@ -147,7 +147,7 @@ async def test_the_record_keeps_what_the_owner_and_the_bot_send_in_their_private
         },
         {
             'id': 2,
-            'from': {'name': 'Bot', 'username': 'the_bot', 'role': 'bot'},
+            'from': {'name': 'Bot', 'role': 'bot'},
             'text': 'hello',
             'date': '2025-11-04 13:10 +0900',
             'reply_to': 1,
@@ -245,7 +245,7 @@ async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn
     # The entry shows the id that the agent has when it is read.
     assert db.set_ai_agent(USER_ID, 3, '/ai', 'claw', None)
     [entry] = await read({})
-    assert entry['from'] == {'name': 'Bot', 'username': 'the_bot', 'role': 'bot', 'agent': 'claw'}
+    assert entry['from'] == {'name': 'Bot', 'role': 'bot', 'agent': 'claw'}
     assert entry['note'] == 'hi'
     assert 'text' not in entry
 

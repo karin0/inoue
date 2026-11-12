@@ -1907,8 +1907,10 @@ async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: b
             fields['preview'] = p
     message, *rest = described
     agent = agent_of(*key(msg))
-    me: Fields = {'name': visible(agent_name(agent)), 'username': bot.username}
-    if agent is not None:
+    me: Fields = {'name': visible(agent_name(agent))}
+    if agent is None:
+        me['username'] = bot.username
+    else:
         me['agent'] = agent_id(agent)
     prompt: Fields = {
         'chat': _chat(msg),
