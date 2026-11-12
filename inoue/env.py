@@ -42,6 +42,8 @@ IGNORE_CHAT_IDS = frozenset(load_ids('IGNORE_CHAT_IDS'))
 
 # The bots whose agents exchange texts with the agents of this one.
 REMOTE_AGENT_BOTS = tuple(n.removeprefix('@') for n in list_env('REMOTE_AGENT_BOTS'))
+# The key that signs the messages between these bots and this one.
+REMOTE_AGENT_KEY = os.environ['REMOTE_AGENT_KEY'].encode() if REMOTE_AGENT_BOTS else b''
 
 TRUSTED_IDS = frozenset((USER_ID, CHAN_ID, GROUP_ID, *load_ids('TRUSTED_IDS')))
 

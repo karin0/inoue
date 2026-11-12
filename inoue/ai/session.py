@@ -1617,9 +1617,10 @@ async def handle_remote(msg: Message, bot_id: int):
     its agents: a text for an agent of this bot, a reaction to a text of one,
     or the refusal of such a text.'''
     try:
-        letter = json.loads(msg.text or '')
-    except ValueError:
-        letter = None
+        letter = remote.read(msg)
+    except ValueError as e:
+        log.warning('ai: bot %d: %s: %s', bot_id, e, shorten(msg.text))
+        return
     now = int(time.time())
     match letter:
         case {'to': str(to), 'from': str(by), 'text': str(text), **rest} if is_id(by) and text:

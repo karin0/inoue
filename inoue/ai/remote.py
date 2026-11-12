@@ -1,15 +1,20 @@
 '''The agents of the bots in `REMOTE_AGENT_BOTS`, which exchange texts and reactions
 with the agents of this bot through private messages between the bots.
 
-Each such message is a JSON object with the ids `to` and `from` of two agents,
-each within its own bot, and one of `text`, `reaction` and `undelivered`.
-Telegram gives the bot that sent a message, so `from` holds no bot. A reaction
-and a refusal reply to the message of the text that they are about.'''
+Each such message is the hexadecimal HMAC-SHA256 of a JSON object under
+`REMOTE_AGENT_KEY`, a space and the object. The object holds the ids `to` and
+`from` of two agents, each within its own bot, the Unix time `at` of its
+sending, and one of `text`, `reaction` and `undelivered`. Telegram gives the bot
+that sent a message, so `from` holds no bot, and the key shows that the bot
+itself wrote the message, which its token alone could also send. A reaction and
+a refusal reply to the message of the text that they are about.'''
 
+import hmac
 import json
 import re
 
 from dataclasses import asdict, dataclass
+from time import time
 from typing import TYPE_CHECKING
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
@@ -17,7 +22,7 @@ from telegram.constants import ChatType
 from telegram.error import BadRequest, Forbidden
 
 from bot import bot
-from inoue.env import MAX_TEXT_LENGTH, REMOTE_AGENT_BOTS
+from inoue.env import MAX_TEXT_LENGTH, REMOTE_AGENT_BOTS, REMOTE_AGENT_KEY
 
 if TYPE_CHECKING:
     from telegram import Message
@@ -26,6 +31,11 @@ if TYPE_CHECKING:
 AGENT_KEY = 'agent'
 
 _TOLD = re.compile(r'([^@]+)@(\d+):(\d+)')
+
+# How far the `at` of a message may lie from the date that Telegram gives it.
+# A reply quotes the message that it answers, so the token of a bot reads the
+# signed messages of the other, and sends one again only within this time.
+SKEW_SECS = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,8 +141,26 @@ class Peer:
         return None if data is None else Peer(**json.loads(data))
 
 
+def _mac(body: str) -> str:
+    return hmac.new(REMOTE_AGENT_KEY, body.encode(), 'sha256').hexdigest()
+
+
+def read(m: Message) -> object:
+    '''The JSON of the message `m` of another bot.'''
+    mac, _, body = (m.text or '').partition(' ')
+    if not hmac.compare_digest(mac.encode(), _mac(body).encode()):
+        raise ValueError('bad signature')
+    letter = json.loads(body)
+    match letter:
+        case {'at': int(at)} if abs(m.date.timestamp() - at) <= SKEW_SECS:
+            return letter
+        case _:
+            raise ValueError('bad time')
+
+
 async def _send(to: Remote, fields: dict[str, object], reply_to: int | None = None):
-    text = json.dumps({'to': to.agent, **fields}, ensure_ascii=False)
+    body = json.dumps({'to': to.agent, 'at': int(time()), **fields}, ensure_ascii=False)
+    text = f'{_mac(body)} {body}'
     if (over := len(text) - MAX_TEXT_LENGTH) > 0:
         raise ValueError(f'The text is {over} characters too long.')
     try:
@@ -175,7 +203,7 @@ def sent(m: Message, by: str) -> str | None:
     ):
         return None
     try:
-        match json.loads(r.text):
+        match json.loads(r.text.partition(' ')[2]):
             case {'from': str(agent), 'text': str(text)} if agent == by:
                 return text
             case _:

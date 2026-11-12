@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import itertools
 import json
 import os
@@ -3804,7 +3805,29 @@ OTHER_BOT: dict[str, object] = {'id': 900, 'is_bot': True, 'first_name': 'Other'
 def other_bot(monkeypatch: pytest.MonkeyPatch) -> None:
     '''A bot of `REMOTE_AGENT_BOTS`, beside this bot with the id 7.'''
     monkeypatch.setattr(remote, 'bots', {900: remote.Bot(900, 'Other_Bot', 'Other')})
+    monkeypatch.setattr(remote, 'REMOTE_AGENT_KEY', KEY)
+    monkeypatch.setattr(remote, 'time', lambda: 0)
     monkeypatch.setattr(ai.bot.bot, 'id', 7)
+
+
+KEY = b'key'
+
+
+def sign(body: str, key: bytes = KEY) -> str:
+    return f'{hmac.new(key, body.encode(), "sha256").hexdigest()} {body}'
+
+
+def signed(fields: object, key: bytes = KEY) -> str:
+    return sign(json.dumps(fields), key)
+
+
+def opened(text: str) -> object:
+    '''The JSON of a message that this bot signed at the time 0.'''
+    body = text.partition(' ')[2]
+    assert sign(body) == text
+    fields = json.loads(body)
+    assert fields.pop('at') == 0
+    return fields
 
 
 def letter(id: int, fields: dict[str, object], about: dict[str, object] | None = None) -> TgMessage:
@@ -3816,7 +3839,7 @@ def letter(id: int, fields: dict[str, object], about: dict[str, object] | None =
         'date': 0,
         'chat': chat,
         'from': OTHER_BOT,
-        'text': json.dumps(fields),
+        'text': signed({'at': 0, **fields} if isinstance(fields, dict) else fields),
     }
     if about is not None:
         data['reply_to_message'] = {
@@ -3824,7 +3847,7 @@ def letter(id: int, fields: dict[str, object], about: dict[str, object] | None =
             'date': 0,
             'chat': chat,
             'from': BOT_SENDER,
-            'text': json.dumps(about),
+            'text': signed(about),
         }
     return TgMessage.de_json(data, None)
 
@@ -3849,10 +3872,11 @@ async def test_tell_sends_a_text_for_an_agent_of_another_bot_to_that_bot(
     assert answers(results) == [
         (False, 'Sent to agent far@other_bot.'),
         (True, 'No agent far@nobody.'),
-        (True, 'The text is 57 characters too long.'),
+        (True, 'The text is 131 characters too long.'),
     ]
     [sent] = posts.await_args_list
-    assert sent.args == (900, '{"to": "far", "from": "zero", "text": "hi", "name": "Zero"}')
+    assert sent.args[0] == 900
+    assert opened(sent.args[1]) == {'to': 'far', 'from': 'zero', 'text': 'hi', 'name': 'Zero'}
     assert sent.kwargs['reply_parameters'] is None
     assert db.ai_tasks() == []
 
@@ -3920,7 +3944,8 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
 async def test_a_text_of_another_bot_for_an_unknown_agent_is_refused(posts: AsyncMock):
     await handle_remote(letter(40, {'to': 'claw', 'from': 'far', 'text': 'hi'}), 900)
     [refused] = posts.await_args_list
-    assert refused.args == (900, '{"to": "far", "from": "claw", "undelivered": true}')
+    assert refused.args[0] == 900
+    assert opened(refused.args[1]) == {'to': 'far', 'from': 'claw', 'undelivered': True}
     assert refused.kwargs['reply_parameters'].message_id == 40
     assert db.ai_tasks() == []
 
@@ -3942,6 +3967,29 @@ async def test_a_malformed_message_of_another_bot_sets_no_task(
 ):
     assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', None)
     await handle_remote(letter(40, fields), 900)
+    assert db.ai_tasks() == []
+    posts.assert_not_awaited()
+    assert [r.levelname for r in caplog.records if 'bot 900' in r.getMessage()] == ['WARNING']
+
+
+@pytest.mark.usefixtures('other_bot')
+@pytest.mark.parametrize(
+    'text',
+    [
+        json.dumps(TEXT := {'to': 'claw', 'from': 'far', 'text': 'hi', 'at': 0}),
+        signed(TEXT, b'other'),
+        signed({**TEXT, 'at': remote.SKEW_SECS + 1}),
+        signed({'to': 'claw', 'from': 'far', 'text': 'hi'}),
+    ],
+)
+async def test_a_message_of_another_bot_that_the_key_did_not_sign_in_time_sets_no_task(
+    posts: AsyncMock, caplog: pytest.LogCaptureFixture, text: str
+):
+    assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', None)
+    message = letter(40, {})
+    message._unfreeze()
+    message.text = text
+    await handle_remote(message, 900)
     assert db.ai_tasks() == []
     posts.assert_not_awaited()
     assert [r.levelname for r in caplog.records if 'bot 900' in r.getMessage()] == ['WARNING']
@@ -3991,9 +4039,8 @@ async def test_a_reaction_to_a_text_of_an_agent_of_another_bot_goes_to_that_bot(
         (USER_ID, 54, e) for e in ('👍', None, '🔥')
     ]
     passed = [c for c in posts.await_args_list if c.args[0] == 900]
-    assert [c.args[1] for c in passed] == [
-        json.dumps({'to': 'far', 'from': 'topic-3', 'reaction': e}, ensure_ascii=False)
-        for e in ('👍', '', '🔥')
+    assert [opened(c.args[1]) for c in passed] == [
+        {'to': 'far', 'from': 'topic-3', 'reaction': e} for e in ('👍', '', '🔥')
     ]
     assert {c.kwargs['reply_parameters'].message_id for c in passed} == {40}
     assert db.ai_tasks() == []
