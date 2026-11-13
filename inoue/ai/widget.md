@@ -27,6 +27,21 @@ The rest of the page explains each rule at length.
 - `usage.html` beside this file is the widget of `/usage`, which draws the
   quota and the context of a session from its chat state.
 
+## Pitfalls
+
+The Telegram apps differ from a browser in several cases, for example:
+
+- A grid container whose height comes from `aspect-ratio` keeps its rows as
+  tall as their content, so its empty cells have no height. The rows fill a
+  container with a `height`, and a cell can take its own height from
+  `aspect-ratio` or `padding-top: 100%`.
+- An SVG `linearGradient` may be drawn black when its stops take their color
+  from `style="stop-color: var(…)"`.
+
+As in a browser, `display` in the CSS of the widget overrides the `hidden`
+attribute, an SVG element has no `hidden` property in script, and a round
+stroke cap in SVG draws a dot for an arc of length zero.
+
 ## Requests
 
 `widget.on_request` is the path of an executable file, which the bot runs in
