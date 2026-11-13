@@ -17,6 +17,7 @@ from . import tool_socket
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from contextlib import AbstractAsyncContextManager
 
     from claude_agent_sdk import (
         HookContext,
@@ -198,6 +199,7 @@ def shell_tool(
     session_id: str,
     agent: Callable[[], str] | None,
     allowed: Callable[[], bool],
+    running: Callable[[ShellArgs], AbstractAsyncContextManager[None]],
     tools: Server[Any],
     calls: list[str],
 ) -> SdkMcpTool[ShellArgs]:
@@ -228,7 +230,7 @@ def shell_tool(
             return _result(f'timeout must be between 1 and {MAX_SECS}.', error=True)
         env = base if agent is None else {**base, 'INOUE_AGENT_ID': agent()}
         made: list[str] = []
-        async with tool_socket.serving(tools, made.append) as directory:
+        async with running(args), tool_socket.serving(tools, made.append) as directory:
             path = f'{directory}{os.pathsep}{env["PATH"]}'
             out = await run(command, secs, cwd, {**env, 'PATH': path})
         calls.extend(made)

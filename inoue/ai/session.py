@@ -11,7 +11,7 @@ import shutil
 import time
 import uuid
 
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -162,6 +162,7 @@ USAGE_SECS = 5
 # The length of the arguments of a tool call in the status message.
 STATUS_ARGS = 200
 SEND_TOOL = f'mcp__{SERVER}__send'
+(SHELL_TOOL,) = shell.TOOLS
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 _QUOTE_HEAD = '[[reply_to:'
 # A text that stays out of the chat, since Claude Code asks a turn that ends
@@ -367,6 +368,7 @@ def _options(
     before_compaction: Callable[[], Awaitable[None]],
     agent: int | None,
     after_tool: HookCallback,
+    shell_running: Callable[[Mapping[str, object]], AbstractAsyncContextManager[None]],
 ) -> ClaudeAgentOptions:
     '''The options of a session, where `private` are the tools of the private
     chat of `USER_ID` with the bot, `before_compaction` runs ahead of every
@@ -391,7 +393,7 @@ def _options(
     )
     calls: list[str] = []
     shell_tool = shell.shell_tool(
-        cwd, chat_id, session_id, agent_ids, shell_allowed, chat['instance'], calls
+        cwd, chat_id, session_id, agent_ids, shell_allowed, shell_running, chat['instance'], calls
     )
     calls_hook = shell.calls_hook(calls)
     servers: dict[str, McpServerConfig] = {
@@ -471,6 +473,8 @@ class Reply:
         '_texts',
         '_sent',
         '_sends',
+        '_shells',
+        '_in_shell',
         '_seen',
         '_t0',
         '_last',
@@ -493,6 +497,10 @@ class Reply:
         # The arguments of each send call that `see` reached, after it sent every
         # text before the call.
         self._sends: list[Mapping[str, object]] = []
+        # The arguments of each shell call that `see` reached and whose command
+        # has not started, and the number of commands that run.
+        self._shells: list[Mapping[str, object]] = []
+        self._in_shell = 0
         self._seen = asyncio.Condition()
         self._t0 = self._last = time.monotonic()
         # Telegram asks for no edit before this time.
@@ -539,9 +547,11 @@ class Reply:
                 case TextBlock(text=text) if text.strip():
                     await self._say(text)
                 case ToolUseBlock(name=name, input=args):
-                    if name == SEND_TOOL:
+                    if (
+                        calls := {SEND_TOOL: self._sends, SHELL_TOOL: self._shells}.get(name)
+                    ) is not None:
                         async with self._seen:
-                            self._sends.append(args)
+                            calls.append(args)
                             self._seen.notify_all()
                     await self._tool(name, args)
 
@@ -697,10 +707,26 @@ class Reply:
     async def _reach(self, args: Mapping[str, object]):
         '''Waits until `see` reaches the send call with `args`. The CLI writes the
         call before it runs the tool, but the SDK runs the tool beside `see`, which
-        may still be sending the texts before the call.'''
+        may still be sending the texts before the call. A send call of a shell
+        command is no call of the CLI, and `see` has reached the call of its
+        command.'''
         async with self._seen:
-            await self._seen.wait_for(lambda: args in self._sends)
-            self._sends.remove(args)
+            await self._seen.wait_for(lambda: self._in_shell or args in self._sends)
+            if args in self._sends:
+                self._sends.remove(args)
+
+    @asynccontextmanager
+    async def shell(self, args: Mapping[str, object]) -> AsyncGenerator[None]:
+        '''Waits until `see` reaches the shell call with `args`, whose command
+        runs inside.'''
+        async with self._seen:
+            await self._seen.wait_for(lambda: args in self._shells)
+            self._shells.remove(args)
+        self._in_shell += 1
+        try:
+            yield
+        finally:
+            self._in_shell -= 1
 
     def target(self, message_id: int | None) -> int:
         '''The message `message_id`, or the one this reply answers.'''
@@ -961,6 +987,7 @@ class Session:
                 self._before_compaction,
                 key[1] if key[0] == USER_ID else None,
                 self._join,
+                self._shell,
             )
 
         # The options of the session `sid`, which `rewind` moves to.
@@ -1367,6 +1394,9 @@ class Session:
         # The tools run only inside a turn.
         assert self._now is not None
         return self._now
+
+    def _shell(self, args: Mapping[str, object]) -> AbstractAsyncContextManager[None]:
+        return self._current().reply.shell(args)
 
     def _send(
         self, args: Mapping[str, object], media: MediaPayload, caption: str | None

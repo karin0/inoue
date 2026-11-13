@@ -2,6 +2,7 @@ import asyncio
 import os
 import re
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 from unittest.mock import MagicMock
@@ -16,8 +17,16 @@ from inoue.env import ME_LOWER
 from inoue.text import tilde
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from claude_agent_sdk import HookContext, HookInput, HookJSONOutput, SdkMcpTool
     from mcp.server import Server
+
+
+@asynccontextmanager
+async def free(_args: shell.ShellArgs) -> AsyncGenerator[None]:
+    '''Runs a command of the shell tool at once.'''
+    yield
 
 
 def untimed(text: str) -> str:
@@ -96,7 +105,7 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
     stopped: list[str], tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
     allowed = False
-    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: allowed, server(), [])
+    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: allowed, free, server(), [])
     refused = await tool.handler({'command': 'touch x'})
     assert refused['is_error']
     assert not (tmp_path / 'x').exists()
@@ -113,7 +122,7 @@ async def test_the_tool_refuses_a_turn_without_the_shell_and_logs_every_call(
 
 async def test_each_command_starts_in_the_directory_that_the_tool_names(tmp_path: Path):
     (tmp_path / 'a').mkdir()
-    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: True, server(), [])
+    tool = shell.shell_tool(str(tmp_path), 42, 'sid', None, lambda: True, free, server(), [])
     assert f'in a new shell in {tilde(str(tmp_path))},' in tool.description
     await tool.handler({'command': 'cd a'})
     result = await tool.handler({'command': 'pwd'})
@@ -122,7 +131,7 @@ async def test_each_command_starts_in_the_directory_that_the_tool_names(tmp_path
 
 @pytest.mark.parametrize('secs', [0, shell.MAX_SECS + 1])
 async def test_the_tool_rejects_a_timeout_out_of_range(stopped: list[str], secs: int):
-    tool = shell.shell_tool('/', 42, 'sid', None, lambda: True, server(), [])
+    tool = shell.shell_tool('/', 42, 'sid', None, lambda: True, free, server(), [])
     assert (await tool.handler({'command': 'true', 'timeout': secs}))['is_error']
     assert stopped == []
 
@@ -132,8 +141,8 @@ async def test_a_command_sees_the_ids_of_its_session_and_its_agent_at_its_start_
 ):
     monkeypatch.setattr(shell, 'AI_ENV', {'GIT_CONFIG_GLOBAL': '/app/gitconfig'})
     ids = iter(('topic-7', 'claw'))
-    tool = shell.shell_tool('/', 42, 'sid', lambda: next(ids), lambda: True, server(), [])
-    bare = shell.shell_tool('/', 42, 'sid', None, lambda: True, server(), [])
+    tool = shell.shell_tool('/', 42, 'sid', lambda: next(ids), lambda: True, free, server(), [])
+    bare = shell.shell_tool('/', 42, 'sid', None, lambda: True, free, server(), [])
     command = 'echo "$INOUE_SESSION_ID ${INOUE_AGENT_ID-unset} $GIT_CONFIG_GLOBAL"'
     for t, shown in ((tool, 'topic-7'), (tool, 'claw'), (bare, 'unset')):
         out = await t.handler({'command': command})
@@ -144,7 +153,7 @@ async def test_a_command_sees_the_ids_of_its_session_and_its_agent_at_its_start_
 
 def calling(*tools: SdkMcpTool[Any], calls: list[str] | None = None) -> SdkMcpTool[shell.ShellArgs]:
     made: list[str] = [] if calls is None else calls
-    return shell.shell_tool('/', 42, 'sid', None, lambda: True, server(*tools), made)
+    return shell.shell_tool('/', 42, 'sid', None, lambda: True, free, server(*tools), made)
 
 
 async def reported(calls: list[str]) -> str | None:

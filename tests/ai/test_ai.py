@@ -90,8 +90,10 @@ if TYPE_CHECKING:
         Callable,
         Coroutine,
         Generator,
+        Mapping,
         Sequence,
     )
+    from contextlib import AbstractAsyncContextManager
 
     from claude_agent_sdk import HookCallback, HookInput, RateLimitStatus, SdkMcpTool
 
@@ -952,6 +954,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         _before_compaction: object,
         _agent: object,
         _after_tool: object,
+        _shell_running: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
@@ -1011,6 +1014,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
         _before_compaction: object,
         _agent: object,
         _after_tool: object,
+        _shell_running: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             seen.append(latest())
@@ -1049,6 +1053,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
         _before_compaction: object,
         _agent: object,
         _after_tool: object,
+        _shell_running: object,
     ):
         async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
             blocks: list[ContentBlock] = []
@@ -1082,6 +1087,39 @@ async def test_each_text_and_media_of_a_turn_is_a_reply_in_their_order(
     rs = await ask('a')
     assert rs.output == ['…', 'before', STICKER, 'after']
     assert rs.handle.deleted
+
+
+async def test_a_send_call_of_a_shell_command_follows_the_texts_before_the_command(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def options(*args: object):
+        send = cast('Deliver', args[6])
+        running = cast(
+            'Callable[[Mapping[str, object]], AbstractAsyncContextManager[None]]', args[17]
+        )
+        command = {'command': 'inoue send'}
+
+        async def run():
+            async with running(command):
+                await send({'sticker': 'cats_by_bot/0'}, STICKER, None)
+
+        async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
+            call = asyncio.ensure_future(run())
+            await asyncio.sleep(0)
+            yield AssistantMessage(
+                [TextBlock('before'), ToolUseBlock('0', ai.SHELL_TOOL, command)], 'model'
+            )
+            # The stream holds no send call for the one that the command makes.
+            async with asyncio.timeout(1):
+                await call
+            yield ResultMessage('success', 0, 0, False, 1, 'id', result='')
+
+        monkeypatch.setattr(FakeClient, 'receive_response', see)
+        return ClaudeAgentOptions()
+
+    monkeypatch.setattr(ai, '_options', options)
+    rs = await ask('a')
+    assert rs.output == ['…', 'before', STICKER]
 
 
 async def test_a_turn_can_answer_with_media_alone(monkeypatch: pytest.MonkeyPatch):
@@ -1448,6 +1486,7 @@ def test_every_turn_has_the_same_tools():
         AsyncMock(),
         None,
         after_tool := AsyncMock(),
+        MagicMock(),
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -1494,6 +1533,7 @@ async def test_every_compaction_summarizes_the_chat():
         before,
         None,
         AsyncMock(),
+        MagicMock(),
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']
