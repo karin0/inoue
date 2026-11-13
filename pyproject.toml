@@ -30,7 +30,9 @@ dev = [
     "ruff>=0.15.12",
     "pyright>=1.1.409",
     "pyinstrument>=5.1.2",
-    "pytest>=9.0.3",
+    # pytest 9.2.0 deletes each MagicMock attribute whose monkeypatch it undoes, which
+    # pytest-dev/pytest#15287 tracks.
+    "pytest>=9.0.3,<9.2",
 ]
 
 [tool.uv.sources]
