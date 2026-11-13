@@ -202,10 +202,12 @@ def shell_tool(
     running: Callable[[ShellArgs], AbstractAsyncContextManager[None]],
     tools: Server[Any],
     calls: list[str],
+    note: str,
 ) -> SdkMcpTool[ShellArgs]:
     '''The shell tool, whose commands find the id of their agent, which may change
     between commands, through `agent`, and call the tools of `tools`. `calls`
-    gets a line for each call, which `calls_hook` reports.'''
+    gets a line for each call, which `calls_hook` reports, and `note` ends the
+    description with what differs in the calls of a command.'''
     base = {**os.environ, **AI_ENV, 'INOUE_SESSION_ID': session_id}
 
     @tool(
@@ -216,7 +218,7 @@ def shell_tool(
         f'process it leaves behind is killed when it exits. {tilde(sys.executable)} is the '
         'interpreter running this bot, with its packages such as Pillow, NumPy and yt-dlp. '
         f'`{tool_socket.COMMAND} <tool>` in the command calls your `mcp__{tools.name}__<tool>` '
-        'tool.',
+        f'tool.{note}',
         ShellArgs,
     )
     async def shell(args: ShellArgs) -> dict[str, Any]:

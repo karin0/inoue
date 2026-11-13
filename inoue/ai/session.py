@@ -64,7 +64,7 @@ from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
 from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
-from . import remote, shell
+from . import remote, shell, tool_socket
 from .agents import (
     agent_id,
     agent_name,
@@ -393,7 +393,18 @@ def _options(
     )
     calls: list[str] = []
     shell_tool = shell.shell_tool(
-        cwd, chat_id, session_id, agent_ids, shell_allowed, shell_running, chat['instance'], calls
+        cwd,
+        chat_id,
+        session_id,
+        agent_ids,
+        shell_allowed,
+        shell_running,
+        chat['instance'],
+        calls,
+        ''
+        if history is None
+        else f' `{tool_socket.COMMAND} chat` also returns the content of the messages that your '
+        'context already holds.',
     )
     calls_hook = shell.calls_hook(calls)
     servers: dict[str, McpServerConfig] = {

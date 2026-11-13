@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from claude_agent_sdk import create_sdk_mcp_server
 from PIL import Image, ImageColor
 from telegram import Dice, Message, Sticker, StickerSet
 from telegram.error import BadRequest
@@ -18,7 +19,7 @@ from telethon.tl.types import InputPeerUser
 from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
-from inoue.ai import chat_tools, frames, history, packs, screenshot
+from inoue.ai import chat_tools, frames, history, packs, screenshot, tool_socket
 from inoue.ai.agents import agent_id, agent_name, name_tool
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
@@ -238,6 +239,18 @@ async def test_the_chat_tool_reads_the_sender_of_a_message():
 async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
     receive(message(1, 'a'), message(2, 'b'))
     assert (await read({}, known=Known({}, {1: ('a', None, None)}, {}, None)))[0] == {'id': 1}
+
+
+async def test_a_command_reads_in_full_a_message_that_the_context_holds():
+    receive(message(1, 'a'))
+    chat = tools(known=Known({}, {1: ('a', None, None)}, {}, None))['chat']
+    server = create_sdk_mcp_server('telegram', tools=[chat])['instance']
+    async with tool_socket.serving(server, lambda _line: None) as directory:
+        command = await asyncio.create_subprocess_exec(
+            f'{directory}/{tool_socket.COMMAND}', 'chat', '{}', stdout=asyncio.subprocess.PIPE
+        )
+        out, _ = await command.communicate()
+    assert [m['text'] for m in json.loads(out)] == ['a']
 
 
 async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn_held_it():

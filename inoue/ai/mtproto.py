@@ -481,7 +481,7 @@ class MtprotoChat:
                 offset = chunk[-1].id
             else:
                 cut = True
-            content = [listing(await self.mtproto.describe(reversed(msgs[:limit])), await known())]
+            content = [await listing(await self.mtproto.describe(reversed(msgs[:limit])), known)]
             if cut:
                 content.append(
                     {

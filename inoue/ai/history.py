@@ -394,7 +394,7 @@ class Record:
                 query=args.get('query'),
                 sender_id=sender_id,
             )
-            return {'content': [listing(await _entries(rows), await known())]}
+            return {'content': [await listing(await _entries(rows), known)]}
 
         @tool('media', MEDIA_DESCRIPTION, MediaArgs)
         async def media(args: MediaArgs) -> ToolResult:

@@ -6,6 +6,7 @@ import shlex
 import sys
 import tempfile
 
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +23,9 @@ CLIENT = Path('inoue/ai/tool_client.py').resolve()
 REQUEST_LIMIT = 1 << 24
 # The characters of the arguments and of the result that the line of a call shows.
 SHOWN_CHARS = 200
+# Whether a command called the running tool. A command reads the result without
+# the context of the session.
+FROM_COMMAND: ContextVar[bool] = ContextVar('FROM_COMMAND', default=False)
 
 
 def _cut(text: str) -> str:
@@ -39,6 +43,7 @@ def _shown(result: dict[str, Any] | None) -> str:
 async def _call(server: Server[Any], name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     # The client reaches the tool through the server like Claude Code, so the
     # server checks the arguments and turns an exception into an error result.
+    FROM_COMMAND.set(True)
     async with Client(server) as client:
         result = await client.call_tool(name, arguments)
     content = [

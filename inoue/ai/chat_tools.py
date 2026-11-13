@@ -12,6 +12,7 @@ from bot import bot
 from inoue.env import USER_ID
 from inoue.text import tilde, visible
 
+from . import tool_socket
 from .frames import FRAMES_LIMIT, MAX_FRAMES, animated, grid
 
 if TYPE_CHECKING:
@@ -130,11 +131,13 @@ def _fit(data: bytes, mime: str) -> tuple[bytes, str]:
         return out.getvalue(), 'image/jpeg'
 
 
-def listing(entries: Iterable[Fields], known: Known) -> Fields:
-    return {
-        'type': 'text',
-        'text': json.dumps([known.fold(m) for m in entries], ensure_ascii=False),
-    }
+async def listing(entries: Iterable[Fields], known: Callable[[], Awaitable[Known]]) -> Fields:
+    '''`entries` as the chat tool returns them, where a turn gets by reference
+    each one that its context holds.'''
+    if not tool_socket.FROM_COMMAND.get():
+        held = await known()
+        entries = [held.fold(m) for m in entries]
+    return {'type': 'text', 'text': json.dumps(list(entries), ensure_ascii=False)}
 
 
 async def show(
