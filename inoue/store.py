@@ -646,16 +646,6 @@ class DataStore:
             )
         ]
 
-    def ai_reactions(self, thread_id: int, message_id: int, source: int) -> list[int]:
-        '''The ids of the reactions of `source` to `message_id` for the topic.'''
-        return [
-            id
-            for (id,) in self.conn.execute(
-                'SELECT id FROM AiTask WHERE thread_id = ? AND message_id = ? AND source = ?;',
-                (thread_id, message_id, source),
-            )
-        ]
-
     def delete_ai_task(self, id: int, thread_id: int) -> bool:
         with self.conn:
             r = self.conn.execute(

@@ -181,8 +181,7 @@ async def tell(to: Remote, by: str, name: str | None, text: str):
 
 
 async def react(to: Told, by: str, emoji: str):
-    '''Passes the reaction of the agent `by` to the text `to`, or takes it away
-    when `emoji` is empty.'''
+    '''Passes the reaction `emoji` of the agent `by` to the text `to`.'''
     await _send(to.by, {'from': by, 'reaction': emoji}, to.message_id)
 
 

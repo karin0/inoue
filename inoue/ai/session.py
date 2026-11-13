@@ -172,8 +172,6 @@ SILENT = '[[silent]]'
 ALBUM_SECS = 1
 # The reaction to a message that the turn running at its arrival did not take.
 UNJOINED = ReactionEmoji.ALIEN_MONSTER
-# A reaction waits this long for the one that replaces it.
-REACTION_SECS = 3
 
 
 def _guide(text: str, *, joined: bool = False) -> str:
@@ -1408,13 +1406,13 @@ class Session:
         if counts and not self._left:
             raise ValueError('No turn without a message of the owner is left.')
         await turn.reply.react(message_id, emoji)
+        if not emoji:
+            return
         match writer:
             case int():
-                pass_reaction(
-                    writer, message_id, self._key[1], emoji or '', unattended=not turn.attended
-                )
+                pass_reaction(writer, message_id, self._key[1], emoji, unattended=not turn.attended)
             case Told():
-                await remote.react(writer, agent_id(self._key[1]), emoji or '')
+                await remote.react(writer, agent_id(self._key[1]), emoji)
             case None:
                 return
         if counts:
@@ -1752,18 +1750,11 @@ async def _due(task: Task):
 
 
 def pass_reaction(agent: int, message_id: int, source: int, emoji: str, *, unattended: bool):
-    '''Replaces the reaction of `source` to `message_id` that waits for the turn
-    of `agent` with `emoji`, or takes it away when `emoji` is empty. The turn
-    waits a while for a reaction that replaces this one.'''
-    for id in db.ai_reactions(agent, message_id, source):
-        # A reaction whose turn runs has no timer.
-        if (timer := _timers.pop(id, None)) is not None:
-            timer.cancel()
-            db.delete_ai_task(id, agent)
-    if emoji:
-        at = int(time.time()) + REACTION_SECS
-        id = db.add_ai_task(agent, at, emoji, unattended, source, message_id)
-        _arm(Task(id, agent, at, emoji, unattended, source, message_id), at)
+    '''Starts a turn of `agent` about the reaction `emoji` of `source` to
+    `message_id`.'''
+    at = int(time.time())
+    id = db.add_ai_task(agent, at, emoji, unattended, source, message_id)
+    _arm(Task(id, agent, at, emoji, unattended, source, message_id), at)
 
 
 def handle_reaction(r: MessageReactionUpdated):
@@ -1773,8 +1764,8 @@ def handle_reaction(r: MessageReactionUpdated):
         return
     if not isinstance(agent := author(m), int):
         agent = thread(m)
-    if _is_agent(agent):
-        emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
+    emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
+    if emoji and _is_agent(agent):
         pass_reaction(agent, r.message_id, agent, emoji, unattended=False)
 
 
@@ -1811,21 +1802,8 @@ async def handle_remote(msg: Message, bot_id: int):
             and (reply := msg.reply_to_message) is not None
         ):
             match rest:
-                case {'reaction': str(emoji)}:
-                    for id in db.ai_reactions(thread_id, reply.message_id, bot_id):
-                        # A reaction whose turn runs has no timer.
-                        if (timer := _timers.pop(id, None)) is not None:
-                            timer.cancel()
-                            db.delete_ai_task(id, thread_id)
-                    if emoji:
-                        _waits(
-                            thread_id,
-                            now + REACTION_SECS,
-                            emoji,
-                            bot_id,
-                            reply.message_id,
-                            Peer(by, text=text),
-                        )
+                case {'reaction': str(emoji)} if emoji:
+                    _waits(thread_id, now, emoji, bot_id, reply.message_id, Peer(by, text=text))
                 case {'undelivered': True}:
                     _waits(thread_id, now, text, bot_id, None, Peer(by))
                 case _:

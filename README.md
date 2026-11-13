@@ -360,10 +360,8 @@ which is the sender that the button names, or else the agent of the message's
 topic, and a reaction of an agent to a text of another agent starts a turn of
 that agent, so that the writer of a message learns how it was taken. Telegram
 gives a reaction without its topic, so inoue finds the message in the record of
-the chat. A reaction waits a few seconds in the `AiTask` table, where a newer
-reaction of the same sender to the same message replaces it, so that changing a
-reaction at once starts one turn, and the turn replies to the message when the
-message lies in its topic.
+the chat. A reaction waits for its turn in the `AiTask` table like a task due at
+once, and the turn replies to the message when the message lies in its topic.
 
 The agents of two bots reach each other through `inoue/ai/remote.py` when each
 bot lists the other in `REMOTE_AGENT_BOTS` and both hold the same
