@@ -75,7 +75,7 @@ from .agents import (
     thread_of,
     valid,
 )
-from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp
+from .chat_tools import IMAGE_LIMIT, SERVER, TOOLS, Fields, History, Tool, named, stamp, strict
 from .history import (
     AGENT_KEY,
     Record,
@@ -385,10 +385,13 @@ def _options(
     chat = create_sdk_mcp_server(
         SERVER,
         tools=[
-            *chat_tools,
-            send_tool(cwd, chat_id, history, shell_allowed, send, rich, dice, widget),
-            stickers_tool(CWD, history, agent),
-            transcript.tool(),
+            strict(t)
+            for t in (
+                *chat_tools,
+                send_tool(cwd, chat_id, history, shell_allowed, send, rich, dice, widget),
+                stickers_tool(CWD, history, agent),
+                transcript.tool(),
+            )
         ],
     )
     calls: list[str] = []
@@ -408,7 +411,7 @@ def _options(
     )
     calls_hook = shell.calls_hook(calls)
     servers: dict[str, McpServerConfig] = {
-        shell.SERVER: create_sdk_mcp_server(shell.SERVER, tools=[shell_tool]),
+        shell.SERVER: create_sdk_mcp_server(shell.SERVER, tools=[strict(shell_tool)]),
         SERVER: chat,
     }
     tools = ['WebSearch', 'WebFetch', 'Read', *shell.FILE_TOOLS]

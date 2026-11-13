@@ -30,6 +30,7 @@ from claude_agent_sdk import (
     TextBlock,
     ToolUseBlock,
 )
+from mcp import Client
 from telegram import (
     Animation,
     Chat,
@@ -96,6 +97,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from claude_agent_sdk import HookCallback, HookInput, RateLimitStatus, SdkMcpTool
+    from mcp.types import TextContent
 
     from inoue.ai.send import Deliver
 
@@ -1465,6 +1467,53 @@ def test_every_claude_code_runs_in_a_mode_that_restricted_mode_takes():
 def test_claude_code_gets_the_settings_of_the_deployment(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, 'SETTINGS', '/app/settings.json')
     assert ai._cli_options('/ai/chats/42').settings == '/app/settings.json'
+
+
+@pytest.mark.parametrize(
+    ('server', 'tool', 'args', 'error'),
+    [
+        (ai.shell.SERVER, 'shell', {'command': 'true', 'cwd': '/'}, '`command`, `timeout`'),
+        (
+            ai.SERVER,
+            'transcript',
+            {'pattern': 'a', 'ids': [1]},
+            'Unknown argument `ids`. The tool takes `pattern`',
+        ),
+        (
+            ai.SERVER,
+            'send',
+            {'widget': {'path': 'a', 'html': ''}},
+            '`html` in `widget`. `widget` takes `path`',
+        ),
+    ],
+)
+async def test_every_tool_fails_on_an_argument_that_it_lacks(
+    server: str, tool: str, args: dict[str, object], error: str
+):
+    options = OPTIONS(
+        '/ai/chats/42',
+        CHAT_ID,
+        'sid',
+        'prompt',
+        None,
+        lambda: True,
+        AsyncMock(),
+        AsyncMock(),
+        AsyncMock(),
+        AsyncMock(),
+        None,
+        AsyncMock(),
+        lambda: 1,
+        [],
+        AsyncMock(),
+        None,
+        AsyncMock(),
+        MagicMock(),
+    )
+    async with Client(cast('dict', options.mcp_servers)[server]['instance']) as client:
+        result = await client.call_tool(tool, args)
+    assert result.is_error
+    assert error in cast('TextContent', result.content[0]).text
 
 
 def test_every_turn_has_the_same_tools():

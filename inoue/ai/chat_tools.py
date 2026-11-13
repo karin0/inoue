@@ -1,10 +1,20 @@
 import asyncio
 import base64
+import dataclasses
 import io
 import json
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    NotRequired,
+    Protocol,
+    TypedDict,
+    cast,
+    get_type_hints,
+    is_typeddict,
+)
 
 from PIL import Image, UnidentifiedImageError
 
@@ -16,7 +26,7 @@ from . import tool_socket
 from .frames import FRAMES_LIMIT, MAX_FRAMES, animated, grid
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from claude_agent_sdk import SdkMcpTool
     from telegram import Dice
@@ -67,6 +77,8 @@ type ToolResult = dict[str, Any]
 type Fields = dict[str, object]
 # `create_sdk_mcp_server` takes tools of every argument type as `SdkMcpTool[Any]`.
 type Tool = SdkMcpTool[Any]
+# The names of the arguments of an object, each with those of its own object.
+type Names = Mapping[str, Names | None]
 
 
 class ChatArgs(TypedDict):
@@ -106,6 +118,35 @@ class History(Protocol):
         '''The media of a message, which the send tool sends again, or its
         dice, which the send tool rolls again.'''
         ...
+
+
+def _names(args: type) -> Names:
+    hints = get_type_hints(args)
+    return {k: _names(t) if is_typeddict(t) else None for k, t in hints.items()}
+
+
+def _check(args: Mapping[str, object], names: Names, inside: str | None = None):
+    for k, v in args.items():
+        if k not in names:
+            place, owner = (
+                ('', 'The tool') if inside is None else (f' in `{inside}`', f'`{inside}`')
+            )
+            known = ', '.join(f'`{n}`' for n in names)
+            raise ValueError(f'Unknown argument `{k}`{place}. {owner} takes {known}.')
+        if (inner := names[k]) is not None:
+            _check(cast('Mapping[str, object]', v), inner, k)
+
+
+def strict(tool: Tool) -> Tool:
+    '''`tool`, which fails on an argument that its type lacks. The schema that
+    claude-agent-sdk builds from a `TypedDict` lets every other name pass.'''
+    names = _names(cast('type', tool.input_schema))
+
+    async def handler(args: Mapping[str, object]) -> ToolResult:
+        _check(args, names)
+        return await tool.handler(args)
+
+    return dataclasses.replace(tool, handler=handler)
 
 
 def error(text: str) -> ToolResult:
