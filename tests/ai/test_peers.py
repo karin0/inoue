@@ -87,9 +87,9 @@ class Owner:
         markup = request.edit_reply_markup.call_args.args[0] if label == 'Revoke' else None
         markup = markup or request.reply_markup
         [button] = [b for b in markup.inline_keyboard[0] if b.text == label]
-        _, action, n = button.callback_data.split('_')
-        query = MagicMock(answer=AsyncMock(), edit_message_reply_markup=AsyncMock())
-        await peers.handle_grant(query, action, int(n))
+        _, action, *ids = button.callback_data.split('_')
+        query = MagicMock(answer=AsyncMock(), edit_message_reply_markup=request.edit_reply_markup)
+        await peers.handle_grant(query, action, *map(int, ids))
         return query
 
 
@@ -164,13 +164,20 @@ async def test_a_denied_request_reads_nothing(owner: Owner):
     client.get_messages.assert_not_called()
 
 
-async def test_a_request_expires_unanswered(owner: Owner, monkeypatch: pytest.MonkeyPatch):
+async def test_a_request_is_answered_after_its_call_ended(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(peers, 'GRANT_SECS', 0)
-    with pytest.raises(ValueError, match='in time'):
-        await tools(MagicMock())['read'].handler({'chat': 'over_bot'})
-    owner.requests[0].edit_reply_markup.assert_awaited_once_with()
-    query = await owner.press(owner.requests[0], 'Allow')
-    query.answer.assert_awaited_once_with('The request has expired.')
+    client = MagicMock(get_messages=AsyncMock(return_value=[message(1, 'a')]))
+    read = tools(client)['read']
+    with pytest.raises(ValueError, match='not answered'):
+        await read.handler({'chat': 'over_bot'})
+    [request] = owner.requests
+    request.edit_reply_markup.assert_not_called()
+    query = await owner.press(request, 'Allow')
+    query.answer.assert_awaited_once_with()
+    assert texts(await read.handler({'chat': 'over_bot'})) == ['a']
+    assert owner.requests == [request]
 
 
 async def test_a_revoked_grant_is_asked_for_again(owner: Owner):
@@ -181,7 +188,7 @@ async def test_a_revoked_grant_is_asked_for_again(owner: Owner):
     await owner.press(owner.requests[0], 'Allow')
     await call
     query = await owner.press(owner.requests[0], 'Revoke')
-    query.edit_message_reply_markup.assert_awaited_once_with()
+    query.edit_message_reply_markup.assert_awaited_with()
     call = asyncio.ensure_future(read.handler({'chat': 'over_bot'}))
     await until(lambda: len(owner.requests) == 2)
     call.cancel()

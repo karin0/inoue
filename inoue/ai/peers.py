@@ -4,7 +4,6 @@ chats and topics that `USER_ID` grants to a session, each with a button, and
 
 import asyncio
 import html
-import itertools
 import json
 
 from pathlib import Path
@@ -79,10 +78,9 @@ class PostArgs(TargetArgs):
     wait: NotRequired[float]
 
 
-# The answer to each request that waits for a button, by the number in its
-# callback data.
-_requests: dict[int, asyncio.Future[bool]] = {}
-_numbers = itertools.count()
+# The answer that the calls of a tool wait for, by the topic of the session,
+# the chat and the topic of the chat of the grant that they ask for.
+_requests: dict[tuple[int, int, int], asyncio.Future[bool]] = {}
 
 
 def _markup(*buttons: tuple[str, str]) -> InlineKeyboardMarkup:
@@ -161,14 +159,21 @@ async def handle_revoke(rs: Responder, query: CallbackQuery, id: int):
 
 
 @callback_query('grant')
-async def handle_grant(query: CallbackQuery, action: str, n: int):
-    match action:
-        case 'allow' | 'deny':
-            if (answer := _requests.pop(n, None)) is None:
-                return await query.answer('The request has expired.')
-            answer.set_result(action == 'allow')
-        case 'revoke':
-            db.delete_ai_grant(n)
+async def handle_grant(query: CallbackQuery, action: str, *ids: int):
+    '''Answers the request for the grant that the button holds, which stays
+    valid after the call that asked has ended.'''
+    match action, ids:
+        case 'allow' | 'deny', (thread_id, chat_id, topic):
+            if allowed := action == 'allow':
+                id = db.add_ai_grant(thread_id, chat_id, topic)
+                log.info('ai: agent %d: granted %d/%d', thread_id, chat_id, topic)
+                await query.edit_message_reply_markup(_markup(('Revoke', f'revoke_{id}')))
+            else:
+                await query.edit_message_reply_markup()
+            if (answer := _requests.pop((thread_id, chat_id, topic), None)) is not None:
+                answer.set_result(allowed)
+        case 'revoke', (id,):
+            db.delete_ai_grant(id)
             await query.edit_message_reply_markup()
         case _:
             raise ValueError(f'bad grant callback: {action}')
@@ -194,28 +199,23 @@ class Peers:
             return
         name = _name(chat_id, await self._mtproto.client.get_entity(peer), topic)
         text = f'{agent_name(self._thread_id)} asks to read and post as you in {name}.'
-        n = next(_numbers)
-        _requests[n] = answer = asyncio.get_running_loop().create_future()
-        m = await bot.send_message(
+        key = (self._thread_id, chat_id, topic)
+        ids = '_'.join(map(str, key))
+        answer = _requests.setdefault(key, asyncio.get_running_loop().create_future())
+        await bot.send_message(
             USER_ID,
             text,
             message_thread_id=self._thread_id or None,
-            reply_markup=_markup(('Allow', f'allow_{n}'), ('Deny', f'deny_{n}')),
+            reply_markup=_markup(('Allow', f'allow_{ids}'), ('Deny', f'deny_{ids}')),
         )
         try:
             async with asyncio.timeout(GRANT_SECS):
-                allowed = await answer
+                # The other calls that ask for the grant wait for the same answer.
+                allowed = await asyncio.shield(answer)
         except TimeoutError:
-            await m.edit_reply_markup()
-            raise ValueError('The owner did not answer the request in time.') from None
-        finally:
-            _requests.pop(n, None)
+            raise ValueError('The owner has not answered the request yet.') from None
         if not allowed:
-            await m.edit_reply_markup()
             raise ValueError('The owner denied the request.')
-        id = db.add_ai_grant(self._thread_id, chat_id, topic)
-        log.info('ai: agent %d: granted %d/%d', self._thread_id, chat_id, topic)
-        await m.edit_reply_markup(_markup(('Revoke', f'revoke_{id}')))
 
     async def _replies(self, peer: EntityLike, topic: int, after: int, limit: float) -> Fields:
         '''The messages after `after`, once one has arrived and for `QUIET_SECS`
