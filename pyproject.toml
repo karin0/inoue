@@ -40,7 +40,6 @@ ptbcontrib = { git = "https://github.com/python-telegram-bot/ptbcontrib", rev = 
 
 [tool.uv]
 exclude-newer = "15 days"
-exclude-newer-package = {pyasn1 = "2026-10-27T06:32:50Z"}
 
 [tool.ruff]
 line-length = 100
