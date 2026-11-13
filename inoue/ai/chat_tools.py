@@ -74,6 +74,7 @@ class ChatArgs(TypedDict):
     limit: NotRequired[int]
     query: NotRequired[str]
     from_message_id: NotRequired[int]
+    message_id: NotRequired[int]
 
 
 class MessageArgs(TypedDict):
@@ -137,7 +138,18 @@ async def listing(entries: Iterable[Fields], known: Callable[[], Awaitable[Known
     if not tool_socket.FROM_COMMAND.get():
         held = await known()
         entries = [held.fold(m) for m in entries]
+    return full(entries)
+
+
+def full(entries: Iterable[Fields]) -> Fields:
     return {'type': 'text', 'text': json.dumps(list(entries), ensure_ascii=False)}
+
+
+def alone(args: ChatArgs) -> int | None:
+    '''The `message_id` of `args`, which excludes every other argument.'''
+    if (id := args.get('message_id')) is not None and len(args) > 1:
+        raise ValueError('`message_id` cannot be combined with another argument.')
+    return id
 
 
 async def show(

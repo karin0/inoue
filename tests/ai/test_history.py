@@ -241,6 +241,28 @@ async def test_the_chat_tool_refers_to_a_message_that_the_context_holds():
     assert (await read({}, known=Known({}, {1: ('a', None, None)}, {}, None)))[0] == {'id': 1}
 
 
+async def test_the_chat_tool_reads_one_message_by_its_id_in_full_after_the_answered_one():
+    receive(message(1, 'a'), message(2, 'b'), message(3, 'c'))
+    known = Known({}, {3: ('c', None, None)}, {}, None)
+    [m] = await read({'message_id': 3}, known=known, latest=2)
+    assert (m['id'], m['text']) == (3, 'c')
+
+
+@pytest.mark.parametrize(
+    ('args', 'error'),
+    [
+        ({'message_id': 5}, 'No message 5'),
+        ({'message_id': 1, 'limit': 1}, 'cannot be combined'),
+    ],
+)
+async def test_the_chat_tool_fails_on_an_id_without_a_message_or_with_another_argument(
+    args: dict[str, object], error: str
+):
+    receive(message(1, 'a'))
+    with pytest.raises(ValueError, match=error):
+        await read(args)
+
+
 async def test_a_command_reads_in_full_a_message_that_the_context_holds():
     receive(message(1, 'a'))
     chat = tools(known=Known({}, {1: ('a', None, None)}, {}, None))['chat']

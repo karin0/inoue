@@ -524,6 +524,25 @@ async def test_the_chat_tool_refers_to_a_message_that_the_context_holds(
     assert json.loads(content[0]['text'])[1] == {'id': 2}
 
 
+async def test_the_chat_tool_reads_one_message_by_its_id_in_full_after_the_answered_one(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    client = MagicMock()
+    known = Known({}, {5: (None, None, None)}, {}, None)
+    chat = tools(monkeypatch, client, InputPeerUser(42, 0), known, latest=3)['chat']
+    listed, _ = history([8] * 5)
+    [fifth] = await listed(None, offset_id=6, limit=1)
+    client.get_messages = AsyncMock(side_effect=lambda _chat, ids: fifth if ids == 5 else None)
+    [m] = json.loads((await chat.handler({'message_id': 5}))['content'][0]['text'])
+    assert m['id'] == 5
+    assert 'from' in m
+    with pytest.raises(ValueError, match='No message 6'):
+        await chat.handler({'message_id': 6})
+    with pytest.raises(ValueError, match='cannot be combined'):
+        await chat.handler({'message_id': 5, 'query': 'a'})
+
+
 EMPTY_PROFILE = MagicMock(
     full_user=MagicMock(about=None, birthday=None, personal_channel_id=None),
     full_chat=MagicMock(about=None),

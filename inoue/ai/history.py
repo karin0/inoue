@@ -50,7 +50,9 @@ from .chat_tools import (
     MediaArgs,
     Tool,
     ToolResult,
+    alone,
     error,
+    full,
     image,
     listing,
     media,
@@ -378,10 +380,13 @@ class Record:
             'Read messages of the current chat, ending before `before_id` '
             'or at the message you answer. With `query`, read only the messages whose text '
             'contains it, and with `from_message_id`, only those of the sender of that '
-            'message.',
+            'message. With only `message_id`, read that one message in full, even when it is newer '
+            'than the message you answer.',
             ChatArgs,
         )
         async def chat(args: ChatArgs) -> ToolResult:
+            if (id := alone(args)) is not None:
+                return {'content': [full([await entry(self._message(id))])]}
             sender_id = None
             if (id := args.get('from_message_id')) is not None:
                 _, _, sender_id = _sender(self._message(id))

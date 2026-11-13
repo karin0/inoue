@@ -49,7 +49,9 @@ from .chat_tools import (
     MessageArgs,
     Tool,
     ToolResult,
+    alone,
     error,
+    full,
     image,
     listing,
     media,
@@ -446,10 +448,13 @@ class MtprotoChat:
             'Read messages of the current chat, ending before `before_id` '
             'or at the message you answer. With `query`, read only the messages that '
             "Telegram's search matches with it, and with `from_message_id`, only those "
-            'of the sender of that message.',
+            'of the sender of that message. With only `message_id`, read that one message in '
+            'full, even when it is newer than the message you answer.',
             ChatArgs,
         )
         async def chat(args: ChatArgs) -> ToolResult:
+            if (id := alone(args)) is not None:
+                return {'content': [full(await self.mtproto.describe([await self._message(id)]))]}
             entity = await self._entity()
             limit = min(args.get('limit', 50), HISTORY_LIMIT)
             sender = from_user = None
