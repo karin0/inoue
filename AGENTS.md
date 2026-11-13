@@ -31,6 +31,11 @@ names each thing as Claude meets it there, and leaves out how the bot works
 behind it, such as the buttons that `USER_ID` presses, the forms of an id and the
 branches of the code.
 
+Everything that Claude reads from the bot counts as a prompt here, including
+the tool descriptions and schemas, the tool results and the error messages.
+Check every change to them against this section repeatedly, and report its diff
+to the user.
+
 ## Tests
 
 The task lifecycle of the render half in `render_bridge.py`, `render_ctx.py` and
