@@ -927,6 +927,7 @@ class Session:
         '_deadline',
         '_left',
         '_configure',
+        '_compacted',
         '_tokens',
         '_reading',
         '_waiting',
@@ -993,6 +994,8 @@ class Session:
         # The options of the session `sid`, which `rewind` moves to.
         self._configure = options
         self._options = options(sid)
+        # Whether the context was compacted since the client connected.
+        self._compacted = False
         self._guest = guest
         self._lock = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
@@ -1276,6 +1279,7 @@ class Session:
                     match m:
                         case SystemMessage(subtype='compact_boundary'):
                             _log_compaction(m, cause)
+                            self._compacted = True
                             await see(m)
                         case RateLimitEvent(rate_limit_info=info, session_id=session_id):
                             quota.see(info)
@@ -1684,8 +1688,19 @@ class Session:
             self._idle = None
 
     async def _connect(self) -> ClaudeSDKClient:
+        # The CLI keeps the system prompt that it started with, and a compaction
+        # leaves the prompt cache only that prompt, so a new CLI costs the least
+        # then.
+        if self._compacted:
+            self._compacted = False
+            await self._disconnect()
         if (client := self._client) is None:
             resume = self._resume
+            # A copy of the session shares the system prompt of this client.
+            self._options = dataclasses.replace(
+                self._options,
+                system_prompt=system_prompt(self._key[0], self._cwd, guest=self._guest),
+            )
             client = ClaudeSDKClient(
                 dataclasses.replace(
                     self._options,

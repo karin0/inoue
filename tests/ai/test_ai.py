@@ -1579,6 +1579,25 @@ async def test_a_session_appends_the_agents_file_of_its_own_directory_to_its_sys
     assert prompts == [f'{base}\n\n{rules} rules']
 
 
+async def test_a_change_to_the_agents_file_takes_effect_after_the_next_compaction(
+    clients: list[FakeClient],
+):
+    agents = Path(ai.workdir(USER_ID), ai.AGENTS_FILE)
+    agents.parent.mkdir(parents=True)
+    agents.write_text('old rules')
+    await owner('a')
+    agents.write_text('new rules')
+    await owner('b')
+    [client] = clients
+    assert cast('str', client.options.system_prompt).endswith('old rules')
+    await owner('full')
+    assert not client.disconnected
+    await owner('c')
+    assert client.disconnected
+    assert not clients[-1].options.fork_session
+    assert cast('str', clients[-1].options.system_prompt).endswith('new rules')
+
+
 @pytest.mark.parametrize(
     ('chat_id', 'guest_query_id', 'public', 'inline'),
     [(USER_ID, None, False, False), (CHAT_ID, None, True, False), (CHAT_ID, 'guest', True, True)],
@@ -3041,7 +3060,7 @@ async def test_a_restart_restores_an_idle_session_as_the_message_that_loaded_it(
     await restart(monkeypatch, ahead=1)
     await settle()
     assert [c.texts for c in clients] == [['a'], ['/compact']]
-    assert guests == [guest_query is not None] * 2
+    assert set(guests) == {guest_query is not None}
 
 
 async def test_a_restart_wakes_at_once_a_session_whose_idle_timer_passed_while_its_cache_lasts(
