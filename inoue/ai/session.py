@@ -368,6 +368,7 @@ def system_prompt(chat_id: int, cwd: str, *, guest: bool) -> str:
 
 
 def _options(
+    *,
     cwd: str,
     chat_id: int,
     session_id: str,
@@ -405,7 +406,16 @@ def _options(
             strict(t)
             for t in (
                 *chat_tools,
-                send_tool(cwd, chat_id, history, shell_allowed, send, rich, dice, widget),
+                send_tool(
+                    cwd,
+                    chat_id,
+                    history,
+                    shell_allowed,
+                    deliver=send,
+                    rich=rich,
+                    dice=dice,
+                    widget=widget,
+                ),
                 stickers_tool(CWD, history, agent),
                 transcript.tool(),
             )
@@ -1003,25 +1013,25 @@ class Session:
 
         def options(sid: str) -> ClaudeAgentOptions:
             return _options(
-                cwd,
-                key[0],
-                sid,
-                prompt,
-                history,
-                self._allows_shell,
-                self._send,
-                self._send_rich,
-                self._send_dice,
-                self._send_widget if key[0] == USER_ID else None,
+                cwd=cwd,
+                chat_id=key[0],
+                session_id=sid,
+                prompt=prompt,
+                history=history,
+                shell_allowed=self._allows_shell,
+                send=self._send,
+                rich=self._send_rich,
+                dice=self._send_dice,
+                widget=self._send_widget if key[0] == USER_ID else None,
                 # The bot is no member of the chat of a guest message.
-                None if guest else self._react,
-                self.known,
-                self._answered,
-                private,
-                self._before_compaction,
-                key[1] if key[0] == USER_ID else None,
-                self._join,
-                self._shell,
+                react=None if guest else self._react,
+                known=self.known,
+                latest=self._answered,
+                private=private,
+                before_compaction=self._before_compaction,
+                agent=key[1] if key[0] == USER_ID else None,
+                after_tool=self._join,
+                shell_running=self._shell,
             )
 
         # The options of the session `sid`, which `rewind` moves to.

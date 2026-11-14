@@ -252,11 +252,11 @@ class FakeClient:
         self.disconnected = True
 
 
-def fake_options(*args: object) -> ClaudeAgentOptions:
+def fake_options(**args: object) -> ClaudeAgentOptions:
     '''Options with the PreCompact hook that runs ahead of a compaction, and the
     hook that runs after a tool call.'''
-    before = cast('Callable[[], Awaitable[None]]', args[14])
-    after_tool = cast('HookCallback', args[16])
+    before = cast('Callable[[], Awaitable[None]]', args['before_compaction'])
+    after_tool = cast('HookCallback', args['after_tool'])
     return ClaudeAgentOptions(
         hooks={
             'PreCompact': [ai._compaction_hook(before)],
@@ -634,20 +634,7 @@ async def test_the_message_that_loads_a_session_decides_its_system_prompt(
 
     reacts: list[object] = []
 
-    def options(
-        _cwd: str,
-        _chat_id: int,
-        _session_id: str,
-        prompt: str,
-        _history: object,
-        _allowed: object,
-        _send: object,
-        _rich: object,
-        _dice: object,
-        _widget: object,
-        react: object,
-        *_: object,
-    ) -> ClaudeAgentOptions:
+    def options(*, prompt: str, react: object, **_: object) -> ClaudeAgentOptions:
         prompts.append(prompt)
         reacts.append(react)
         return ClaudeAgentOptions()
@@ -938,26 +925,7 @@ def allowed(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     '''Whether each turn allows the shell, as the shell tool sees it.'''
     allowed: list[bool] = []
 
-    def options(
-        _cwd: str,
-        _chat_id: int,
-        _session_id: str,
-        _prompt: str,
-        _history: object,
-        shell_allowed: Callable[[], bool],
-        _attach: object,
-        _rich: object,
-        _dice: object,
-        _widget: object,
-        _react: object,
-        _known: object,
-        _latest: object,
-        _private: object,
-        _before_compaction: object,
-        _agent: object,
-        _after_tool: object,
-        _shell_running: object,
-    ):
+    def options(*, shell_allowed: Callable[[], bool], **_: object):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             allowed.append(shell_allowed())
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
@@ -998,26 +966,7 @@ async def test_the_chat_tools_read_up_to_the_message_that_each_turn_answers(
 ):
     seen: list[int] = []
 
-    def options(
-        _cwd: str,
-        _chat_id: int,
-        _session_id: str,
-        _prompt: str,
-        _history: object,
-        _allowed: object,
-        _attach: object,
-        _rich: object,
-        _dice: object,
-        _widget: object,
-        _react: object,
-        _known: object,
-        latest: Callable[[], int],
-        _private: object,
-        _before_compaction: object,
-        _agent: object,
-        _after_tool: object,
-        _shell_running: object,
-    ):
+    def options(*, latest: Callable[[], int], **_: object):
         async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
             seen.append(latest())
             yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
@@ -1037,26 +986,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, *events: str | MediaPayload):
     message with the texts before it, and the SDK runs it before the reply sees
     the message.'''
 
-    def options(
-        _cwd: str,
-        _chat_id: int,
-        _session_id: str,
-        _prompt: str,
-        _history: object,
-        _allowed: object,
-        send: Deliver,
-        _rich: object,
-        _dice: object,
-        _widget: object,
-        _react: object,
-        _known: object,
-        _latest: object,
-        _private: object,
-        _before_compaction: object,
-        _agent: object,
-        _after_tool: object,
-        _shell_running: object,
-    ):
+    def options(*, send: Deliver, **_: object):
         async def see(self: FakeClient) -> AsyncIterator[AssistantMessage | ResultMessage]:
             blocks: list[ContentBlock] = []
             for i, e in enumerate(events):
@@ -1094,10 +1024,11 @@ async def test_each_text_and_media_of_a_turn_is_a_reply_in_their_order(
 async def test_a_send_call_of_a_shell_command_follows_the_texts_before_the_command(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    def options(*args: object):
-        send = cast('Deliver', args[6])
+    def options(**args: object):
+        send = cast('Deliver', args['send'])
         running = cast(
-            'Callable[[Mapping[str, object]], AbstractAsyncContextManager[None]]', args[17]
+            'Callable[[Mapping[str, object]], AbstractAsyncContextManager[None]]',
+            args['shell_running'],
         )
         command = {'command': 'inoue send'}
 
@@ -1491,24 +1422,24 @@ async def test_every_tool_fails_on_an_argument_that_it_lacks(
     server: str, tool: str, args: dict[str, object], error: str
 ):
     options = OPTIONS(
-        '/ai/chats/42',
-        CHAT_ID,
-        'sid',
-        'prompt',
-        None,
-        lambda: True,
-        AsyncMock(),
-        AsyncMock(),
-        AsyncMock(),
-        AsyncMock(),
-        None,
-        AsyncMock(),
-        lambda: 1,
-        [],
-        AsyncMock(),
-        None,
-        AsyncMock(),
-        MagicMock(),
+        cwd='/ai/chats/42',
+        chat_id=CHAT_ID,
+        session_id='sid',
+        prompt='prompt',
+        history=None,
+        shell_allowed=lambda: True,
+        send=AsyncMock(),
+        rich=AsyncMock(),
+        dice=AsyncMock(),
+        widget=AsyncMock(),
+        react=None,
+        known=AsyncMock(),
+        latest=lambda: 1,
+        private=[],
+        before_compaction=AsyncMock(),
+        agent=None,
+        after_tool=AsyncMock(),
+        shell_running=MagicMock(),
     )
     async with Client(cast('dict', options.mcp_servers)[server]['instance']) as client:
         result = await client.call_tool(tool, args)
@@ -1518,24 +1449,24 @@ async def test_every_tool_fails_on_an_argument_that_it_lacks(
 
 def test_every_turn_has_the_same_tools():
     options = OPTIONS(
-        '/ai/chats/42',
-        CHAT_ID,
-        'sid',
-        'prompt',
-        MagicMock(),
-        lambda: False,
-        AsyncMock(),
-        AsyncMock(),
-        AsyncMock(),
-        None,
-        AsyncMock(),
-        AsyncMock(),
-        lambda: 1,
-        [],
-        AsyncMock(),
-        None,
-        after_tool := AsyncMock(),
-        MagicMock(),
+        cwd='/ai/chats/42',
+        chat_id=CHAT_ID,
+        session_id='sid',
+        prompt='prompt',
+        history=MagicMock(),
+        shell_allowed=lambda: False,
+        send=AsyncMock(),
+        rich=AsyncMock(),
+        dice=AsyncMock(),
+        widget=None,
+        react=AsyncMock(),
+        known=AsyncMock(),
+        latest=lambda: 1,
+        private=[],
+        before_compaction=AsyncMock(),
+        agent=None,
+        after_tool=(after_tool := AsyncMock()),
+        shell_running=MagicMock(),
     )
     assert options.system_prompt == 'prompt'
     assert options.tools == ['WebSearch', 'WebFetch', 'Read', 'Write', 'Edit']
@@ -1565,24 +1496,24 @@ def test_every_turn_has_the_same_tools():
 async def test_every_compaction_summarizes_the_chat():
     before = AsyncMock()
     options = OPTIONS(
-        '/ai/chats/42',
-        CHAT_ID,
-        'sid',
-        'prompt',
-        MagicMock(),
-        lambda: False,
-        AsyncMock(),
-        AsyncMock(),
-        AsyncMock(),
-        None,
-        AsyncMock(),
-        AsyncMock(),
-        lambda: 1,
-        [],
-        before,
-        None,
-        AsyncMock(),
-        MagicMock(),
+        cwd='/ai/chats/42',
+        chat_id=CHAT_ID,
+        session_id='sid',
+        prompt='prompt',
+        history=MagicMock(),
+        shell_allowed=lambda: False,
+        send=AsyncMock(),
+        rich=AsyncMock(),
+        dice=AsyncMock(),
+        widget=None,
+        react=AsyncMock(),
+        known=AsyncMock(),
+        latest=lambda: 1,
+        private=[],
+        before_compaction=before,
+        agent=None,
+        after_tool=AsyncMock(),
+        shell_running=MagicMock(),
     )
     # A hook without a matcher runs for both manual and automatic compactions.
     [matcher] = cast('dict', options.hooks)['PreCompact']
@@ -1600,8 +1531,8 @@ async def test_only_a_session_of_the_private_chat_is_an_agent(
 ):
     agents: list[object] = []
 
-    def options(*args: object):
-        agents.append(args[15])
+    def options(**args: object):
+        agents.append(args['agent'])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
@@ -1615,7 +1546,7 @@ async def test_a_session_appends_the_agents_file_of_its_own_directory_to_its_sys
 ):
     prompts: list[str] = []
 
-    def options(_cwd: str, _chat_id: int, _session_id: str, prompt: str, *_: object):
+    def options(*, prompt: str, **_: object):
         prompts.append(prompt)
         return ClaudeAgentOptions()
 
@@ -2267,7 +2198,7 @@ async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has_a
 async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
+    monkeypatch.setattr(ai, '_options', lambda cwd, **_: ClaudeAgentOptions(cwd=cwd))
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
@@ -2280,8 +2211,8 @@ async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts
 ):
     private: list[list[str]] = []
 
-    def options(*args: object) -> ClaudeAgentOptions:
-        private.append([t.name for t in cast('list[SdkMcpTool]', args[13])])
+    def options(**args: object) -> ClaudeAgentOptions:
+        private.append([t.name for t in cast('list[SdkMcpTool]', args['private'])])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
@@ -2297,8 +2228,8 @@ async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
 ):
     private: list[list[str]] = []
 
-    def options(*args: object) -> ClaudeAgentOptions:
-        private.append([t.name for t in cast('list[SdkMcpTool]', args[13])])
+    def options(**args: object) -> ClaudeAgentOptions:
+        private.append([t.name for t in cast('list[SdkMcpTool]', args['private'])])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_pages', MagicMock())
@@ -2314,8 +2245,8 @@ async def test_only_the_private_chat_sends_widgets(
 ):
     widgets: list[bool] = []
 
-    def options(*args: object) -> ClaudeAgentOptions:
-        widgets.append(args[9] is not None)
+    def options(**args: object) -> ClaudeAgentOptions:
+        widgets.append(args['widget'] is not None)
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
@@ -2404,7 +2335,7 @@ async def test_ai_mode_stays_off_in_a_group_and_for_a_guest_message(guest_query_
 async def test_clear_moves_the_next_session_of_a_topic_to_a_directory(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
+    monkeypatch.setattr(ai, '_options', lambda cwd, **_: ClaudeAgentOptions(cwd=cwd))
     (tmp_path / 'repo').mkdir()
     for text, thread in (('a', 3), ('b', 4)):
         rs, msg = owner_chat(text, thread)
@@ -2469,7 +2400,7 @@ def topics(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 async def test_fork_copies_a_session_into_a_new_topic_at_once(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], topics: AsyncMock, posts: AsyncMock
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
+    monkeypatch.setattr(ai, '_options', lambda cwd, **_: ClaudeAgentOptions(cwd=cwd))
     rs, msg = owner_chat('a', 3)
     await handle_ai(rs, msg, 'a')
     source = db.get_ai_session(USER_ID, 3)
@@ -2508,7 +2439,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
 async def test_fork_runs_the_copy_in_the_directory_that_follows_it(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path, topics: AsyncMock
 ):
-    monkeypatch.setattr(ai, '_options', lambda cwd, *_: ClaudeAgentOptions(cwd=cwd))
+    monkeypatch.setattr(ai, '_options', lambda cwd, **_: ClaudeAgentOptions(cwd=cwd))
     (tmp_path / 'repo').mkdir()
     await owner('a')
     rs, msg = owner_chat('/fork ../repo')
@@ -3196,7 +3127,7 @@ async def test_a_restart_drops_an_idle_timer_whose_cache_expired_while_stopped(
 @pytest.mark.parametrize(
     ('name', 'value'),
     [
-        ('_options', lambda *_: ClaudeAgentOptions(tools=['Read'])),
+        ('_options', lambda **_: ClaudeAgentOptions(tools=['Read'])),
         ('system_prompt', lambda *_, **__: 'changed'),
     ],
 )
@@ -3294,8 +3225,8 @@ def private_tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, SdkMcpTool]:
     '''The tools of the private chat of the latest session.'''
     tools: dict[str, SdkMcpTool] = {}
 
-    def options(*args: object) -> ClaudeAgentOptions:
-        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args[13]))
+    def options(**args: object) -> ClaudeAgentOptions:
+        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args['private']))
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
@@ -3775,9 +3706,9 @@ async def test_rewind_moves_the_session_and_the_record_to_before_a_message(
 ):
     sids: list[object] = []
 
-    def options(*args: object) -> ClaudeAgentOptions:
-        sids.append(args[2])
-        return fake_options(*args)
+    def options(**args: object) -> ClaudeAgentOptions:
+        sids.append(args['session_id'])
+        return fake_options(**args)
 
     monkeypatch.setattr(ai, '_options', options)
     rs, msg = owner_chat('a', 3)
@@ -4153,11 +4084,11 @@ def reacts(
     '''The react callback of the session of each topic of the private chat.'''
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]] = {}
 
-    def options(*args: object) -> ClaudeAgentOptions:
-        reacts[cast('int', args[15])] = cast(
-            'Callable[[int | None, str | None], Awaitable[None]]', args[10]
+    def options(**args: object) -> ClaudeAgentOptions:
+        reacts[cast('int', args['agent'])] = cast(
+            'Callable[[int | None, str | None], Awaitable[None]]', args['react']
         )
-        return fake_options(*args)
+        return fake_options(**args)
 
     monkeypatch.setattr(ai, '_options', options)
     return reacts

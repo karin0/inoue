@@ -90,6 +90,7 @@ def send_tool(
     chat_id: int,
     history: History | None,
     allowed: Callable[[], bool],
+    *,
     deliver: Deliver,
     rich: TextSender,
     dice: TextSender,

@@ -795,7 +795,14 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     (tmp_path / 'a.webp').write_bytes(b'webp')
     deliver = AsyncMock(return_value=Message.de_json(m, None))
     tool = send_tool(
-        str(tmp_path), USER_ID, None, lambda: False, deliver, AsyncMock(), AsyncMock(), None
+        str(tmp_path),
+        USER_ID,
+        None,
+        lambda: False,
+        deliver=deliver,
+        rich=AsyncMock(),
+        dice=AsyncMock(),
+        widget=None,
     )
     result = await tool.handler({'path': 'a.webp'})
     described = json.loads(result['content'][0]['text'])
