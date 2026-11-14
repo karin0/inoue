@@ -487,7 +487,10 @@ and a failure or the time limit of the turn leaves the compaction to go on with
 a warning. The turn carries the text of `PRE-COMPACT.md` in the session's
 directory, when the file exists, as instructions of the owner, which can say what
 to write and where, close to the end of the context and outside the system
-prompt, whose change would leave the prompt cache of the session invalid.
+prompt, whose change would leave the prompt cache of the session invalid. A
+PostCompact hook saves the analysis and the summary of each compaction of that
+chat as `compactions/<time>.md` in the session's directory, since the CLI keeps
+only the summary, and only in the context and the transcript.
 
 Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:

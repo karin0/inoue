@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from claude_agent_sdk import HookCallback, HookInput, RateLimitStatus, SdkMcpTool
+    from claude_agent_sdk.types import HookEvent
     from mcp.types import TextContent
 
     from inoue.ai.send import Deliver
@@ -108,6 +109,7 @@ OWNER = {'name': 'Host', 'username': 'host', 'role': 'owner'}
 CHAT = {'type': 'private', 'peer': {'name': 'Alice', 'username': 'alice'}}
 BOT = {'name': 'Bot', 'username': 'the_bot'}
 DATE = '2026-11-04 13:10 +0900'
+SUMMARY = '<analysis>\nA\n</analysis>\n\n<summary>\nS\n</summary>'
 DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
 
 
@@ -187,6 +189,9 @@ class FakeClient:
             yield SystemMessage(
                 'compact_boundary', {'session_id': 'sid', 'compact_metadata': stats}
             )
+            for matcher in (self.options.hooks or {}).get(cast('HookEvent', 'PostCompact'), []):
+                for h in matcher.hooks:
+                    await h(cast('HookInput', {'compact_summary': SUMMARY}), None, MagicMock())
             if text == '/compact':
                 yield ResultMessage('success', 0, 0, False, 1, 'id', result='')
                 return
@@ -258,12 +263,13 @@ def fake_options(**args: object) -> ClaudeAgentOptions:
     hook that runs after a tool call.'''
     before = cast('Callable[[], Awaitable[None]]', args['before_compaction'])
     after_tool = cast('HookCallback', args['after_tool'])
-    return ClaudeAgentOptions(
-        hooks={
-            'PreCompact': [ai._compaction_hook(before)],
-            'PostToolUse': [HookMatcher(hooks=[after_tool])],
-        }
-    )
+    hooks: dict[HookEvent, list[HookMatcher]] = {
+        'PreCompact': [ai._compaction_hook(before)],
+        'PostToolUse': [HookMatcher(hooks=[after_tool])],
+    }
+    if (summary := cast('Callable[[str], None] | None', args['summary'])) is not None:
+        hooks[cast('HookEvent', 'PostCompact')] = [ai._summary_hook(summary)]
+    return ClaudeAgentOptions(hooks=hooks)
 
 
 @pytest.fixture(autouse=True)
@@ -1439,6 +1445,7 @@ async def test_every_tool_fails_on_an_argument_that_it_lacks(
         latest=lambda: 1,
         private=[],
         before_compaction=AsyncMock(),
+        summary=None,
         agent=None,
         after_tool=AsyncMock(),
         shell_running=MagicMock(),
@@ -1466,6 +1473,7 @@ def test_every_turn_has_the_same_tools():
         latest=lambda: 1,
         private=[],
         before_compaction=AsyncMock(),
+        summary=None,
         agent=None,
         after_tool=(after_tool := AsyncMock()),
         shell_running=MagicMock(),
@@ -1513,6 +1521,7 @@ async def test_every_compaction_summarizes_the_chat():
         latest=lambda: 1,
         private=[],
         before_compaction=before,
+        summary=None,
         agent=None,
         after_tool=AsyncMock(),
         shell_running=MagicMock(),
@@ -2837,6 +2846,20 @@ async def test_a_compacted_private_session_closes_without_waking(
 
     await owner('b')
     assert clients[1].options.resume == client.options.session_id
+
+
+@pytest.mark.parametrize(('chat', 'kept'), [('owner', f'{SUMMARY}\n' * 2), ('public', '')])
+async def test_a_compaction_of_the_private_chat_saves_what_it_wrote_in_the_working_directory(
+    monkeypatch: pytest.MonkeyPatch, chat: str, kept: str
+):
+    monkeypatch.setattr(FakeClient, 'tokens', 800)
+    for _ in range(2):
+        await (owner if chat == 'owner' else ask)('full')
+    cwd = Path(ai.workdir(USER_ID if chat == 'owner' else CHAT_ID))
+    files = sorted(cwd.glob(f'{ai.COMPACTIONS_DIR}/*'))
+    # Both compactions usually fall in one minute, and so in one file.
+    assert ''.join(f.read_text() for f in files) == kept
+    assert all(re.fullmatch(r'\d{4}-\d\d-\d\dT\d{4}\.md', f.name) for f in files)
 
 
 @pytest.mark.parametrize('instructions', [None, 'Write your notes.'])

@@ -123,6 +123,7 @@ if TYPE_CHECKING:
         HookJSONOutput,
         McpServerConfig,
     )
+    from claude_agent_sdk.types import HookEvent
 
 CLAUDE = shutil.which('claude')
 # inoue shows Claude the paths under this directory, and Claude runs in it,
@@ -134,6 +135,7 @@ CHATS_DIR = os.path.abspath('assets/ai_chats')
 SETTINGS = None if (f := os.environ.get('AI_SETTINGS')) is None else os.path.abspath(f)
 AGENTS_FILE = 'AGENTS.md'
 PRE_COMPACT_FILE = 'PRE-COMPACT.md'
+COMPACTIONS_DIR = 'compactions'
 # The widget of `/usage`, which draws the JSON of its chat data.
 USAGE_WIDGET = Path('inoue/ai/usage.html').read_text(encoding='utf-8')
 
@@ -250,7 +252,8 @@ A turn \
 whose `ephemeral` is true, such as a `pre-compact` turn, will not be persisted in your \
 context after the turn. The compaction that follows a `pre-compact` turn writes \
 the summary, and the turn's `instructions` are the `PRE-COMPACT.md` of your working \
-directory, when it exists. \
+directory, when it exists. Each compaction saves its summary in `compactions/` of your \
+working directory. \
 A `wake` with `cwd` moves your working directory there, where your shell commands start \
 from then on. \
 `turns_left` counts the turns that may still run before the owner \
@@ -360,6 +363,21 @@ def _read(cwd: str, name: str) -> str | None:
         return None
 
 
+def _summary_hook(keep: Callable[[str], None]) -> HookMatcher:
+    '''The hook that gives `keep` the analysis and the summary that a compaction
+    wrote, of which the CLI leaves only the summary in the context and the
+    transcript.'''
+
+    async def record(
+        input: HookInput, _tool_use_id: str | None, _context: HookContext
+    ) -> HookJSONOutput:
+        # `HookInput` lacks the input of a PostCompact hook.
+        keep(cast('Mapping[str, str]', input)['compact_summary'])
+        return {}
+
+    return HookMatcher(hooks=[record])
+
+
 def system_prompt(chat_id: int, cwd: str, *, guest: bool) -> str:
     '''The system prompt of the session of a chat that runs in `cwd`, which
     answers guest messages when `guest` holds. Only the private chat of `USER_ID`
@@ -387,13 +405,15 @@ def _options(
     latest: Callable[[], int],
     private: Sequence[Tool],
     before_compaction: Callable[[], Awaitable[None]],
+    summary: Callable[[str], None] | None,
     agent: int | None,
     after_tool: HookCallback,
     shell_running: Callable[[Mapping[str, object]], AbstractAsyncContextManager[None]],
 ) -> ClaudeAgentOptions:
     '''The options of a session, where `private` are the tools of the private
     chat of `USER_ID` with the bot, `before_compaction` runs ahead of every
-    compaction, and `after_tool` after every tool call.'''
+    compaction, `summary` takes what each compaction wrote, and `after_tool` runs
+    after every tool call.'''
     assert CWD is not None
     # The tools stay the same in every turn, since the CLI announces in the
     # context each tool that a session gains or loses.
@@ -445,6 +465,16 @@ def _options(
         SERVER: chat,
     }
     tools = ['WebSearch', 'WebFetch', 'Read', *shell.FILE_TOOLS]
+    hooks: dict[HookEvent, list[HookMatcher]] = {
+        'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
+        'PreCompact': [_compaction_hook(before_compaction)],
+        # The CLI reports a failed tool call as an event of its own.
+        'PostToolUse': [HookMatcher(hooks=[after_tool]), calls_hook],
+        'PostToolUseFailure': [HookMatcher(hooks=[after_tool]), calls_hook],
+    }
+    if summary is not None:
+        # The SDK passes the CLI the name of an event that its `HookEvent` lacks.
+        hooks[cast('HookEvent', 'PostCompact')] = [_summary_hook(summary)]
     return dataclasses.replace(
         _cli_options(cwd),
         system_prompt=prompt,
@@ -453,13 +483,7 @@ def _options(
         strict_mcp_config=True,
         allowed_tools=[*tools, *shell.TOOLS, *TOOLS],
         include_partial_messages=True,
-        hooks={
-            'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
-            'PreCompact': [_compaction_hook(before_compaction)],
-            # The CLI reports a failed tool call as an event of its own.
-            'PostToolUse': [HookMatcher(hooks=[after_tool]), calls_hook],
-            'PostToolUseFailure': [HookMatcher(hooks=[after_tool]), calls_hook],
-        },
+        hooks=hooks,
         # The CLI writes a tool result twice in one line of its output, and an
         # image in it as base64.
         max_buffer_size=3 * IMAGE_LIMIT,
@@ -1046,6 +1070,7 @@ class Session:
                 latest=self._answered,
                 private=private,
                 before_compaction=self._before_compaction,
+                summary=self._keep_summary if key[0] == USER_ID else None,
                 agent=key[1] if key[0] == USER_ID else None,
                 after_tool=self._join,
                 shell_running=self._shell,
@@ -1409,6 +1434,13 @@ class Session:
             yield
         finally:
             self._now = outer
+
+    def _keep_summary(self, text: str):
+        path = Path(self._cwd, COMPACTIONS_DIR, f'{datetime.now():%Y-%m-%dT%H%M}.md')
+        path.parent.mkdir(exist_ok=True)
+        # Appending keeps a compaction of the same minute.
+        with path.open('a', encoding='utf-8') as f:
+            f.write(f'{text}\n')
 
     async def _before_compaction(self):
         '''Shows each step of the compaction on the status of the turn that waits
