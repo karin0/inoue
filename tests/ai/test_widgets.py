@@ -192,6 +192,27 @@ async def test_the_edit_tool_replaces_the_chat_data_after_a_running_request(requ
 
 
 @pytest.mark.usefixtures('handler')
+async def test_a_request_of_the_agent_writes_the_chat_data_and_starts_no_turn(
+    requests: AsyncMock,
+):
+    assert await widgets.request(WIDGET, 'a') == 'a:1'
+    # The second request of the counter notifies.
+    assert await widgets.request(WIDGET, 'b') == 'b:2'
+    assert calls(requests) == [edit('1'), edit('2')]
+    with pytest.raises(ValueError, match='takes no requests'):
+        await widgets.request(WIDGET + 1, 'a')
+
+
+async def test_a_failed_request_of_the_agent_keeps_the_chat_data(
+    handler: Path, requests: AsyncMock
+):
+    handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
+    with pytest.raises(ValueError, match='boom'):
+        await widgets.request(WIDGET, 'a')
+    assert calls(requests) == []
+
+
+@pytest.mark.usefixtures('handler')
 async def test_the_edit_tool_edits_only_a_widget_whose_data_it_changes(requests: AsyncMock):
     tool = widgets.edit_tool()
     record(widget_message('5'))

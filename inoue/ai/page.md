@@ -38,7 +38,7 @@ later requests are answered. The page sends a request like this:
 
 - The stdin of the file is a JSON object. Its `request` is the `value` of the
   page, of at most 1 MiB as JSON. Its `preview` is true for a request from the
-  media tool, where `notify` and `ask` are ignored.
+  media tool, where `notify` is ignored.
 - It should exit with status 0 within 10 seconds, and print a JSON object of
   optional fields. `result` is a JSON value that becomes the `result` of the
   response. `notify` is a string that starts a turn of yours with the `event`
@@ -46,10 +46,12 @@ later requests are answered. The page sends a request like this:
 - A page keeps its state in the files that `on_request` reads and writes, which
   your turns read and write too. The bot runs the requests of every page one at
   a time, so each request reads what the one before it wrote.
-- `ask` is a string that starts such a turn in place of `notify`, where the
-  response waits until the turn ends, with a timeout of 100 seconds. The turn
-  can write its answer to those files, and the page can send another request to
-  read it once the response arrives.
+- With `wait` as true beside `notify`, the response waits until that turn
+  ends, with a timeout of 100 seconds. That said, the first call of the
+  request tool in the turn produces the `result` of the response and ends the
+  wait.
+- The request tool sends a request of yours to the file, where `notify` is
+  ignored.
 - When the file exits with another status, runs longer or prints anything
   else, the response has the status 500 and the owner sees a warning with its
   stderr. Without `on_request`, the response has the status 404.

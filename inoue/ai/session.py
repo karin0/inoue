@@ -97,6 +97,7 @@ from .packs import stickers_tool
 from .pages import page_tool
 from .peers import Peers
 from .remote import Peer, Remote, Told, remote_of
+from .request import request_tool
 from .schedule import Task, quota, report, schedule_tool, tell_tool
 from .send import Deliver, TextSender, WidgetSender, react_tool, send_tool
 from .transcript import Transcript
@@ -238,8 +239,8 @@ another agent or with one of these as its `event`:
 `reaction` to `message`, a message of your chat or a text that you sent another agent.
 - `task`: a `task` that you set with the schedule tool falls due.
 - `widget`: the `on_request` of the widget `message` returned the text of `notify`.
-- `page`: the `on_request` of the page of the file `page` returned the text of `notify` or \
-of `ask`.
+- `page`: the `on_request` of the page at `page` returned the text of `notify`. When `wait` \
+is true, the page is still waiting for the response.
 - `pre-compact`: your context is about to be compacted.
 - `undelivered`: no agent has the id `agent` that you sent the text of `note` to.
 
@@ -930,6 +931,8 @@ class _Turn:
     attended: bool
     # The latest message of `USER_ID` that the turn holds.
     answered: int | None = None
+    # The page or the message of the widget that started the turn.
+    source: pages.Source | int | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1004,7 +1007,13 @@ class Session:
         # Only `USER_ID` reads the answers in its private chat with the bot.
         private: list[Tool] = []
         if key[0] == USER_ID:
-            private += (schedule_tool(self), tell_tool(self), name_tool(key[1]), edit_tool())
+            private += (
+                schedule_tool(self),
+                tell_tool(self),
+                name_tool(key[1]),
+                edit_tool(),
+                request_tool(key[1], lambda: self._current().source),
+            )
             if _pages is not None:
                 private.append(page_tool(cwd, key[1], self._allows_shell))
             if mtproto is not None:
@@ -1240,13 +1249,17 @@ class Session:
             if m is None
             else (await self.known()).fold(await entry(m)),
         }
-        await self._unattended(client, fields, message_id if m is not None else None)
+        await self._unattended(
+            client, fields, message_id if m is not None else None, source=message_id
+        )
 
-    async def page_turn(self, path: str, field: pages.Field, text: str):
-        '''Runs a turn about the text of `field` that the `on_request` of the
-        page of the file `path` returned.'''
-        fields: Fields = {'event': 'page', field: text, 'page': tilde(path)}
-        await self._use(lambda client: self._unattended(client, fields))
+    async def page_turn(self, text: str, source: pages.Source):
+        '''Runs a turn about the `notify` text that the `on_request` of the page
+        `source` returned.'''
+        fields: Fields = {'event': 'page', 'notify': text, 'page': tilde(source.path)}
+        if source.response is not None:
+            fields['wait'] = True
+        await self._use(lambda client: self._unattended(client, fields, source=source))
 
     async def _reaction(self, client: ClaudeSDKClient, task: Task, message_id: int):
         '''Runs a turn about the reaction of `task` to the message `message_id`,
@@ -1282,11 +1295,13 @@ class Session:
         answers: int | None = None,
         *,
         attended: bool = False,
+        source: pages.Source | int | None = None,
     ):
         '''Runs a turn without a message of `USER_ID` about the `event` or the
         `message` of another agent in `fields`, whose id `answers` gives. An
         `attended` turn is about a reaction of `USER_ID`, which counts as a
-        message of `USER_ID` for `turns_left`.'''
+        message of `USER_ID` for `turns_left`. The page or the message of the
+        widget that started the turn is its `source`.'''
         log.info('ai: %s: %s, %d turns left', self._id, fields.get('event', 'message'), self._left)
         prompt: Fields = {**fields, 'date': stamp(datetime.now())}
         if attended:
@@ -1298,7 +1313,9 @@ class Session:
         reply = Reply(*self._key, answers)
         latest = db.last_message_id(*self._key) or 0
         await self._converse(
-            client, prompt, _Turn(reply, latest, allows_shell=True, attended=attended)
+            client,
+            prompt,
+            _Turn(reply, latest, allows_shell=True, attended=attended, source=source),
         )
         await reply.finish()
 
@@ -1917,8 +1934,8 @@ async def handle_widget_query(query: object):
         create_task(_load((USER_ID, thread(m)), guest=False).notify(m.message_id, text))
 
 
-def _page_turn(thread_id: int, path: str, field: pages.Field, text: str):
-    return _load((USER_ID, thread_id), guest=False).page_turn(path, field, text)
+def _page_turn(thread_id: int, text: str, source: pages.Source):
+    return _load((USER_ID, thread_id), guest=False).page_turn(text, source)
 
 
 _pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _page_turn)

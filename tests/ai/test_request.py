@@ -1,0 +1,117 @@
+import asyncio
+import json
+
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+
+from claude_agent_sdk import _typeddict_to_json_schema
+from telegram import Message
+
+from inoue.ai import pages, request, widgets
+from inoue.ai.history import record
+from inoue.db import db
+from inoue.env import USER_ID
+
+if TYPE_CHECKING:
+    from inoue.ai.chat_tools import ToolResult
+
+THREAD = 3
+LINK = 'https://t.me/test_bot?startapp='
+
+
+def text(result: ToolResult) -> tuple[str, bool]:
+    return result['content'][0]['text'], result.get('is_error', False)
+
+
+def message(id: int, **fields: object) -> Message:
+    record(
+        m := Message.de_json(
+            {'message_id': id, 'date': 0, 'chat': {'id': USER_ID, 'type': 'private'}, **fields},
+            None,
+        )
+    )
+    return m
+
+
+def linking(id: int, url: str) -> Message:
+    return message(id, text=url, entities=[{'type': 'url', 'offset': 0, 'length': len(url)}])
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
+    '''The requests that the tool sends to the widgets and to the pages.'''
+    monkeypatch.setattr(pages.bot.bot, 'username', 'test_bot')
+    monkeypatch.setattr(widgets, 'request', widget := AsyncMock(return_value='二'))
+    monkeypatch.setattr(pages.Source, 'request', page := AsyncMock(return_value={'a': None}))
+    return widget, page
+
+
+async def test_the_request_tool_sends_to_the_source_of_the_turn(
+    sent: tuple[AsyncMock, AsyncMock],
+):
+    widget, page = sent
+    source: pages.Source | int | None = None
+    tool = request.request_tool(THREAD, lambda: source)
+
+    assert text(await tool.handler({'request': 'a'})) == (
+        'No page or widget started this turn, so give a `message_id`.',
+        True,
+    )
+
+    source = 7
+    assert text(await tool.handler({'request': 'b'})) == ('"二"', False)
+    widget.assert_awaited_once_with(7, 'b')
+    assert text(await tool.handler({'request': {'b': 1}})) == (
+        'The `request` of a widget is a string.',
+        True,
+    )
+
+    source = pages.Source('id', '/a.html', asyncio.get_running_loop().create_future())
+    assert text(await tool.handler({'request': {'b': 1}})) == (json.dumps({'a': None}), False)
+    page.assert_awaited_once_with({'b': 1})
+
+
+async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_message(
+    sent: tuple[AsyncMock, AsyncMock],
+):
+    widget, page = sent
+    tool = request.request_tool(THREAD, lambda: 7)
+    message(50, widget={'html': '<p>a</p>'})
+    own = db.set_ai_page('own', THREAD, '/own.html', None)
+    other = db.set_ai_page('other', THREAD + 1, '/other.html', None)
+    linking(51, f'{LINK}{own}')
+    linking(52, f'{LINK}{other}')
+    linking(53, 'https://example.com/')
+    message(54, text='a')
+
+    assert text(await tool.handler({'request': 'a', 'message_id': 50})) == ('"二"', False)
+    widget.assert_awaited_once_with(50, 'a')
+
+    assert text(await tool.handler({'request': [1], 'message_id': 51})) == (
+        json.dumps({'a': None}),
+        False,
+    )
+    page.assert_awaited_once_with([1])
+    assert request._target(51, THREAD) == pages.Source(own, '/own.html', None)
+
+    for id in (52, 53, 54, 55):
+        assert text(await tool.handler({'request': 'a', 'message_id': id})) == (
+            f'Message {id} has no widget and links no page of yours.',
+            True,
+        )
+    assert (widget.await_count, page.await_count) == (1, 1)
+
+
+def test_the_schema_of_the_request_tool_takes_a_json_value():
+    schema = _typeddict_to_json_schema(request.RequestArgs)
+    assert schema['required'] == ['request']
+    assert [t['type'] for t in schema['properties']['request']['anyOf']] == [
+        'string',
+        'integer',
+        'number',
+        'boolean',
+        'array',
+        'object',
+    ]

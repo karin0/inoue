@@ -2220,7 +2220,7 @@ async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'read', 'post']]
+    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'request', 'read', 'post']]
 
 
 async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
@@ -2237,7 +2237,7 @@ async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'page']]
+    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'request', 'page']]
 
 
 async def test_only_the_private_chat_sends_widgets(
@@ -4148,6 +4148,12 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
             None,
         )
     )
+    sources: list[object] = []
+
+    async def see(_: str):
+        sources.append(ai.sessions[USER_ID, 3]._current().source)
+
+    monkeypatch.setattr(FakeClient, 'hook', see)
     query = {'id': 'q'}
     answer = AsyncMock(return_value=(m, 'two'))
     monkeypatch.setattr(ai, 'answer', answer)
@@ -4157,6 +4163,7 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     await asyncio.gather(*fired)
     [prompt] = unattended(clients[0])
     assert (prompt['event'], prompt['notify']) == ('widget', 'two')
+    assert sources == [80]
     assert cast('dict', prompt['message'])['widget'] == {'data': '{"n":2}'}
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
     answered = posts.await_args
@@ -4165,14 +4172,24 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     assert getattr(answered.kwargs.get('reply_parameters'), 'message_id', None) == 80
 
 
-@pytest.mark.parametrize('field', ['notify', 'ask'])
+@pytest.mark.parametrize('wait', [False, True])
 async def test_a_request_of_a_page_runs_a_turn_of_the_topic_that_published_it(
-    clients: list[FakeClient], posts: AsyncMock, field: ai.pages.Field
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock, wait: bool
 ):
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
-    await ai._page_turn(3, str(Path.home() / 'a' / 'page.html'), field, 'two')
+    response = asyncio.get_running_loop().create_future() if wait else None
+    source = ai.pages.Source('id', str(Path.home() / 'a' / 'page.html'), response)
+    sources: list[object] = []
+
+    async def see(_: str):
+        sources.append(ai.sessions[USER_ID, 3]._current().source)
+
+    monkeypatch.setattr(FakeClient, 'hook', see)
+    await ai._page_turn(3, 'two', source)
+    assert sources == [source]
     [prompt] = unattended(clients[0])
-    assert (prompt['event'], prompt[field], prompt['page']) == ('page', 'two', '~/a/page.html')
+    assert (prompt['event'], prompt['notify'], prompt['page']) == ('page', 'two', '~/a/page.html')
+    assert prompt.get('wait') == (True if wait else None)
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
     answered = posts.await_args
     assert answered is not None

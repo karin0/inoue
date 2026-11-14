@@ -103,21 +103,21 @@ def page(tmp_path: Path) -> tuple[str, Path, Path]:
     return db.set_ai_page(f'id-{tmp_path.name}', THREAD, str(html), str(handler)), html, handler
 
 
-type Started = tuple[int, str, pages.Field, str]
+type Started = tuple[int, str, pages.Source]
 
 
 @contextlib.asynccontextmanager
 async def serving(
-    turn: Callable[[], Awaitable[object]] | None = None,
+    turn: Callable[[pages.Source], Awaitable[object]] | None = None,
 ) -> AsyncGenerator[tuple[str, list[Started]]]:
     '''The address of a running server, and the turns that it started, each
-    of which runs `turn`.'''
+    of which runs `turn` with its page.'''
     started: list[Started] = []
 
     async def run(*args: *Started):
         started.append(args)
         if turn is not None:
-            await turn()
+            await turn(args[2])
 
     server = pages.Server(('127.0.0.1', 0), run)
     port = await server.start()
@@ -143,7 +143,7 @@ def test_the_guide_states_the_limits_of_a_request():
     guide = pages.GUIDE.read_text()
     assert f'for {pages.AUTH_SECS // 3600} hours after it opens' in guide
     assert f'within {pages.REQUEST_SECS} seconds' in guide
-    assert f'a timeout of {pages.ASK_SECS} seconds' in guide
+    assert f'a timeout of {pages.WAIT_SECS} seconds' in guide
     assert f'at most {pages.REQUEST_BYTES >> 20} MiB' in guide
 
 
@@ -240,38 +240,79 @@ async def test_requests_run_on_request_one_at_a_time_and_notify_the_agent(
         assert [status for status, _ in answers] == [200, 200]
         assert [r['count'] for r in results] == [1, 2]
         assert sorted((r['request'] for r in results), key=str) == ['b', {'a': [1, '二']}]
-        assert notified == [(THREAD, str(html), 'notify', 'two')]
+        assert notified == [(THREAD, 'two', pages.Source(id, str(html), None))]
 
 
-ASKER = '''
-import json
-print(json.dumps({'result': 1, 'ask': 'why'}))
+WAITER = '''
+import json, sys
+q = json.load(sys.stdin)['request']
+print(json.dumps({'result': q} if q == 'answer' else {'result': 1, 'notify': 'why', 'wait': True}))
 '''
 
 
-async def test_a_request_with_an_ask_waits_for_its_turn_to_end(page: tuple[str, Path, Path]):
+async def test_a_request_with_a_wait_waits_for_its_turn_to_end(page: tuple[str, Path, Path]):
     id, html, handler = page
-    handler.write_text(f'#!{sys.executable}\n{ASKER}')
+    handler.write_text(f'#!{sys.executable}\n{WAITER}')
     ended = asyncio.Event()
-    async with serving(ended.wait) as (url, started):
+    async with serving(lambda _: ended.wait()) as (url, started):
         request = asyncio.create_task(post(f'{url}request', init_data(id), 1))
         await asyncio.sleep(0.5)
-        assert started == [(THREAD, str(html), 'ask', 'why')]
+        [(thread_id, text, source)] = started
+        assert (thread_id, text, source.id, source.path) == (THREAD, 'why', id, str(html))
+        assert source.response is not None
         assert not request.done()
         ended.set()
         assert await request == (200, '{"result": 1}')
+
+
+async def test_the_first_request_of_a_turn_answers_the_request_that_waits_for_it(
+    page: tuple[str, Path, Path],
+):
+    id, _, handler = page
+    handler.write_text(f'#!{sys.executable}\n{WAITER}')
+    ended = asyncio.Event()
+    requested = asyncio.Event()
+    results: list[object] = []
+
+    async def turn(source: pages.Source):
+        results.append(await source.request('answer'))
+        results.append(await source.request('wait'))
+        requested.set()
+        await ended.wait()
+
+    async with serving(turn) as (url, started):
+        assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": "answer"}')
+        async with asyncio.timeout(5):
+            await requested.wait()
+        # A request of a turn starts no turn.
+        assert (results, len(started)) == (['answer', 1], 1)
+        ended.set()
+
+
+async def test_a_request_of_a_turn_fails_with_the_stderr_of_the_file(
+    page: tuple[str, Path, Path],
+):
+    id, html, handler = page
+    source = pages.Source(id, str(html), None)
+    assert await source.request('a') == {'request': 'a', 'count': 1}
+    handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
+    with pytest.raises(ValueError, match='boom'):
+        await source.request('a')
+    db.set_ai_page('other', THREAD, str(html), None)
+    with pytest.raises(ValueError, match='takes no requests'):
+        await source.request('a')
 
 
 async def test_a_request_stops_waiting_for_a_long_turn_which_goes_on(
     page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
 ):
     id, _, handler = page
-    handler.write_text(f'#!{sys.executable}\n{ASKER}')
-    monkeypatch.setattr(pages, 'ASK_SECS', 0.2)
+    handler.write_text(f'#!{sys.executable}\n{WAITER}')
+    monkeypatch.setattr(pages, 'WAIT_SECS', 0.2)
     ended = asyncio.Event()
     went_on = asyncio.Event()
 
-    async def turn():
+    async def turn(_: pages.Source):
         await ended.wait()
         went_on.set()
 
@@ -286,10 +327,10 @@ async def test_a_request_whose_turn_fails_answers_500(
     page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
 ):
     id, _, handler = page
-    handler.write_text(f'#!{sys.executable}\n{ASKER}')
+    handler.write_text(f'#!{sys.executable}\n{WAITER}')
     monkeypatch.setattr(type(env.driver), 'on_error', on_error := MagicMock())
 
-    async def turn():
+    async def turn(_: pages.Source):
         raise RuntimeError('boom')
 
     async with serving(turn) as (url, _):
@@ -304,8 +345,8 @@ async def test_a_request_whose_turn_fails_answers_500(
         ('print("[]")', 'Invalid output'),
         ('print(\'{"data": "1"}\')', 'Invalid output'),
         ('print(\'{"notify": 1}\')', 'Invalid output'),
-        ('print(\'{"ask": 1}\')', 'Invalid output'),
-        ('print(\'{"notify": "a", "ask": "b"}\')', 'Invalid output'),
+        ('print(\'{"wait": true}\')', 'Invalid output'),
+        ('print(\'{"notify": "a", "wait": 1}\')', 'Invalid output'),
     ],
 )
 async def test_a_failed_request_answers_500_and_warns_the_owner(
@@ -323,10 +364,10 @@ async def test_a_failed_request_answers_500_and_warns_the_owner(
         assert notified == []
 
 
-# Answers each request with its `preview` and asks for a turn.
-ASKING = '''
+# Answers each request with its `preview` and notifies.
+NOTIFYING = '''
 import json, sys
-print(json.dumps({'result': json.load(sys.stdin)['preview'], 'ask': 'a'}))
+print(json.dumps({'result': json.load(sys.stdin)['preview'], 'notify': 'a'}))
 '''
 
 
@@ -334,7 +375,7 @@ async def test_a_request_of_a_screenshot_tells_the_file_and_starts_no_turn(
     page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
 ):
     id, html, handler = page
-    handler.write_text(f'#!{sys.executable}\n{ASKING}')
+    handler.write_text(f'#!{sys.executable}\n{NOTIFYING}')
     async with serving() as (url, started):
         assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": false}')
         assert len(started) == 1

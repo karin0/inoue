@@ -6,8 +6,9 @@ import os
 import secrets
 import time
 
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 from urllib.parse import parse_qsl
 
 from aiohttp import web
@@ -30,10 +31,9 @@ if TYPE_CHECKING:
 
     from .chat_tools import ToolResult
 
-type Field = Literal['notify', 'ask']
-# Runs a turn of the agent of a topic about the text of a field that the
-# `on_request` of the page of a file returned.
-type Turn = Callable[[int, str, Field, str], Coroutine[object, object, None]]
+# Runs a turn of the agent of a topic about the `notify` text that the
+# `on_request` of a page returned.
+type Turn = Callable[[int, str, Source], Coroutine[object, object, None]]
 
 
 def _address(listen: str) -> tuple[str, int]:
@@ -55,8 +55,8 @@ TELEGRAM_KEY = Ed25519PublicKey.from_public_bytes(
 AUTH_SECS = 3 * 3600
 REQUEST_SECS = 10
 REQUEST_BYTES = 1 << 20
-# A request waits this long for the turn of its `ask`.
-ASK_SECS = 100
+# A request waits this long for the turn of its `wait`.
+WAIT_SECS = 100
 
 # The `on_request` of a page reads the files that the request before it wrote.
 _lock = asyncio.Lock()
@@ -99,6 +99,13 @@ def linked(url: str) -> tuple[int, str, str | None] | None:
     return db.ai_page(url.removeprefix(link)) if url.startswith(link := _link()) else None
 
 
+def source(url: str, thread_id: int) -> Source | None:
+    '''The page that `url` links, which the agent of the topic published.'''
+    if (page := linked(url)) is None or page[0] != thread_id:
+        return None
+    return Source(url.removeprefix(_link()), page[1], None)
+
+
 def opened(init_data: str) -> str:
     '''The `start_param` of `init_data`, which Telegram signed for `USER_ID` and
     this bot at most `AUTH_SECS` ago.'''
@@ -122,7 +129,8 @@ def opened(init_data: str) -> str:
     return fields.get('start_param', '')
 
 
-def _page(request: web.Request) -> tuple[int, str, str | None]:
+def _page(request: web.Request) -> tuple[str, tuple[int, str, str | None]]:
+    '''The id and the row of the page that `request` opened.'''
     try:
         id = opened(request.headers.get('Authorization', '').removeprefix('tma '))
     except PermissionError as e:
@@ -131,7 +139,7 @@ def _page(request: web.Request) -> tuple[int, str, str | None]:
         raise web.HTTPUnauthorized(text='Open this page from its link in Telegram.') from e
     if (page := db.ai_page(id)) is None:
         raise web.HTTPNotFound(text='No such page.')
-    return page
+    return id, page
 
 
 async def _loader(_: web.Request) -> web.Response:
@@ -139,7 +147,7 @@ async def _loader(_: web.Request) -> web.Response:
 
 
 async def _html(request: web.Request) -> web.Response:
-    _, path, _ = _page(request)
+    _, (_, path, _) = _page(request)
     try:
         html = Path(path).read_bytes()
     except OSError as e:
@@ -149,15 +157,15 @@ async def _html(request: web.Request) -> web.Response:
 
 async def _answer(
     on_request: str, query: object, *, preview: bool
-) -> tuple[object, tuple[Field, str] | None]:
-    '''The `result` of `on_request` for `query`, and the field that starts a
-    turn with its text.'''
+) -> tuple[object, tuple[str, bool] | None]:
+    '''The `result` of `on_request` for `query`, and the `notify` text that
+    starts a turn with its `wait`.'''
     stdin = {'request': query, 'preview': preview}
     match await shell.ask(on_request, stdin, REQUEST_SECS):
+        case {'notify': str(text), 'wait': bool(wait), **rest}:
+            turn = (text, wait)
         case {'notify': str(text), **rest}:
-            turn = ('notify', text)
-        case {'ask': str(text), **rest}:
-            turn = ('ask', text)
+            turn = (text, False)
         case {**rest}:
             turn = None
     if rest.keys() <= {'result'}:
@@ -167,7 +175,7 @@ async def _answer(
 
 async def _respond(
     path: str, on_request: str | None, body: str, *, preview: bool
-) -> tuple[object, tuple[Field, str] | None]:
+) -> tuple[object, tuple[str, bool] | None]:
     '''`_answer` for the request with `body` of the page of the file `path`.'''
     if on_request is None:
         raise web.HTTPNotFound(text='This page takes no requests.')
@@ -193,25 +201,54 @@ async def screenshot_request(path: str, on_request: str | None, body: str) -> we
     return web.json_response({'result': result})
 
 
+@dataclass(frozen=True, slots=True)
+class Source:
+    '''The page whose `on_request` started a turn, with the response that
+    waits for the turn.'''
+
+    id: str
+    path: str
+    response: asyncio.Future[object] | None
+
+    async def request(self, query: object) -> object:
+        '''The `result` of the `on_request` of the page for `query`, which the
+        turn sends and the response that still waits takes.'''
+        page = db.ai_page(self.id)
+        # The bot keeps the row of every published page.
+        assert page is not None
+        if (on_request := page[2]) is None:
+            raise ValueError('This page takes no requests.')
+        async with _lock:
+            result, _ = await _answer(on_request, query, preview=False)
+        if self.response is not None and not self.response.done():
+            self.response.set_result(result)
+        return result
+
+
 async def _request(turn: Turn, request: web.Request) -> web.Response:
-    thread_id, path, on_request = _page(request)
+    id, (thread_id, path, on_request) = _page(request)
     result, started = await _respond(path, on_request, await request.text(), preview=False)
     if started is not None:
-        field, text = started
-        task = create_task(turn(thread_id, path, field, text))
-        if field == 'ask':
+        text, wait = started
+        response = asyncio.get_running_loop().create_future() if wait else None
+        task = create_task(turn(thread_id, text, Source(id, path, response)))
+        if response is not None:
             # The turn goes on after the request stops waiting for it.
-            await asyncio.wait((task,), timeout=ASK_SECS)
-            if not task.done():
+            await asyncio.wait(
+                (task, response), timeout=WAIT_SECS, return_when=asyncio.FIRST_COMPLETED
+            )
+            if response.done():
+                result = response.result()
+            elif not task.done():
                 raise web.HTTPGatewayTimeout(text='The turn is still running.')
-            if task.cancelled() or task.exception() is not None:
+            elif task.cancelled() or task.exception() is not None:
                 raise web.HTTPInternalServerError(text='The turn failed.')
     return web.json_response({'result': result})
 
 
 class Server:
-    '''Serves the pages at an address, and runs `turn` about the `notify` or
-    the `ask` of each request.'''
+    '''Serves the pages at an address, and runs `turn` about the `notify` of
+    each request.'''
 
     __slots__ = ('_address', '_runner')
 

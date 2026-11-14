@@ -73,14 +73,8 @@ async def answer(query: object) -> tuple[Message, str] | None:
         case _:
             raise ValueError(f'Unknown widget query: {query}')
     async with _lock:
-        m = recorded(message_id)
-        # The record of a message keeps the `AiWidget` row of its widget.
-        assert m is not None
-        data: str | None = m.api_kwargs['widget'].get('chat_data')
         try:
-            output = await _call(on_request, request, data)
-            if (new := output.get('data')) is not None and new != (data or ''):
-                m = await _write(m, new)
+            m, output = await _run(message_id, on_request, request)
             await answer_widget_query(id, output.get('result'))
         except (ValueError, TelegramError) as e:
             log.warning('widget: %d: %s: %s', message_id, type(e).__name__, e)
@@ -90,11 +84,30 @@ async def answer(query: object) -> tuple[Message, str] | None:
     return None if (text := output.get('notify')) is None else (m, text)
 
 
-async def _call(on_request: str, request: str, data: str | None) -> dict[str, str]:
-    output = await shell.ask(on_request, {'request': request, 'data': data}, ON_REQUEST_SECS)
-    if output.keys() <= OUTPUT_FIELDS and all(isinstance(v, str) for v in output.values()):
-        return cast('dict[str, str]', output)
-    raise ValueError(f'Invalid output: {output}')
+async def request(message_id: int, text: str) -> str | None:
+    '''The `result` of the `on_request` of the widget of a message for the
+    request `text` of its agent, whose `data` becomes the chat data.'''
+    async with _lock:
+        if (on_request := db.ai_widget(USER_ID, message_id)) is None:
+            raise ValueError('This widget takes no requests.')
+        _, output = await _run(message_id, on_request, text)
+    return output.get('result')
+
+
+async def _run(message_id: int, on_request: str, request: str) -> tuple[Message, dict[str, str]]:
+    '''The widget's message and the output of `on_request` for `request`, whose
+    `data` becomes the chat data.'''
+    m = recorded(message_id)
+    # The record of a message keeps the `AiWidget` row of its widget.
+    assert m is not None
+    data: str | None = m.api_kwargs['widget'].get('chat_data')
+    raw = await shell.ask(on_request, {'request': request, 'data': data}, ON_REQUEST_SECS)
+    if not (raw.keys() <= OUTPUT_FIELDS and all(isinstance(v, str) for v in raw.values())):
+        raise ValueError(f'Invalid output: {raw}')
+    output = cast('dict[str, str]', raw)
+    if (new := output.get('data')) is not None and new != (data or ''):
+        m = await _write(m, new)
+    return m, output
 
 
 async def _write(m: Message, data: str) -> Message:

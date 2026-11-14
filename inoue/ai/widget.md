@@ -55,6 +55,8 @@ the later requests are answered.
   optional string fields. `data` replaces the chat state, or clears it when
   empty. `result` becomes the `result` of the widget's request. `notify` starts
   a turn of yours with the `event` `widget`.
+- The request tool sends a request of yours to the file, where `notify` is
+  ignored.
 - The bot answers the requests and runs the edits one at a time, so each one
   reads the previous chat state.
 - When the file exits with another status, runs longer, prints anything else,

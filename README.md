@@ -184,7 +184,7 @@ chat, needs the feature.
 | --- | --- | --- | --- |
 | Directory | `AI_CWD`, or the directory that `/clear` gives | `AI_CWD/chats/<chat id>` | others write |
 | Shell, written files and files outside the directory | every turn | a turn whose text starts with `!` or `！` | others write |
-| Tools that read and post in other chats as `USER_ID`, and the edit tool | yes | no | others read |
+| Tools that read and post in other chats as `USER_ID`, and the edit and request tools | yes | no | others read |
 | Widgets | yes | no | Telegram accepts a widget only in a private chat |
 | Pages of the Mini App | yes | no | choice |
 | History of the chat | the `Message` table | MTProto as `USER_ID` | the Bot API returns no history |
