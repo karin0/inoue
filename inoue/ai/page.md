@@ -45,6 +45,10 @@ later requests are answered. The page sends a request like this:
 - A page keeps its state in the files that `on_request` reads and writes, which
   your turns read and write too. The bot runs the requests of every page one at
   a time, so each request reads what the one before it wrote.
+- `ask` is a string that starts such a turn in place of `notify`, where the
+  response waits until the turn ends, with a timeout of 100 seconds. The turn
+  can write its answer to those files, and the page can send another request to
+  read it once the response arrives.
 - When the file fails or prints anything else, the response has the status 500
   and the owner sees a warning with its stderr. Without `on_request`, the
   response has the status 404.

@@ -4234,15 +4234,14 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     assert getattr(answered.kwargs.get('reply_parameters'), 'message_id', None) == 80
 
 
-async def test_a_notify_of_a_page_runs_a_turn_of_the_topic_that_published_it(
-    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+@pytest.mark.parametrize('field', ['notify', 'ask'])
+async def test_a_request_of_a_page_runs_a_turn_of_the_topic_that_published_it(
+    clients: list[FakeClient], posts: AsyncMock, field: ai.pages.Field
 ):
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
-    ai._page_notified(3, str(Path.home() / 'a' / 'page.html'), 'two')
-    await spin()
-    await asyncio.gather(*fired)
+    await ai._page_turn(3, str(Path.home() / 'a' / 'page.html'), field, 'two')
     [prompt] = unattended(clients[0])
-    assert (prompt['event'], prompt['notify'], prompt['page']) == ('page', 'two', '~/a/page.html')
+    assert (prompt['event'], prompt[field], prompt['page']) == ('page', 'two', '~/a/page.html')
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
     answered = posts.await_args
     assert answered is not None

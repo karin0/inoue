@@ -238,7 +238,8 @@ another agent or with one of these as its `event`:
 `reaction` to `message`, a message of your chat or a text that you sent another agent.
 - `task`: a `task` that you set with the schedule tool falls due.
 - `widget`: the `on_request` of the widget `message` returned the text of `notify`.
-- `page`: the `on_request` of the page of the file `page` returned the text of `notify`.
+- `page`: the `on_request` of the page of the file `page` returned the text of `notify` or \
+of `ask`.
 - `pre-compact`: your context is about to be compacted.
 - `undelivered`: no agent has the id `agent` that you sent the text of `note` to.
 
@@ -1231,10 +1232,10 @@ class Session:
         }
         await self._unattended(client, fields, message_id if m is not None else None)
 
-    async def page_notify(self, path: str, text: str):
-        '''Runs a turn about the `notify` text that the `on_request` of the page
-        of the file `path` returned.'''
-        fields: Fields = {'event': 'page', 'notify': text, 'page': tilde(path)}
+    async def page_turn(self, path: str, field: pages.Field, text: str):
+        '''Runs a turn about the text of `field` that the `on_request` of the
+        page of the file `path` returned.'''
+        fields: Fields = {'event': 'page', field: text, 'page': tilde(path)}
         await self._use(lambda client: self._unattended(client, fields))
 
     async def _reaction(self, client: ClaudeSDKClient, task: Task, message_id: int):
@@ -1906,11 +1907,11 @@ async def handle_widget_query(query: object):
         create_task(_load((USER_ID, thread(m)), guest=False).notify(m.message_id, text))
 
 
-def _page_notified(thread_id: int, path: str, text: str):
-    create_task(_load((USER_ID, thread_id), guest=False).page_notify(path, text))
+def _page_turn(thread_id: int, path: str, field: pages.Field, text: str):
+    return _load((USER_ID, thread_id), guest=False).page_turn(path, field, text)
 
 
-_pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _page_notified)
+_pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _page_turn)
 
 
 def _is_agent(thread_id: int | None) -> bool:

@@ -15,12 +15,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from playwright.async_api import async_playwright
 
+from bot import env
 from inoue.ai import pages, shell
 from inoue.db import db
 from inoue.env import USER_ID
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Awaitable, Callable
     from pathlib import Path
 
 BOT = 7
@@ -102,14 +103,26 @@ def page(tmp_path: Path) -> tuple[str, Path, Path]:
     return db.set_ai_page(f'id-{tmp_path.name}', THREAD, str(html), str(handler)), html, handler
 
 
+type Started = tuple[int, str, pages.Field, str]
+
+
 @contextlib.asynccontextmanager
-async def serving() -> AsyncGenerator[tuple[str, list[tuple[int, str, str]]]]:
-    '''The address of a running server, and the texts that it notified.'''
-    notified: list[tuple[int, str, str]] = []
-    server = pages.Server(('127.0.0.1', 0), lambda *args: notified.append(args))
+async def serving(
+    turn: Callable[[], Awaitable[object]] | None = None,
+) -> AsyncGenerator[tuple[str, list[Started]]]:
+    '''The address of a running server, and the turns that it started, each
+    of which runs `turn`.'''
+    started: list[Started] = []
+
+    async def run(*args: *Started):
+        started.append(args)
+        if turn is not None:
+            await turn()
+
+    server = pages.Server(('127.0.0.1', 0), run)
     port = await server.start()
     try:
-        yield f'http://127.0.0.1:{port}/', notified
+        yield f'http://127.0.0.1:{port}/', started
     finally:
         await server.stop()
 
@@ -130,6 +143,7 @@ def test_the_guide_states_the_limits_of_a_request():
     guide = pages.GUIDE.read_text()
     assert f'for {pages.AUTH_SECS // 3600} hours after it opens' in guide
     assert f'within {pages.REQUEST_SECS} seconds' in guide
+    assert f'a timeout of {pages.ASK_SECS} seconds' in guide
     assert f'at most {pages.REQUEST_BYTES >> 20} MiB' in guide
 
 
@@ -226,7 +240,61 @@ async def test_requests_run_on_request_one_at_a_time_and_notify_the_agent(
         assert [status for status, _ in answers] == [200, 200]
         assert [r['count'] for r in results] == [1, 2]
         assert sorted((r['request'] for r in results), key=str) == ['b', {'a': [1, '二']}]
-        assert notified == [(THREAD, str(html), 'two')]
+        assert notified == [(THREAD, str(html), 'notify', 'two')]
+
+
+ASKER = '''
+import json
+print(json.dumps({'result': 1, 'ask': 'why'}))
+'''
+
+
+async def test_a_request_with_an_ask_waits_for_its_turn_to_end(page: tuple[str, Path, Path]):
+    id, html, handler = page
+    handler.write_text(f'#!{sys.executable}\n{ASKER}')
+    ended = asyncio.Event()
+    async with serving(ended.wait) as (url, started):
+        request = asyncio.create_task(post(f'{url}request', init_data(id), 1))
+        await asyncio.sleep(0.5)
+        assert started == [(THREAD, str(html), 'ask', 'why')]
+        assert not request.done()
+        ended.set()
+        assert await request == (200, '{"result": 1}')
+
+
+async def test_a_request_stops_waiting_for_a_long_turn_which_goes_on(
+    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
+):
+    id, _, handler = page
+    handler.write_text(f'#!{sys.executable}\n{ASKER}')
+    monkeypatch.setattr(pages, 'ASK_SECS', 0.2)
+    ended = asyncio.Event()
+    went_on = asyncio.Event()
+
+    async def turn():
+        await ended.wait()
+        went_on.set()
+
+    async with serving(turn) as (url, _):
+        assert (await post(f'{url}request', init_data(id), 1))[0] == 504
+        ended.set()
+        async with asyncio.timeout(1):
+            await went_on.wait()
+
+
+async def test_a_request_whose_turn_fails_answers_500(
+    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
+):
+    id, _, handler = page
+    handler.write_text(f'#!{sys.executable}\n{ASKER}')
+    monkeypatch.setattr(type(env.driver), 'on_error', on_error := MagicMock())
+
+    async def turn():
+        raise RuntimeError('boom')
+
+    async with serving(turn) as (url, _):
+        assert await post(f'{url}request', init_data(id), 1) == (500, 'The turn failed.')
+    on_error.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -236,6 +304,8 @@ async def test_requests_run_on_request_one_at_a_time_and_notify_the_agent(
         ('print("[]")', 'Invalid output'),
         ('print(\'{"data": "1"}\')', 'Invalid output'),
         ('print(\'{"notify": 1}\')', 'Invalid output'),
+        ('print(\'{"ask": 1}\')', 'Invalid output'),
+        ('print(\'{"notify": "a", "ask": "b"}\')', 'Invalid output'),
     ],
 )
 async def test_a_failed_request_answers_500_and_warns_the_owner(

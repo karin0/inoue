@@ -7,7 +7,7 @@ import secrets
 import time
 
 from pathlib import Path
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from urllib.parse import parse_qsl
 
 from aiohttp import web
@@ -15,7 +15,7 @@ from claude_agent_sdk import tool
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from bot import bot
+from bot import bot, create_task
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.log import log
@@ -24,15 +24,16 @@ from inoue.text import tilde
 from . import shell
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Coroutine
 
     from claude_agent_sdk import SdkMcpTool
 
     from .chat_tools import ToolResult
 
-# Starts a turn of the agent of a topic about the `notify` text that the
+type Field = Literal['notify', 'ask']
+# Runs a turn of the agent of a topic about the text of a field that the
 # `on_request` of the page of a file returned.
-type Notify = Callable[[int, str, str], None]
+type Turn = Callable[[int, str, Field, str], Coroutine[object, object, None]]
 
 
 def _address(listen: str) -> tuple[str, int]:
@@ -54,7 +55,8 @@ TELEGRAM_KEY = Ed25519PublicKey.from_public_bytes(
 AUTH_SECS = 3 * 3600
 REQUEST_SECS = 10
 REQUEST_BYTES = 1 << 20
-OUTPUT_FIELDS = frozenset(('result', 'notify'))
+# A request waits this long for the turn of its `ask`.
+ASK_SECS = 100
 
 # The `on_request` of a page reads the files that the request before it wrote.
 _lock = asyncio.Lock()
@@ -147,14 +149,22 @@ async def _html(request: web.Request) -> web.Response:
     return web.Response(body=html, content_type='text/html', charset='utf-8')
 
 
-async def _answer(on_request: str, query: object) -> dict[str, object]:
-    output = await shell.ask(on_request, {'request': query}, REQUEST_SECS)
-    if output.keys() <= OUTPUT_FIELDS and isinstance(output.get('notify', ''), str):
-        return output
-    raise ValueError(f'Invalid output: {output}')
+async def _answer(on_request: str, query: object) -> tuple[object, tuple[Field, str] | None]:
+    '''The `result` of `on_request` for `query`, and the field that starts a
+    turn with its text.'''
+    match await shell.ask(on_request, {'request': query}, REQUEST_SECS):
+        case {'notify': str(text), **rest}:
+            turn = ('notify', text)
+        case {'ask': str(text), **rest}:
+            turn = ('ask', text)
+        case {**rest}:
+            turn = None
+    if rest.keys() <= {'result'}:
+        return rest.get('result'), turn
+    raise ValueError(f'Invalid output: {rest}')
 
 
-async def _request(notify: Notify, request: web.Request) -> web.Response:
+async def _request(turn: Turn, request: web.Request) -> web.Response:
     thread_id, path, on_request = _page(request)
     if on_request is None:
         raise web.HTTPNotFound(text='This page takes no requests.')
@@ -164,29 +174,36 @@ async def _request(notify: Notify, request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text='The body is no JSON.') from e
     async with _lock:
         try:
-            output = await _answer(on_request, query)
+            result, started = await _answer(on_request, query)
         except ValueError as e:
             log.warning('page: %s: %s', tilde(path), e)
             raise web.HTTPInternalServerError(text='The request failed.') from e
-    match output.get('notify'):
-        case str(text):
-            notify(thread_id, path, text)
-    return web.json_response({'result': output.get('result')})
+    if started is not None:
+        field, text = started
+        task = create_task(turn(thread_id, path, field, text))
+        if field == 'ask':
+            # The turn goes on after the request stops waiting for it.
+            await asyncio.wait((task,), timeout=ASK_SECS)
+            if not task.done():
+                raise web.HTTPGatewayTimeout(text='The turn is still running.')
+            if task.cancelled() or task.exception() is not None:
+                raise web.HTTPInternalServerError(text='The turn failed.')
+    return web.json_response({'result': result})
 
 
 class Server:
-    '''Serves the pages at an address, and passes the `notify` text of each
-    request to `notify`.'''
+    '''Serves the pages at an address, and runs `turn` about the `notify` or
+    the `ask` of each request.'''
 
     __slots__ = ('_address', '_runner')
 
-    def __init__(self, address: tuple[str, int], notify: Notify):
+    def __init__(self, address: tuple[str, int], turn: Turn):
         app = web.Application(client_max_size=REQUEST_BYTES)
         app.add_routes(
             (
                 web.get('/', _loader),
                 web.post('/page', _html),
-                web.post('/request', functools.partial(_request, notify)),
+                web.post('/request', functools.partial(_request, turn)),
             )
         )
         self._address = address
