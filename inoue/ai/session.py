@@ -286,9 +286,13 @@ reacted and the context it needs, so that the summary can fill its headings from
 
 Write the summary in the language of the conversation, \
 under these headings alone, leaving out every heading of the default structure, \
-such as Pending Tasks and Current Work. The conversation may open with the summary \
+such as Pending Tasks and Current Work. Write it thoroughly and comprehensively, with \
+each entry in full sentences that stand without the conversation, each decision with \
+its reason, and keep each keyword (such as a name, number, filename or quotation) \
+verbatim as in the conversation, so that it can be retrieved later from the transcript. \
+The conversation may open with the summary \
 of an earlier compaction, which will be discarded along with the rest of the conversation, \
-so keep all the entries there under the same headings (except Next step), \
+so keep all the entries there under the same headings (except Messages and Next step), \
 updated by the current conversation, and leave out only entries \
 that are shown to be false. Never refer to that summary. \
 Note that your latest reply may be missing from the conversation currently, but the \
@@ -298,18 +302,25 @@ here may still have been answered.
 People: who takes part in the chat, what each of them is like and prefers, and how \
 they relate to each other and to you.
 Topics: what the conversation is about, how far each topic got, and what remains \
-unanswered, each with its range of ids and rough span of time.
+unanswered, each with its rough span of time and its range of ids, or one range for \
+each stretch of it where other topics came between, and \
+the names and terms of it as they were written, so that the chat tool can read its \
+messages by the ids and the transcript tool can search for them by the words. A long \
+topic is split into its stages, each with its own ids.
 Agreements: the rules, names and ways of talking that the users asked of you, and \
 what you promised.
 Findings: what you learned from messages, tool results, web pages, commands or \
 elsewhere, marking what you verified, what you only assumed, and where a user corrected \
 you, which attempts failed and what worked instead, and the files that you saved or \
 changed, by their paths.
-User messages: every message of a turn in order, each with its id, its \
-text at the length its content needs, your reaction to it, and a description of its \
-media, such as its content, notes or kind. Annotate a message with its meaning in the \
-context whenever that is unclear on its own. A message from another agent is included \
-as well, and an `event` is also listed when it matters in the context.
+Messages: all messages that provide what the conversation rests on, such as a fact, \
+a context, a decision, a preference, a request or a correction. Always include the \
+last 30 messages. List the messages in order, each with its id, its text, your \
+reaction to it, and \
+a description of its media, such as its content, notes or kind. Annotate a message \
+with its meaning in the context whenever that is unclear on its own. A message from \
+another agent counts among them, and an `event` is listed as well when it \
+matters in the context. The other messages are left summarized in Topics.
 Next step: what you were about to do, such as the rest of something that the \
 compaction interrupted, with what of it you had done, or that nothing was pending, \
 since a step made up here misleads you after the compaction.
