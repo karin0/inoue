@@ -11,8 +11,9 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
+    from aiohttp import web
     from playwright.async_api import Page, Route
 
 # The Telegram Android app gives a widget these on a phone, in a dark theme.
@@ -118,9 +119,9 @@ SCREENSHOT = (
 
 PAGE_SCREENSHOT = (
     'A screenshot of the first screen of this page in headless Chromium imitating the Telegram '
-    'app on a phone, where the requests of the page get the status 403. The app may show it '
-    'differently.'
+    'app on a phone. The app may show it differently.'
 )
+REFUSED = ' The requests of this page got the status 403, since another agent published it.'
 
 # The Telegram Android app gives a Mini App these on the phone, in a dark theme.
 PAGE_WIDTH = 417
@@ -170,11 +171,14 @@ async def _phone(width: int, height: int) -> AsyncGenerator[Page]:
         )
 
 
-async def page_screenshot(loader: bytes, html: bytes) -> bytes:
+async def page_screenshot(
+    loader: bytes, html: bytes, request: Callable[[str], Awaitable[web.Response]] | None
+) -> bytes:
     '''A PNG screenshot of the first screen of the page of `html`, which the
     document `loader` fetches as in the app, drawn by headless Chromium with
-    the theme of the phone. The page reaches the network, and the bot refuses
-    its requests.'''
+    the theme of the phone. The page reaches the network, and `request`
+    responds to the body of each request that it sends to the bot, which
+    refuses them for None.'''
 
     async def load(route: Route):
         match urlsplit(route.request.url).path, route.request.method:
@@ -182,6 +186,9 @@ async def page_screenshot(loader: bytes, html: bytes) -> bytes:
                 await route.fulfill(body=loader, content_type='text/html; charset=utf-8')
             case '/page', 'POST':
                 await route.fulfill(body=html, content_type='text/html; charset=utf-8')
+            case '/request', 'POST' if request is not None:
+                r = await request(route.request.post_data or '')
+                await route.fulfill(status=r.status, body=r.text, content_type=r.content_type)
             case _:
                 await route.fulfill(status=403, body='A screenshot sends no requests.')
 

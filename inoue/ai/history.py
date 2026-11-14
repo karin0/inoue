@@ -9,6 +9,7 @@ tools of a session there read the record, whose ids are the bot's.'''
 import hashlib
 import json
 
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
@@ -64,7 +65,7 @@ from .chat_tools import (
     stamp,
 )
 from .remote import AGENT_KEY, Told, told
-from .screenshot import PAGE_SCREENSHOT, SCREENSHOT, page_screenshot, screenshot
+from .screenshot import PAGE_SCREENSHOT, REFUSED, SCREENSHOT, page_screenshot, screenshot
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -447,15 +448,23 @@ class Record:
             if (a := None if m is None else attachment(m)) is None:
                 if url is None:
                     return error('The message has no media.')
-                if (path := pages.linked(url)) is not None:
+                if (page := pages.linked(url)) is not None:
+                    thread_id, path, on_request = page
                     if args.get('frames') is not None:
                         return error('A page has no frames.')
                     try:
                         html = Path(path).read_bytes()
                     except OSError:
                         return error('The file of this page is gone.')
-                    png = await page_screenshot(pages.LOADER, html)
-                    return _screenshot(png, PAGE_SCREENSHOT, save)
+                    # The `on_request` of a page runs only for its own agent.
+                    if (self.chat_id, self.thread_id) == (USER_ID, thread_id):
+                        request = partial(pages.screenshot_request, path, on_request)
+                        text = PAGE_SCREENSHOT
+                    else:
+                        request = None
+                        text = PAGE_SCREENSHOT + REFUSED
+                    png = await page_screenshot(pages.LOADER, html, request)
+                    return _screenshot(png, text, save)
                 if self.mtproto is None:
                     return error('The preview of the link has no media.')
                 return await self.mtproto.page_media(url, args.get('frames'), save)

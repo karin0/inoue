@@ -36,8 +36,9 @@ later requests are answered. The page sends a request like this:
     });
     const { result } = await response.json();
 
-- The stdin of the file is a JSON object, whose `request` is the `value` of
-  the page, of at most 1 MiB as JSON.
+- The stdin of the file is a JSON object. Its `request` is the `value` of the
+  page, of at most 1 MiB as JSON. Its `preview` is true for a request from the
+  media tool, where `notify` and `ask` are ignored.
 - It should exit with status 0 within 10 seconds, and print a JSON object of
   optional fields. `result` is a JSON value that becomes the `result` of the
   response. `notify` is a string that starts a turn of yours with the `event`

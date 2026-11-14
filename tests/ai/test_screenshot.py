@@ -1,13 +1,17 @@
 import asyncio
 import io
 
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from aiohttp import web
 from PIL import Image, ImageColor
 
 from inoue.ai import pages, screenshot
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 # Paints the widget in its chat data, and `script` may call `paint` again.
 WIDGET = '''<div style="height: {height}px"></div><script>
@@ -135,9 +139,11 @@ SCRIPT
 </script>'''
 
 
-async def shoot_page(script: str) -> Image.Image:
+async def shoot_page(
+    script: str, request: Callable[[str], Awaitable[web.Response]] | None = None
+) -> Image.Image:
     html = PAGE.replace('SCRIPT', script).encode()
-    return Image.open(io.BytesIO(await screenshot.page_screenshot(pages.LOADER, html)))
+    return Image.open(io.BytesIO(await screenshot.page_screenshot(pages.LOADER, html, request)))
 
 
 async def test_a_screenshot_of_a_page_fills_the_phone_with_the_theme_in_the_fragment():
@@ -155,6 +161,20 @@ paint(fills && JSON.parse(launch.get('tgWebAppThemeParams')).bg_color);'''
 async def test_a_page_in_a_screenshot_gets_its_requests_refused():
     script = "fetch('request', { method: 'POST' }).then((r) => paint(r.status === 403 && 'lime'));"
     assert center(await shoot_page(script)) == ImageColor.getrgb('lime')
+
+
+async def test_a_page_in_a_screenshot_gets_the_responses_to_its_requests():
+    async def request(body: str) -> web.Response:
+        if body == '"color"':
+            return web.json_response({'result': 'lime'})
+        return web.HTTPInternalServerError(text='The request failed.')
+
+    script = '''const post = (body) => fetch('request', { method: 'POST', body });
+post('"color"').then((r) => r.json()).then(({ result }) => paint(result));'''
+    assert center(await shoot_page(script, request)) == ImageColor.getrgb('lime')
+    script = '''const post = (body) => fetch('request', { method: 'POST', body });
+post('1').then((r) => paint(r.status === 500 && 'blue'));'''
+    assert center(await shoot_page(script, request)) == ImageColor.getrgb('blue')
 
 
 async def test_a_page_in_a_screenshot_reaches_the_network():

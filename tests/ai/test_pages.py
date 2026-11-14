@@ -323,6 +323,33 @@ async def test_a_failed_request_answers_500_and_warns_the_owner(
         assert notified == []
 
 
+# Answers each request with its `preview` and asks for a turn.
+ASKING = '''
+import json, sys
+print(json.dumps({'result': json.load(sys.stdin)['preview'], 'ask': 'a'}))
+'''
+
+
+async def test_a_request_of_a_screenshot_tells_the_file_and_starts_no_turn(
+    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
+):
+    id, html, handler = page
+    handler.write_text(f'#!{sys.executable}\n{ASKING}')
+    async with serving() as (url, started):
+        assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": false}')
+        assert len(started) == 1
+        response = await pages.screenshot_request(str(html), str(handler), '1')
+        assert (response.status, response.text) == (200, '{"result": true}')
+        assert len(started) == 1
+
+    monkeypatch.setattr(pages.log, 'warning', warning := MagicMock())
+    assert (await pages.screenshot_request(str(html), None, '1')).status == 404
+    assert (await pages.screenshot_request(str(html), str(handler), '{')).status == 400
+    handler.write_text(f'#!{sys.executable}\nraise SystemExit(3)')
+    assert (await pages.screenshot_request(str(html), str(handler), '1')).status == 500
+    warning.assert_called_once()
+
+
 async def test_the_server_refuses_the_other_requests(page: tuple[str, Path, Path], tmp_path: Path):
     id, _, _ = page
     async with serving() as (url, _):

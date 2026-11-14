@@ -94,11 +94,9 @@ def _link() -> str:
     return f'https://t.me/{bot.bot.username}?startapp='
 
 
-def linked(url: str) -> str | None:
-    '''The file of the page that `url` links.'''
-    if not url.startswith(link := _link()) or (page := db.ai_page(url.removeprefix(link))) is None:
-        return None
-    return page[1]
+def linked(url: str) -> tuple[int, str, str | None] | None:
+    '''The topic, the file and the `on_request` of the page that `url` links.'''
+    return db.ai_page(url.removeprefix(link)) if url.startswith(link := _link()) else None
 
 
 def opened(init_data: str) -> str:
@@ -149,10 +147,13 @@ async def _html(request: web.Request) -> web.Response:
     return web.Response(body=html, content_type='text/html', charset='utf-8')
 
 
-async def _answer(on_request: str, query: object) -> tuple[object, tuple[Field, str] | None]:
+async def _answer(
+    on_request: str, query: object, *, preview: bool
+) -> tuple[object, tuple[Field, str] | None]:
     '''The `result` of `on_request` for `query`, and the field that starts a
     turn with its text.'''
-    match await shell.ask(on_request, {'request': query}, REQUEST_SECS):
+    stdin = {'request': query, 'preview': preview}
+    match await shell.ask(on_request, stdin, REQUEST_SECS):
         case {'notify': str(text), **rest}:
             turn = ('notify', text)
         case {'ask': str(text), **rest}:
@@ -164,20 +165,37 @@ async def _answer(on_request: str, query: object) -> tuple[object, tuple[Field, 
     raise ValueError(f'Invalid output: {rest}')
 
 
-async def _request(turn: Turn, request: web.Request) -> web.Response:
-    thread_id, path, on_request = _page(request)
+async def _respond(
+    path: str, on_request: str | None, body: str, *, preview: bool
+) -> tuple[object, tuple[Field, str] | None]:
+    '''`_answer` for the request with `body` of the page of the file `path`.'''
     if on_request is None:
         raise web.HTTPNotFound(text='This page takes no requests.')
     try:
-        query = await request.json()
+        query = json.loads(body)
     except ValueError as e:
         raise web.HTTPBadRequest(text='The body is no JSON.') from e
     async with _lock:
         try:
-            result, started = await _answer(on_request, query)
+            return await _answer(on_request, query, preview=preview)
         except ValueError as e:
             log.warning('page: %s: %s', tilde(path), e)
             raise web.HTTPInternalServerError(text='The request failed.') from e
+
+
+async def screenshot_request(path: str, on_request: str | None, body: str) -> web.Response:
+    '''The response to the request with `body` that the page of the file `path`
+    sends in a screenshot, which starts no turn.'''
+    try:
+        result, _ = await _respond(path, on_request, body, preview=True)
+    except web.HTTPException as e:
+        return e
+    return web.json_response({'result': result})
+
+
+async def _request(turn: Turn, request: web.Request) -> web.Response:
+    thread_id, path, on_request = _page(request)
+    result, started = await _respond(path, on_request, await request.text(), preview=False)
     if started is not None:
         field, text = started
         task = create_task(turn(thread_id, path, field, text))

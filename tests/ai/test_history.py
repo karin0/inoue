@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import math
+import sys
 
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -497,6 +498,15 @@ async def test_the_media_tool_shows_and_saves_a_screenshot_of_a_widget(
     assert times == [f'{datetime.fromtimestamp(cast("int", m["date"])):%H:%M}', None]
 
 
+# Paints the result of a request that it sends as it loads, or red when the
+# request fails.
+REQUESTING = '''<body><script>
+fetch('request', { method: 'POST', body: '1' })
+  .then((r) => (r.ok ? r.json() : { result: '#ff0000' }))
+  .then(({ result }) => { document.body.style.background = result; });
+</script>'''
+
+
 async def test_the_media_tool_shows_a_screenshot_of_the_page_that_a_message_links(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
@@ -513,6 +523,29 @@ async def test_the_media_tool_shows_a_screenshot_of_the_page_that_a_message_link
     assert (await media.handler({'message_id': 1, 'frames': 2}))['is_error']
     file.unlink()
     assert (await media.handler({'message_id': 1}))['is_error']
+
+
+async def test_a_screenshot_of_a_page_runs_its_on_request_only_for_its_agent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'username', 'the_bot')
+    (file := tmp_path / 'page.html').write_text(REQUESTING)
+    (handler := tmp_path / 'handler').write_text(
+        f'#!{sys.executable}\nprint(\'{{"result": "#00ff00", "notify": "n"}}\')'
+    )
+    handler.chmod(0o755)
+    link = f'https://t.me/the_bot?startapp={db.set_ai_page("asking", 0, str(file), str(handler))}'
+
+    for thread, text, color in (
+        (0, screenshot.PAGE_SCREENSHOT, (0, 255, 0)),
+        (7, screenshot.PAGE_SCREENSHOT + screenshot.REFUSED, (255, 0, 0)),
+    ):
+        content = (await tools(thread, cwd=str(tmp_path))['media'].handler({'link': link}))[
+            'content'
+        ]
+        assert content[0] == {'type': 'text', 'text': text}
+        with Image.open(io.BytesIO(base64.b64decode(content[1]['data']))) as im:
+            assert im.convert('RGB').getpixel((0, 0)) == color
 
 
 COLORS = ('red', 'lime', 'blue', 'white')
