@@ -53,7 +53,7 @@ def request_tool(
             if (target := source()) is None:
                 return error('No page or widget started this turn, so give a `message_id`.')
         elif (target := _target(message_id, thread_id)) is None:
-            return error(f'Message {message_id} has no widget and links no page of yours.')
+            return error(f'Message {message_id} has no widget and links no page.')
         match target, args['request']:
             case int(widget), str(text):
                 result = await widgets.request(widget, text)

@@ -98,7 +98,7 @@ async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_mess
 
     for id in (52, 53, 54, 55):
         assert text(await tool.handler({'request': 'a', 'message_id': id})) == (
-            f'Message {id} has no widget and links no page of yours.',
+            f'Message {id} has no widget and links no page.',
             True,
         )
     assert (widget.await_count, page.await_count) == (1, 1)
