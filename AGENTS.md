@@ -1,8 +1,9 @@
 # Working on inoue
 
-`README.md` tells how to use, configure and run inoue, and
-`render_core/README.md` is the reference of its language. The documents under
-`docs/` record the design, each for the code it covers:
+`README.md` tells how to use, configure and run inoue,
+[docs/ai-guide.md](docs/ai-guide.md) is the guide to its Claude half, and
+`render_core/README.md` is the reference of its language. The other documents
+under `docs/` record the design, each for the code it covers:
 
 - [docs/render_core.md](docs/render_core.md): the interface of the language to
   its host and the constraints behind its irregular rules, in `render_core/`.
