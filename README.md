@@ -116,19 +116,15 @@ with. `/ai` turns the answering on or off for the current chat or topic.
 Commands keep their usual handling, and so does a guest message that asks for a
 conversion with a bare mention, a URL alone or followed by `q` or `voice`, the
 parameters of a voice conversion, or `rembg`. An edit of a message starts no
-turn, and the messages of an album come to one turn.
+turn.
 
 In the private chat, a message that arrives while a turn runs joins that turn
 after its next tool call. A turn that calls no more tools leaves the message to
 start the next turn, and the bot marks that message with a 👾 reaction.
 
-Each text that Claude writes in a turn, before or after a tool call, and each
-media that it sends goes out at once as a reply of its own. Until the turn ends,
-a status message above them shows the running tool, or the step of a compaction,
-and each text while Claude writes it. In the private chat, the thinking of
-Claude that arrives with text goes out the same way. A text that
-fails with a flood wait or a network error is sent again, which may post it
-twice, and the turn goes on without a text that Telegram refuses.
+A text of Claude that fails with a flood wait or a network error is sent again,
+which may post it twice, and the turn goes on without a text that Telegram
+refuses.
 
 Claude searches and fetches the web, reads and searches the chat, reads and
 writes files, runs commands, sends a file of the host, the media of a message, a
@@ -154,7 +150,7 @@ an answer that `USER_ID` did not ask to show.
 | `/compact` | compacts the context at once and closes the session until its next turn |
 | `/usage` | shows the size of the context and the subscription's quota |
 | `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
-| `/agents` | lists each open session and each agent that has a task. Its buttons show the list again, stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once. `/greet` and the notice that inoue sends once it starts show the same state |
+| `/agents` | lists each open session and each agent that has a task, with buttons that stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once |
 | `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>` |
 | `/grants` | lists the grants of every agent, each with a button that revokes it |
 | `/rewind` | in reply to a message of a topic, removes that message, every later one of the topic and the command from the record of the chat, and moves the session to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |

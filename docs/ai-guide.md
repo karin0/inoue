@@ -18,13 +18,9 @@ in a topic of the private chat, needs the feature.
 | Tools that read and post in other chats as `USER_ID`, and the edit and request tools | yes | no | others read |
 | Widgets | yes | no | Telegram accepts a widget only in a private chat |
 | Pages of the Mini App | yes | no | choice |
-| History of the chat | the `Message` table | MTProto as `USER_ID` | the Bot API returns no history |
-| Answer to a guest message | | one inline message with at most one media, and no react tool | the bot is no member of the chat |
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
 | Schedule, tell and name tools, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |
-| Message that arrives while a turn runs | joins the turn | starts the next turn | choice |
-| `pre-compact` turn | yes | no | the turn writes files |
 | Idle session | wakes for a turn, within the limit that Agents below gives | compacts a large context and closes | choice |
 
 ## Agents
@@ -33,10 +29,10 @@ An agent is the session of a topic of the private chat. It sets tasks, each of
 which starts a turn of its own at its time, sends a text through the tell tool
 to any agent whose id `USER_ID` tells it, and wakes for a turn once it has been
 idle for most of the hour that the prompt cache holds its context. A reaction of
-`USER_ID` to a message of that chat starts a turn of the agent that wrote the message. After each
-message or reaction of `USER_ID`, only a fixed number of wakes, and of tasks,
-texts and reactions that a turn without a message sets or sends, may run, so a
-loop of turns that Claude keeps alive ends.
+`USER_ID` to a message of that chat starts a turn of the agent that wrote the
+message. After each message or reaction of `USER_ID`, only a fixed number of
+wakes, and of tasks, texts and reactions that a turn without a message sets or
+sends, may run, so a loop of turns that Claude keeps alive ends.
 
 An agent reads and posts in another chat as `USER_ID`, or in one topic of it,
 only after `USER_ID` allows it with a button that the bot sends when Claude
@@ -78,6 +74,7 @@ of the session fails until `/clear`. A restart of inoue that changes the system
 prompt or the tools reaches a session after its next compaction or `/clear`.
 
 Reading a chat over MTProto needs a Telethon session file logged in as
-`USER_ID`, which this command creates once, asking for the login code on the terminal:
+`USER_ID`, which this command creates once, asking for the login code on the
+terminal:
 
     set -a; . ./.env; set +a; uv run python -c "import os; from telethon.sync import TelegramClient; TelegramClient(os.environ['TELETHON_SESSION'], int(os.environ['TELETHON_API_ID']), os.environ['TELETHON_API_HASH']).start()"
