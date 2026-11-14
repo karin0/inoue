@@ -186,6 +186,7 @@ chat, needs the feature.
 | Shell, written files and files outside the directory | every turn | a turn whose text starts with `!` or `！` | others write |
 | Tools that read and post in other chats as `USER_ID`, and the edit tool | yes | no | others read |
 | Widgets | yes | no | Telegram accepts a widget only in a private chat |
+| Pages of the Mini App | yes | no | choice |
 | History of the chat | the `Message` table | MTProto as `USER_ID` | the Bot API returns no history |
 | Answer to a guest message | | one inline message with at most one media, and no react tool | the bot is no member of the chat |
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
@@ -243,6 +244,16 @@ widget. The media tool shows a widget as a screenshot in headless Chromium from
 the executable that answers the requests of such a widget, which
 `inoue/ai/widgets.py` runs like a shell command for each `widget_query`, so that
 a request needs no turn.
+Through `inoue/ai/pages.py`, they also publish an HTML file as a page of the
+main Mini App of the bot, and the page tool points Claude to `inoue/ai/page.md`
+for how to write one. A link to the Mini App carries the id of a page in its
+`startapp`, which reaches inoue in the init data that Telegram signs. Telegram
+opens `inoue/ai/page.html`, which fetches the file of the page with the init
+data, so that inoue gives a page only to `USER_ID`. inoue checks the signature
+of Telegram's own key, which a holder of the bot's token cannot forge. The
+`AiPage` table keeps the file of each page, the topic whose agent published it
+and the executable that answers its requests like those of a widget, and a page
+keeps its state in the files of that executable.
 Through `inoue/ai/transcript.py`, they search the session's own transcript,
 which keeps the tool results that a compaction leaves out of the context. The
 CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
@@ -518,6 +529,7 @@ reaches inoue some other way than its starting environment.
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
 | `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude |
 | `AI_SETTINGS` | a Claude Code settings file for every session, such as its hooks |
+| `AI_PAGE_LISTEN` | `<host>:<port>` where inoue serves the main Mini App of the bot, which lets Claude publish pages. BotFather sets the URL of the main Mini App, an HTTPS address whose requests a reverse proxy forwards there |
 | `AI_STATUS_COMMAND` | a command that inoue runs whenever the quota changes, with the quota on its stdin as the `session_id` and `rate_limits` of the status line input of Claude Code, since the CLI draws no status line for a session of the SDK |
 | `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |

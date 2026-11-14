@@ -1,0 +1,284 @@
+import asyncio
+import base64
+import contextlib
+import json
+import sys
+import time
+
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlencode
+
+import aiohttp
+import pytest
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from playwright.async_api import async_playwright
+
+from inoue.ai import pages, shell
+from inoue.db import db
+from inoue.env import USER_ID
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+    from pathlib import Path
+
+BOT = 7
+THREAD = 3
+KEY = Ed25519PrivateKey.generate()
+# Init data that Telegram signed in production for the bot 7342037359, as the
+# tma.js documentation quotes them.
+SAMPLE = (
+    'user=%7B%22id%22%3A279058397%2C%22first_name%22%3A%22Vladislav%20%2B%20-%20%3F%20%5C%2F'
+    '%22%2C%22last_name%22%3A%22Kibenko%22%2C%22username%22%3A%22vdkfrost%22%2C'
+    '%22language_code%22%3A%22ru%22%2C%22is_premium%22%3Atrue%2C%22allows_write_to_pm%22%3Atrue'
+    '%2C%22photo_url%22%3A%22https%3A%5C%2F%5C%2Ft.me%5C%2Fi%5C%2Fuserpic%5C%2F320%5C%2F'
+    '4FPEE4tmP3ATHa57u6MqTDih13LTOiMoKoLDRG4PnSA.svg%22%7D'
+    '&chat_instance=8134722200314281151&chat_type=private&auth_date=1733584787'
+    '&signature=zL-ucjNyREiHDE8aihFwpfR9aggP2xiAo3NSpfe-p7IbCisNlDKlo7Kb6G4D0Ao2mBrSgEk4maLSdv6MLIlADQ'
+    '&hash=2174df5b000556d044f3f020384e879c8efcab55ddea2ced4eb752e93e7080d6'
+)
+# Counts the requests in a file beside it, answers each with the request and
+# the count, and notifies on the second.
+COUNTER = '''
+import json, pathlib, sys, time
+q = json.load(sys.stdin)
+f = pathlib.Path('count')
+n = int(f.read_text()) + 1 if f.exists() else 1
+time.sleep(0.1)
+f.write_text(str(n))
+out = {'result': {'request': q['request'], 'count': n}}
+if n == 2:
+    out['notify'] = 'two'
+print(json.dumps(out))
+'''
+# Shows the result of a request that it sends as it loads.
+PAGE = '''<p id="out">loading</p>
+<script>
+  const data = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
+  fetch('request', {
+    method: 'POST',
+    headers: { Authorization: `tma ${data}` },
+    body: JSON.stringify({ tap: 1 }),
+  })
+    .then((response) => response.json())
+    .then(({ result }) => {
+      document.getElementById('out').textContent = `count ${result.count}`;
+    });
+</script>'''
+
+
+def init_data(
+    start: str | None = None, *, user: int = USER_ID, age: float = 0, bot: int = BOT
+) -> str:
+    '''Init data that `KEY` signs for `bot`.'''
+    fields = {'auth_date': str(int(time.time() - age)), 'user': json.dumps({'id': user})}
+    if start is not None:
+        fields['start_param'] = start
+    lines = '\n'.join(f'{k}={v}' for k, v in sorted(fields.items()))
+    signature = KEY.sign(f'{bot}:WebAppData\n{lines}'.encode())
+    fields['signature'] = base64.urlsafe_b64encode(signature).decode().rstrip('=')
+    fields['hash'] = '0' * 64
+    return urlencode(fields)
+
+
+@pytest.fixture(autouse=True)
+def _signer(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(pages, 'TELEGRAM_KEY', KEY.public_key())
+    monkeypatch.setattr(pages.bot.bot, 'id', BOT)
+    monkeypatch.setattr(pages.bot.bot, 'username', 'test_bot')
+    monkeypatch.setattr(pages, '_lock', asyncio.Lock())
+    # CI has no systemd user instance, so the handler runs without a scope.
+    monkeypatch.setattr(shell, 'scope_argv', lambda _unit, _secs, command: ['bash', '-c', command])
+    monkeypatch.setattr(shell, 'stop_scope', AsyncMock())
+
+
+@pytest.fixture
+def page(tmp_path: Path) -> tuple[str, Path, Path]:
+    '''The id, the file and the `on_request` of a published page.'''
+    (html := tmp_path / 'page.html').write_text(PAGE)
+    (handler := tmp_path / 'handler').write_text(f'#!{sys.executable}\n{COUNTER}')
+    handler.chmod(0o755)
+    return db.set_ai_page(f'id-{tmp_path.name}', THREAD, str(html), str(handler)), html, handler
+
+
+@contextlib.asynccontextmanager
+async def serving() -> AsyncGenerator[tuple[str, list[tuple[int, str, str]]]]:
+    '''The address of a running server, and the texts that it notified.'''
+    notified: list[tuple[int, str, str]] = []
+    server = pages.Server(('127.0.0.1', 0), lambda *args: notified.append(args))
+    port = await server.start()
+    try:
+        yield f'http://127.0.0.1:{port}/', notified
+    finally:
+        await server.stop()
+
+
+async def post(
+    url: str, data: str | None, body: object = None, *, raw: bytes | None = None
+) -> tuple[int, str]:
+    headers = {} if data is None else {'Authorization': f'tma {data}'}
+    payload = json.dumps(body).encode() if raw is None else raw
+    async with (
+        aiohttp.ClientSession() as session,
+        session.post(url, headers=headers, data=payload) as response,
+    ):
+        return response.status, await response.text()
+
+
+def test_the_guide_states_the_limits_of_a_request():
+    guide = pages.GUIDE.read_text()
+    assert f'for {pages.AUTH_SECS // 3600} hours after it opens' in guide
+    assert f'within {pages.REQUEST_SECS} seconds' in guide
+    assert f'at most {pages.REQUEST_BYTES >> 20} MiB' in guide
+
+
+def test_init_data_that_telegram_signed_for_the_owner_give_their_start_param():
+    assert pages.opened(init_data('abc')) == 'abc'
+    assert pages.opened(init_data()) == ''
+
+
+def test_the_signature_check_accepts_what_telegram_signed_in_production(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.undo()
+    monkeypatch.setattr(pages.bot.bot, 'id', 7342037359)
+    monkeypatch.setattr(pages, 'USER_ID', 279058397)
+    monkeypatch.setattr(pages.time, 'time', lambda: 1733584787)
+    assert pages.opened(SAMPLE) == ''
+    with pytest.raises(PermissionError, match='InvalidSignature'):
+        pages.opened(SAMPLE.replace('chat_type=private', 'chat_type=group'))
+
+
+@pytest.mark.parametrize(
+    ('data', 'reason'),
+    [
+        ('', 'KeyError'),
+        ('auth_date=1&user=%7B%22id%22%3A111%7D', 'KeyError'),
+        (init_data('abc').replace('abc', 'abd'), 'InvalidSignature'),
+        (init_data('abc', bot=8), 'InvalidSignature'),
+        (init_data('abc', age=pages.AUTH_SECS + 60), 'seconds ago'),
+        (init_data('abc', user=USER_ID + 1), f'user {USER_ID + 1}'),
+    ],
+)
+def test_other_init_data_are_refused(data: str, reason: str):
+    with pytest.raises(PermissionError, match=reason):
+        pages.opened(data)
+
+
+async def test_the_page_tool_keeps_the_link_of_a_file_and_replaces_its_on_request(
+    page: tuple[str, Path, Path], tmp_path: Path
+):
+    id, html, handler = page
+    allowed = True
+    tool = pages.page_tool(str(tmp_path), THREAD + 1, lambda: allowed)
+
+    result = await tool.handler({'path': 'page.html'})
+    assert result['content'] == [{'type': 'text', 'text': f'https://t.me/test_bot?startapp={id}'}]
+    assert db.ai_page(id) == (THREAD + 1, str(html), None)
+
+    await tool.handler({'path': str(html), 'on_request': 'handler'})
+    assert db.ai_page(id) == (THREAD + 1, str(html), str(handler))
+
+    (tmp_path / 'other.html').write_text('<p>b</p>')
+    other = (await tool.handler({'path': 'other.html'}))['content'][0]['text']
+    assert other != f'https://t.me/test_bot?startapp={id}'
+
+    allowed = False
+    with pytest.raises(ValueError, match='did not allow shell commands'):
+        await tool.handler({'path': 'page.html', 'on_request': 'handler'})
+    with pytest.raises(ValueError, match='No file at'):
+        await tool.handler({'path': 'missing.html'})
+
+
+async def test_the_server_gives_the_current_file_only_to_the_owner(
+    page: tuple[str, Path, Path],
+):
+    id, html, _ = page
+    async with serving() as (url, _):
+        async with aiohttp.ClientSession() as session, session.get(url) as response:
+            assert (response.status, await response.read()) == (200, pages.LOADER)
+
+        assert await post(f'{url}page', init_data(id)) == (200, PAGE)
+        html.write_text('<p>edited</p>')
+        assert await post(f'{url}page', init_data(id)) == (200, '<p>edited</p>')
+
+        assert (await post(f'{url}page', None))[0] == 401
+        assert (await post(f'{url}page', init_data(id, user=USER_ID + 1)))[0] == 401
+        assert (await post(f'{url}page', init_data('unknown')))[0] == 404
+        assert (await post(f'{url}page', init_data()))[0] == 404
+        html.unlink()
+        assert (await post(f'{url}page', init_data(id)))[0] == 404
+
+
+async def test_requests_run_on_request_one_at_a_time_and_notify_the_agent(
+    page: tuple[str, Path, Path],
+):
+    id, html, _ = page
+    async with serving() as (url, notified):
+        answers = await asyncio.gather(
+            post(f'{url}request', init_data(id), {'a': [1, '二']}),
+            post(f'{url}request', init_data(id), 'b'),
+        )
+        results = sorted(
+            (json.loads(text)['result'] for _, text in answers), key=lambda r: r['count']
+        )
+        assert [status for status, _ in answers] == [200, 200]
+        assert [r['count'] for r in results] == [1, 2]
+        assert sorted((r['request'] for r in results), key=str) == ['b', {'a': [1, '二']}]
+        assert notified == [(THREAD, str(html), 'two')]
+
+
+@pytest.mark.parametrize(
+    ('script', 'reason'),
+    [
+        ('import sys\nprint("boom", file=sys.stderr)\nsys.exit(1)', 'exit status 1\nboom'),
+        ('print("[]")', 'Invalid output'),
+        ('print(\'{"data": "1"}\')', 'Invalid output'),
+        ('print(\'{"notify": 1}\')', 'Invalid output'),
+    ],
+)
+async def test_a_failed_request_answers_500_and_warns_the_owner(
+    page: tuple[str, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    script: str,
+    reason: str,
+):
+    id, _, handler = page
+    async with serving() as (url, notified):
+        handler.write_text(f'#!{sys.executable}\n{script}')
+        monkeypatch.setattr(pages.log, 'warning', warning := MagicMock())
+        assert await post(f'{url}request', init_data(id), 1) == (500, 'The request failed.')
+        assert reason in str(warning.call_args.args[2])
+        assert notified == []
+
+
+async def test_the_server_refuses_the_other_requests(page: tuple[str, Path, Path], tmp_path: Path):
+    id, _, _ = page
+    async with serving() as (url, _):
+        assert (await post(f'{url}request', None, 1))[0] == 401
+        assert (await post(f'{url}request', init_data(id), raw=b'{'))[0] == 400
+        assert (await post(f'{url}request', init_data(id), raw=b' ' * (pages.REQUEST_BYTES + 1)))[
+            0
+        ] == 413
+        (plain := tmp_path / 'plain.html').write_text('<p>a</p>')
+        other = db.set_ai_page('plain', THREAD, str(plain), None)
+        assert (await post(f'{url}request', init_data(other), 1))[0] == 404
+        assert not (tmp_path / 'count').exists()
+
+
+async def test_a_browser_opens_the_page_through_the_loader_and_sends_its_request(
+    page: tuple[str, Path, Path], tmp_path: Path
+):
+    id, _, _ = page
+    async with serving() as (url, _):
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            tab = await browser.new_page()
+            await tab.goto(f'{url}#{urlencode({"tgWebAppData": init_data(id)})}')
+            await tab.wait_for_function('document.getElementById("out")?.textContent === "count 1"')
+            tab = await browser.new_page()
+            await tab.goto(f'{url}#{urlencode({"tgWebAppData": init_data("unknown")})}')
+            await tab.wait_for_function('document.body.textContent === "No such page."')
+            await browser.close()
+        assert (tmp_path / 'count').read_text() == '1'

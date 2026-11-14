@@ -1,0 +1,193 @@
+import asyncio
+import base64
+import functools
+import json
+import os
+import secrets
+import time
+
+from pathlib import Path
+from typing import TYPE_CHECKING, NotRequired, TypedDict
+from urllib.parse import parse_qsl
+
+from aiohttp import web
+from claude_agent_sdk import tool
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from bot import bot
+from inoue.db import db
+from inoue.env import USER_ID
+from inoue.log import log
+from inoue.text import tilde
+
+from . import shell
+from .send import executable, host_file
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from claude_agent_sdk import SdkMcpTool
+
+    from .chat_tools import ToolResult
+
+# Starts a turn of the agent of a topic about the `notify` text that the
+# `on_request` of the page of a file returned.
+type Notify = Callable[[int, str, str], None]
+
+
+def _address(listen: str) -> tuple[str, int]:
+    host, _, port = listen.rpartition(':')
+    return host, int(port)
+
+
+# The address that serves the main Mini App of the bot, as `<host>:<port>`.
+LISTEN = None if (a := os.environ.get('AI_PAGE_LISTEN')) is None else _address(a)
+GUIDE = Path('inoue/ai/page.md').resolve()
+# Telegram opens this document, which fetches the page with the init data.
+LOADER = Path('inoue/ai/page.html').read_bytes()
+# Telegram signs the init data of every bot with this key, so a holder of the
+# bot's token cannot forge them.
+TELEGRAM_KEY = Ed25519PublicKey.from_public_bytes(
+    bytes.fromhex('e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d')
+)
+# A page that stays open sends the init data of its opening.
+AUTH_SECS = 3 * 3600
+REQUEST_SECS = 10
+REQUEST_BYTES = 1 << 20
+OUTPUT_FIELDS = frozenset(('result', 'notify'))
+
+# The `on_request` of a page reads the files that the request before it wrote.
+_lock = asyncio.Lock()
+
+
+class PageArgs(TypedDict):
+    path: str
+    on_request: NotRequired[str]
+
+
+def page_tool(cwd: str, thread_id: int, allowed: Callable[[], bool]) -> SdkMcpTool[PageArgs]:
+    who = f'page: {thread_id}'
+
+    @tool(
+        'page',
+        "Publish the HTML file at `path` as a page of the bot's Mini App, with the optional "
+        f'`on_request`, and return its link. Read {tilde(GUIDE)} for how to write one.',
+        PageArgs,
+    )
+    async def page(args: PageArgs) -> ToolResult:
+        path = os.path.abspath(host_file(cwd, args['path'], who, allowed=allowed()))
+        on_request = (
+            None
+            if (e := args.get('on_request')) is None
+            else executable(cwd, e, who, allowed=allowed())
+        )
+        id = db.set_ai_page(secrets.token_urlsafe(16), thread_id, path, on_request)
+        log.info('%s: %s', who, args)
+        link = f'https://t.me/{bot.bot.username}?startapp={id}'
+        return {'content': [{'type': 'text', 'text': link}]}
+
+    return page
+
+
+def opened(init_data: str) -> str:
+    '''The `start_param` of `init_data`, which Telegram signed for `USER_ID` and
+    this bot at most `AUTH_SECS` ago.'''
+    try:
+        fields = dict(parse_qsl(init_data, keep_blank_values=True))
+        signature = fields.pop('signature')
+        fields.pop('hash', None)
+        lines = '\n'.join(f'{k}={v}' for k, v in sorted(fields.items()))
+        TELEGRAM_KEY.verify(
+            base64.urlsafe_b64decode(signature + '=' * (-len(signature) % 4)),
+            f'{bot.bot.id}:WebAppData\n{lines}'.encode(),
+        )
+        age = time.time() - int(fields['auth_date'])
+        user = json.loads(fields['user'])['id']
+    except (KeyError, ValueError, TypeError, InvalidSignature) as e:
+        raise PermissionError(f'Invalid init data: {type(e).__name__}') from e
+    if age > AUTH_SECS:
+        raise PermissionError(f'Init data of {age:.0f} seconds ago')
+    if user != USER_ID:
+        raise PermissionError(f'Init data of user {user}')
+    return fields.get('start_param', '')
+
+
+def _page(request: web.Request) -> tuple[int, str, str | None]:
+    try:
+        id = opened(request.headers.get('Authorization', '').removeprefix('tma '))
+    except PermissionError as e:
+        # Every host of the network reaches this address.
+        log.info('page: refused: %s', e)
+        raise web.HTTPUnauthorized(text='Open this page from its link in Telegram.') from e
+    if (page := db.ai_page(id)) is None:
+        raise web.HTTPNotFound(text='No such page.')
+    return page
+
+
+async def _loader(_: web.Request) -> web.Response:
+    return web.Response(body=LOADER, content_type='text/html', charset='utf-8')
+
+
+async def _html(request: web.Request) -> web.Response:
+    _, path, _ = _page(request)
+    try:
+        html = Path(path).read_bytes()
+    except OSError as e:
+        raise web.HTTPNotFound(text='The file of this page is gone.') from e
+    return web.Response(body=html, content_type='text/html', charset='utf-8')
+
+
+async def _answer(on_request: str, query: object) -> dict[str, object]:
+    output = await shell.ask(on_request, {'request': query}, REQUEST_SECS)
+    if output.keys() <= OUTPUT_FIELDS and isinstance(output.get('notify', ''), str):
+        return output
+    raise ValueError(f'Invalid output: {output}')
+
+
+async def _request(notify: Notify, request: web.Request) -> web.Response:
+    thread_id, path, on_request = _page(request)
+    if on_request is None:
+        raise web.HTTPNotFound(text='This page takes no requests.')
+    try:
+        query = await request.json()
+    except ValueError as e:
+        raise web.HTTPBadRequest(text='The body is no JSON.') from e
+    async with _lock:
+        try:
+            output = await _answer(on_request, query)
+        except ValueError as e:
+            log.warning('page: %s: %s', tilde(path), e)
+            raise web.HTTPInternalServerError(text='The request failed.') from e
+    match output.get('notify'):
+        case str(text):
+            notify(thread_id, path, text)
+    return web.json_response({'result': output.get('result')})
+
+
+class Server:
+    '''Serves the pages at an address, and passes the `notify` text of each
+    request to `notify`.'''
+
+    __slots__ = ('_address', '_runner')
+
+    def __init__(self, address: tuple[str, int], notify: Notify):
+        app = web.Application(client_max_size=REQUEST_BYTES)
+        app.add_routes(
+            (
+                web.get('/', _loader),
+                web.post('/page', _html),
+                web.post('/request', functools.partial(_request, notify)),
+            )
+        )
+        self._address = address
+        self._runner = web.AppRunner(app, access_log=None)
+
+    async def start(self) -> int:
+        '''Starts to listen, and returns the port.'''
+        await self._runner.setup()
+        await web.TCPSite(self._runner, *self._address).start()
+        return self._runner.addresses[0][1]
+
+    async def stop(self):
+        await self._runner.cleanup()

@@ -53,6 +53,7 @@ TOOLS = tuple(
         'edit',
         'media',
         'name',
+        'page',
         'post',
         'profile',
         'react',

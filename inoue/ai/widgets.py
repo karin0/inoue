@@ -1,9 +1,6 @@
 import asyncio
-import json
-import os
-import shlex
 
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from claude_agent_sdk import tool
 from telegram import Message
@@ -11,7 +8,7 @@ from telegram.error import TelegramError
 
 from bot import answer_widget_query, edit_widget_data
 from inoue.db import db
-from inoue.env import AI_ENV, USER_ID
+from inoue.env import USER_ID
 from inoue.log import log
 
 from . import shell
@@ -94,22 +91,10 @@ async def answer(query: object) -> tuple[Message, str] | None:
 
 
 async def _call(on_request: str, request: str, data: str | None) -> dict[str, str]:
-    stdin = json.dumps({'request': request, 'data': data}, ensure_ascii=False).encode()
-    code, out, err = await shell.call(
-        shlex.quote(on_request),
-        stdin,
-        ON_REQUEST_SECS,
-        os.path.dirname(on_request),
-        {**os.environ, **AI_ENV},
-    )
-    if code != 0:
-        raise ValueError(f'{shell.status(code)}\n{err}')
-    match json.loads(out):
-        case dict() as output if output.keys() <= OUTPUT_FIELDS and all(
-            isinstance(v, str) for v in output.values()
-        ):
-            return output
-    raise ValueError(f'Invalid output: {out}')
+    output = await shell.ask(on_request, {'request': request, 'data': data}, ON_REQUEST_SECS)
+    if output.keys() <= OUTPUT_FIELDS and all(isinstance(v, str) for v in output.values()):
+        return cast('dict[str, str]', output)
+    raise ValueError(f'Invalid output: {output}')
 
 
 async def _write(m: Message, data: str) -> Message:

@@ -1,5 +1,7 @@
 import asyncio
+import json
 import os
+import shlex
 import sys
 import time
 import uuid
@@ -187,6 +189,24 @@ async def call(
     out, err = Output(), Output()
     code = await _scoped(command, secs, cwd, env, input, out, err)
     return code, out.text(), err.text()
+
+
+async def ask(executable: str, query: object, secs: int) -> dict[str, object]:
+    '''Runs the file `executable` in its directory like `run` with the JSON of
+    `query` as its stdin, and returns the JSON object that it prints.'''
+    code, out, err = await call(
+        shlex.quote(executable),
+        json.dumps(query, ensure_ascii=False).encode(),
+        secs,
+        os.path.dirname(executable),
+        {**os.environ, **AI_ENV},
+    )
+    if code != 0:
+        raise ValueError(f'{status(code)}\n{err}')
+    match json.loads(out):
+        case dict() as output:
+            return output
+    raise ValueError(f'Invalid output: {out}')
 
 
 def _result(text: str, *, error: bool = False) -> dict[str, Any]:

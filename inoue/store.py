@@ -135,6 +135,13 @@ class DataStore:
                     on_request TEXT    NOT NULL,
                     PRIMARY KEY (chat_id, message_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS AiPage (
+                    id         TEXT    PRIMARY KEY NOT NULL,
+                    thread_id  INTEGER NOT NULL,
+                    path       TEXT    NOT NULL UNIQUE,
+                    on_request TEXT
+                );
                 ''')
         log.debug('Connected to db: %s', DB_FILE)
 
@@ -687,6 +694,27 @@ class DataStore:
             (chat_id, message_id),
         )
         return row[0] if (row := cursor.fetchone()) else None
+
+    def set_ai_page(self, id: str, thread_id: int, path: str, on_request: str | None) -> str:
+        '''Gives the page of the file `path` to the agent of the topic
+        `thread_id` with its `on_request`, and returns the id of the page, which
+        is `id` for a new page.'''
+        with self.conn:
+            cursor = self.conn.execute(
+                '''INSERT INTO AiPage (id, thread_id, path, on_request) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(path) DO UPDATE
+                   SET thread_id = excluded.thread_id, on_request = excluded.on_request
+                   RETURNING id;''',
+                (id, thread_id, path, on_request),
+            )
+            return cursor.fetchone()[0]
+
+    def ai_page(self, id: str) -> tuple[int, str, str | None] | None:
+        '''The topic, the file and the `on_request` of a page.'''
+        cursor = self.conn.execute(
+            'SELECT thread_id, path, on_request FROM AiPage WHERE id = ?;', (id,)
+        )
+        return cursor.fetchone()
 
     def messages_from(self, chat_id: int, thread_id: int, first: int) -> list[str]:
         '''The messages of the topic from the message `first` on.'''

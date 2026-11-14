@@ -64,7 +64,7 @@ from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
 from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
-from . import remote, shell, tool_socket
+from . import pages, remote, shell, tool_socket
 from .agents import (
     agent_id,
     agent_name,
@@ -94,6 +94,7 @@ from .history import (
 from .known import QUOTE, Known, Rewind, head, read, rewind_point
 from .mtproto import mtproto, page
 from .packs import stickers_tool
+from .pages import page_tool
 from .peers import Peers
 from .remote import Peer, Remote, Told, remote_of
 from .schedule import Task, quota, report, schedule_tool, tell_tool
@@ -230,14 +231,18 @@ _INLINE_REPLY = '''Your answer is one inline message under the owner's message, 
 joins every text that you write as plain text and carries at most one media, where a \
 sticker appears as a photo.'''
 
-_UNATTENDED = '''A turn may also come without a message of the owner: with the \
-`message` of another agent, or with an `event` that is `wake` when no turn has run for \
-a while, `task` when a `task` that you set with the schedule tool falls \
-due, `pre-compact` right before your context is compacted, or `reaction` when the \
-owner, or the agent whose id is `agent`, reacts with the emoji of `reaction` to `message`, \
-a message of your chat or a text that you sent another agent, `undelivered` when no \
-agent has the id `agent` that you sent the text of `note` to, or `widget` when the \
-`on_request` of the widget `message` returns the text of `notify`. A turn \
+_UNATTENDED = '''A turn may also come without a message of the owner, with the `message` of \
+another agent or with one of these as its `event`:
+- `wake`: no turn has run for a while.
+- `reaction`: the owner, or the agent whose id is `agent`, reacted with the emoji of \
+`reaction` to `message`, a message of your chat or a text that you sent another agent.
+- `task`: a `task` that you set with the schedule tool falls due.
+- `widget`: the `on_request` of the widget `message` returned the text of `notify`.
+- `page`: the `on_request` of the page of the file `page` returned the text of `notify`.
+- `pre-compact`: your context is about to be compacted.
+- `undelivered`: no agent has the id `agent` that you sent the text of `note` to.
+
+A turn \
 whose `ephemeral` is true, such as a `pre-compact` turn, will not be persisted in your \
 context after the turn. The compaction that follows a `pre-compact` turn writes \
 the summary, and the turn's `instructions` are the `PRE-COMPACT.md` of your working \
@@ -989,6 +994,8 @@ class Session:
         private: list[Tool] = []
         if key[0] == USER_ID:
             private += (schedule_tool(self), tell_tool(self), name_tool(key[1]), edit_tool())
+            if _pages is not None:
+                private.append(page_tool(cwd, key[1], self._allows_shell))
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
         prompt = system_prompt(key[0], cwd, guest=guest)
@@ -1000,7 +1007,7 @@ class Session:
                 sid,
                 prompt,
                 history,
-                lambda: self._now is not None and self._now.allows_shell,
+                self._allows_shell,
                 self._send,
                 self._send_rich,
                 self._send_dice,
@@ -1224,6 +1231,12 @@ class Session:
         }
         await self._unattended(client, fields, message_id if m is not None else None)
 
+    async def page_notify(self, path: str, text: str):
+        '''Runs a turn about the `notify` text that the `on_request` of the page
+        of the file `path` returned.'''
+        fields: Fields = {'event': 'page', 'notify': text, 'page': tilde(path)}
+        await self._use(lambda client: self._unattended(client, fields))
+
     async def _reaction(self, client: ClaudeSDKClient, task: Task, message_id: int):
         '''Runs a turn about the reaction of `task` to the message `message_id`,
         which replies to that message when it lies in this topic.'''
@@ -1418,6 +1431,9 @@ class Session:
             yield client
         finally:
             await client.disconnect()
+
+    def _allows_shell(self) -> bool:
+        return self._now is not None and self._now.allows_shell
 
     def _current(self) -> _Turn:
         # The tools run only inside a turn.
@@ -1890,6 +1906,13 @@ async def handle_widget_query(query: object):
         create_task(_load((USER_ID, thread(m)), guest=False).notify(m.message_id, text))
 
 
+def _page_notified(thread_id: int, path: str, text: str):
+    create_task(_load((USER_ID, thread_id), guest=False).page_notify(path, text))
+
+
+_pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _page_notified)
+
+
 def _is_agent(thread_id: int | None) -> bool:
     return thread_id is not None and db.get_ai_session(USER_ID, thread_id) is not None
 
@@ -2099,6 +2122,8 @@ async def start():
             sessions[k] = s
     if mtproto is not None:
         await mtproto.start()
+    if _pages is not None:
+        await _pages.start()
 
 
 async def stop():
@@ -2108,6 +2133,8 @@ async def stop():
     await asyncio.gather(*(s.retire(again=True) for s in sessions.values()))
     if mtproto is not None:
         await mtproto.stop()
+    if _pages is not None:
+        await _pages.stop()
 
 
 @command('ai')

@@ -2292,6 +2292,23 @@ async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts
     assert private == [[], ['schedule', 'tell', 'name', 'edit', 'read', 'post']]
 
 
+async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    private: list[list[str]] = []
+
+    def options(*args: object) -> ClaudeAgentOptions:
+        private.append([t.name for t in cast('list[SdkMcpTool]', args[13])])
+        return ClaudeAgentOptions()
+
+    monkeypatch.setattr(ai, '_pages', MagicMock())
+    monkeypatch.setattr(ai, '_options', options)
+    await ask('a')
+    rs, msg = owner_chat('b')
+    await handle_ai(rs, msg, 'b')
+    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'page']]
+
+
 async def test_only_the_private_chat_sends_widgets(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
@@ -4215,6 +4232,22 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     assert answered is not None
     assert answered.kwargs['message_thread_id'] == 3
     assert getattr(answered.kwargs.get('reply_parameters'), 'message_id', None) == 80
+
+
+async def test_a_notify_of_a_page_runs_a_turn_of_the_topic_that_published_it(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
+    ai._page_notified(3, str(Path.home() / 'a' / 'page.html'), 'two')
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[0])
+    assert (prompt['event'], prompt['notify'], prompt['page']) == ('page', 'two', '~/a/page.html')
+    assert prompt['turns_left'] == ai.UNATTENDED_TURNS
+    answered = posts.await_args
+    assert answered is not None
+    assert answered.kwargs['message_thread_id'] == 3
+    assert answered.kwargs.get('reply_parameters') is None
 
 
 @pytest.mark.usefixtures('agents')

@@ -14,6 +14,7 @@ dependencies = [
     "rembg[cpu]>=2.0.86",
     "ptbcontrib",
     "aiohttp>=3.14.4",
+    "cryptography>=50.0.2",
     "regex>=2026.4.4",
     "telethon>=1.45.0",
     "claude-agent-sdk>=0.2.168",

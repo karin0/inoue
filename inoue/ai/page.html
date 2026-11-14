@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<body>
+<script>
+  // The block keeps the names out of the scope that the scripts of the page share.
+  {
+    // Telegram passes the init data in the fragment, which the document keeps
+    // while the page replaces its content.
+    const data = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') ?? '';
+    fetch('page', { method: 'POST', headers: { Authorization: `tma ${data}` } })
+      .then(async (response) => {
+        const text = await response.text();
+        if (!response.ok) throw new Error(text);
+        document.open();
+        document.write(text);
+        document.close();
+      })
+      .catch((e) => {
+        document.body.textContent = e.message;
+      });
+  }
+</script>
+</body>

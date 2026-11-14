@@ -86,6 +86,30 @@ def payload(file: Path) -> MediaPayload[Path]:
             return DocumentPayload(file, filename=file.name)
 
 
+def host_file(cwd: str, name: str, who: str, *, allowed: bool) -> Path:
+    '''The file `name` of the host for the tool call that `who` describes,
+    which lies in `cwd` unless the turn is `allowed` the shell.'''
+    path = Path(cwd, Path(name).expanduser())
+    if not (allowed or path.resolve().is_relative_to(Path(cwd).resolve())):
+        log.warning('%s: refused: %s', who, path)
+        raise ValueError('This turn sends only a file in your working directory.')
+    if not path.is_file():
+        raise ValueError(f'No file at {tilde(path)}.')
+    return path
+
+
+def executable(cwd: str, name: str, who: str, *, allowed: bool) -> str:
+    '''The executable file `name`, which the bot runs later, outside the turn,
+    like a shell command.'''
+    if not allowed:
+        log.warning('%s: refused: on_request %s', who, name)
+        raise ValueError('The owner did not allow shell commands in this turn.')
+    path = os.path.abspath(Path(cwd, Path(name).expanduser()))
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        raise ValueError(f'No executable file at {tilde(path)}.')
+    return path
+
+
 def send_tool(
     cwd: str,
     chat_id: int,
@@ -98,29 +122,10 @@ def send_tool(
 ) -> SdkMcpTool[WidgetSendArgs]:
     '''The send tool, which also sends a widget through `widget` unless it is
     None.'''
-    root = Path(cwd).resolve()
-
-    def file(name: str) -> Path:
-        path = Path(cwd, Path(name).expanduser())
-        if not (allowed() or path.resolve().is_relative_to(root)):
-            log.warning('send: %d: refused: %s', chat_id, path)
-            raise ValueError('This turn sends only a file in your working directory.')
-        if not path.is_file():
-            raise ValueError(f'No file at {tilde(path)}.')
-        return path
-
-    def executable(name: str) -> str:
-        # The bot runs it later, outside the turn, like a shell command.
-        if not allowed():
-            log.warning('send: %d: refused: on_request %s', chat_id, name)
-            raise ValueError('The owner did not allow shell commands in this turn.')
-        path = os.path.abspath(Path(cwd, Path(name).expanduser()))
-        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
-            raise ValueError(f'No executable file at {tilde(path)}.')
-        return path
+    who = f'send: {chat_id}'
 
     def media(name: str) -> MediaPayload:
-        path = file(name)
+        path = host_file(cwd, name, who, allowed=allowed())
         if (size := path.stat().st_size) > UPLOAD_LIMIT:
             raise ValueError(f'The file has {size} bytes, over the limit of {UPLOAD_LIMIT}.')
         return payload(path)
@@ -174,8 +179,12 @@ def send_tool(
             case {'widget': {'path': str(name)} as w} if (
                 len(args) == 1 + (caption is not None) and widget is not None
             ):
-                html = file(name).read_text(encoding='utf-8')
-                on_request = None if (e := w.get('on_request')) is None else executable(e)
+                html = host_file(cwd, name, who, allowed=allowed()).read_text(encoding='utf-8')
+                on_request = (
+                    None
+                    if (e := w.get('on_request')) is None
+                    else executable(cwd, e, who, allowed=allowed())
+                )
                 sent = await widget(args, html, w.get('data'), caption, on_request)
             case _:
                 return error(f'Give one of {forms}.')
