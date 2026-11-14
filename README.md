@@ -36,7 +36,7 @@ aside so that the saved document takes over.
 A document calls a command of the chat through `exec`, which hands back what the
 command replied as a value:
 
-    /render exec('/voice ' + btoa(8434178615911931332)).then({ r ↦ edit_message(r) })
+    /render exec('/voice ' + btoa(8434178615911931332)).then({ r ↦ edit_message(r) });
 
 ## Variables
 
