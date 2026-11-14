@@ -38,7 +38,7 @@ later requests are answered. The page sends a request like this:
 
 - The stdin of the file is a JSON object, whose `request` is the `value` of
   the page, of at most 1 MiB as JSON.
-- It must exit with status 0 within 10 seconds, and print a JSON object of
+- It should exit with status 0 within 10 seconds, and print a JSON object of
   optional fields. `result` is a JSON value that becomes the `result` of the
   response. `notify` is a string that starts a turn of yours with the `event`
   `page`.
@@ -49,8 +49,8 @@ later requests are answered. The page sends a request like this:
   response waits until the turn ends, with a timeout of 100 seconds. The turn
   can write its answer to those files, and the page can send another request to
   read it once the response arrives.
-- When the file fails or prints anything else, the response has the status 500
-  and the owner sees a warning with its stderr. Without `on_request`, the
-  response has the status 404.
+- When the file exits with another status, runs longer or prints anything
+  else, the response has the status 500 and the owner sees a warning with its
+  stderr. Without `on_request`, the response has the status 404.
 - The bot accepts the requests of a page for 3 hours after it opens. A later
   request gets the status 401 until the owner opens the page again.

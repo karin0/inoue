@@ -51,12 +51,13 @@ the later requests are answered.
 
 - Its stdin is a JSON object: `request` is the text passed to
   `TelegramWidget.request`, and `data` is the current chat state, or null.
-- It must exit with status 0 within 2 seconds, and print a JSON object of
+- It should exit with status 0 within 2 seconds, and print a JSON object of
   optional string fields. `data` replaces the chat state, or clears it when
   empty. `result` becomes the `result` of the widget's request. `notify` starts
   a turn of yours with the `event` `widget`.
 - The bot answers the requests and runs the edits one at a time, so each one
   reads the previous chat state.
-- When the file fails, prints anything else, or Telegram refuses its `data` or
-  its `result`, the request resolves with a null `result`, the chat state stays,
-  and the owner sees a warning with its stderr.
+- When the file exits with another status, runs longer, prints anything else,
+  or Telegram refuses its `data` or its `result`, the request resolves with a
+  null `result`, the chat state stays, and the owner sees a warning with its
+  stderr.
