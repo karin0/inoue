@@ -30,14 +30,14 @@ restart arms the period again, so a period that ended while inoue was stopped
 ends at once, and leaves the session closed until its next turn when the cache
 expired in that time. A wake or a compaction stores the next period when it
 starts, since its first request renews the cache, so a session that dies in one
-wakes or compacts again when that period ends. A wake or a compaction that the
-stop interrupts runs again once inoue starts, since the stop stores its period
-as ended.
+wakes or compacts again when that period ends. A wake or a compaction that a
+stop of inoue interrupts runs again once inoue starts, since the stop stores its
+period as ended.
 
 Claude Code resumes a session with the system prompt and the tool definitions of
 its start or of its last compaction, and only announces each tool that the
 session gains or loses, so a restart that changes them keeps the cache. A
-restart that changes the model loses the cache, and the restored period then
+restart that changes the model loses the cache, and the restored period
 reads the context uncached once, as the next turn would.
 
 ## Compactions

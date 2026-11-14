@@ -1,9 +1,15 @@
 # Working on inoue
 
-`README.md` tells how to use, configure and run inoue, and describes its render
-half. The documents under `docs/ai/` record the design of its Claude half, each
-for the code it covers:
+`README.md` tells how to use, configure and run inoue, and
+`render_core/README.md` is the reference of its language. The documents under
+`docs/` record the design, each for the code it covers:
 
+- [docs/render_core.md](docs/render_core.md): the interface of the language to
+  its host and the constraints behind its irregular rules, in `render_core/`.
+- [docs/bot.md](docs/bot.md): the Telegram layer, in `bot/`.
+- [docs/render.md](docs/render.md): the commands as functions of the language,
+  the saved documents, the variables and the trust of a render, in `inoue/render.py`, `render_ctx.py`,
+  `render_context.py`, `render_bridge.py` and `render_lib.py`.
 - [docs/ai/turns.md](docs/ai/turns.md): the prompt of a turn and where its
   answer goes, in `inoue/ai/session.py`, `history.py` and `known.py`.
 - [docs/ai/sessions.md](docs/ai/sessions.md): the directory, the forks, the idle
@@ -26,10 +32,10 @@ Three packages, with imports flowing in one direction.
 `render_core/` is the language. It knows nothing about Telegram and runs
 standalone through `python -m render_core.cli`.
 
-`bot/` is the Telegram layer, described in `bot/README.md`. It does not import
-`inoue`: `bot/env.py` declares a `Driver` protocol that `inoue/driver.py`
-implements and registers, which keeps this deployment's chat ids, database and
-commands out of `bot/`. `inoue` replies through the protocols of `bot/`.
+`bot/` is the Telegram layer. It does not import `inoue`: `bot/env.py` declares
+a `Driver` protocol that `inoue/driver.py` implements and registers, which keeps
+this deployment's chat ids, database and commands out of `bot/`. `inoue` replies
+through the protocols of `bot/`.
 
 `inoue/` is everything specific to this bot. Its render half spans five
 modules. `render.py` handles commands, buttons and callbacks, `render_ctx.py`
@@ -38,6 +44,13 @@ the variable mapping and the `pm.` store, `render_bridge.py` is the language's
 standard library, and `render_lib.py` provides promises and background tasks.
 Its Claude half is the subpackage `inoue/ai/`, and the rest of `inoue/` uses
 only the names that `inoue/ai/__init__.py` exports.
+
+## Checks
+
+`.github/workflows/ci.yml` runs ruff check, ruff format, pyright and pytest over
+the tree. `render_core/test_render.py` covers the language and `tests/` covers
+the bot. The BPM detection tests and the tests of the frames that the media tool
+shows call `ffmpeg`, and the tests of the screenshots of widgets call Chromium.
 
 ## The Telegram layer
 

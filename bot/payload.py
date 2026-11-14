@@ -238,15 +238,6 @@ async def download(file_id: str) -> bytes:
     return bytes(await (await bot.get_file(file_id)).download_as_bytearray())
 
 
-# `InlineQueryResultCachedAudio` accepts no `title`.
-# `InputMediaVideo` requires `supports_streaming=True`.
-# `InputMediaVoice` does not exist.
-# `PhotoSize` occurs as a sequence in `Message`.
-# `InlineQueryResultCachedSticker` accepts neither `caption` nor `title`.
-# `InputMediaSticker` is added in API 10.0 and unsupported by PTB yet.
-# `VideoNote` has neither `InputMedia` nor `InlineQueryResult` type.
-
-
 @dataclass(frozen=True, slots=True, eq=False, match_args=False)
 class PhotoPayload[T: Content](MediaPayloadWithInput[T]):
     content: T  # pyright: ignore[reportIncompatibleMethodOverride] -- see MediaPayload

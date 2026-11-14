@@ -17,74 +17,52 @@ function whose parameter annotations tell `Route` what to pass in. Works build
 on each other, and the analogy stops at authorship, since `USER_ID` is the only
 author.
 
-## Commands as language functions
-
-There is one registry. `@command` puts a `Route` into `bot.dispatch.commands`,
-and the docstring of the handler becomes the description that the command menu
-of Telegram shows beside it, so `@command` refuses a handler without one.
-`Bridge.exec` reaches the same dict through `reroute_cmd`. Before calling,
-`Responder.capture` installs a buffer. Each `reply` inside the command still
-reaches the chat, and its text is also appended to the buffer and handed back to
-the caller as a value. Capture ignores `cached` as well, keeping the command
-from editing the reply that the capturing context owns. A command written for
-the chat is therefore callable from a document with no adaptation:
-
-    /render exec('/voice ' + btoa(8434178615911931332)).then({ r ↦ edit_message(r) })
-
-One registry is why `/yt`, `/voice`, `/rg` and the rest need no binding table
-and cannot drift out of sync with the language.
-
 ## Documents
 
 A document is a named program. Posting one to `CHAN_ID`, as `USER_ID` or as the
-channel, saves it: `handle_render_doc` renders the post, and when the source
-declares a name, `db.save_doc` stores it under the post's own message id.
-Editing the post so that it declares no name deletes the document. The channel
-is the editor and its history is the revision log, while the `Doc` table is the
-index `/ls` reads, whose links point back at the original posts.
+channel, saves it under the name that its source declares, and editing the post
+so that it declares no name deletes the document. The channel is the editor and
+its history is the revision log, while `/ls` lists the documents with links
+back to the original posts.
 
-A trusted render can also load a document from a file. `DOC_OVERRIDE_DIR` names
+A trusted render can also load a document from a file. `DOC_OVERRIDE_DIR` gives
 a directory of `<name>.m` files that it prefers over the database, and
-`DOC_SEARCH_PATH` names further directories that it reads when the database has
+`DOC_SEARCH_PATH` gives further directories that it reads when the database has
 no such document. `/submit <name>` posts a file from the override directory to
 the channel, which sends it through the ordinary save path, and moves the file
 aside so that the saved document takes over.
 
-A visitor reaches a document only when its name starts with one of
-`ALLOWED_VISITOR_DOC_PREFIXES`.
+A document calls a command of the chat through `exec`, which hands back what the
+command replied as a value:
+
+    /render exec('/voice ' + btoa(8434178615911931332)).then({ r ↦ edit_message(r) })
 
 ## Variables
 
-The language leaves `:=`, `+name` and `-name` to the mapping its host passes to
-`Engine`. Here that mapping is `render_context.OverriddenDict`, which freezes a
-key written by any of them, so the first value outlasts every later assignment
-in the render. `create_data` puts context values such as `_user_id` and
-`_chat_id` among the frozen keys before rendering.
+The language leaves `:=`, `+name` and `-name` to its host. inoue freezes a key
+written by any of them, so the first value outlasts every later assignment in
+the render, and it puts context values such as `_user_id` and `_chat_id` among
+the frozen keys before rendering.
 
 Every name under `pm.` is stored in the database, so its value outlives the
-render and every document shares it. Any document can change such a value, so
-nothing trusted may depend on one. A frozen write to a `pm.` name stays local to
+render and every document shares it. Any document can change such a value, so a
+trusted builtin must not depend on one. A frozen write to a `pm.` name stays local to
 the render.
 
 ## Trust
 
-Three levels, decided in three places.
+inoue handles an update when the sender is `USER_ID`, when the sender is the
+channel `CHAN_ID` itself, in the channel or in its automatic forward to
+`GROUP_ID`, or when the sender is listed in `VISITOR_USER_IDS`. The sender of a
+callback query is whoever pressed the button, so under a post of the channel
+only the buttons that `USER_ID` presses work. inoue drops every other update
+with a warning, and drops an update from a chat in `IGNORE_CHAT_IDS` silently
+before any of these checks.
 
-`inoue/__main__.py` decides whether an update is handled at all. It passes when
-the sender is `USER_ID`, when the sender is the channel `CHAN_ID` itself, in
-the channel or in its automatic forward to `GROUP_ID`, or when the sender is
-listed in `VISITOR_USER_IDS`. The sender of a callback query is whoever pressed
-the button, so under a post of the channel only the buttons that `USER_ID`
-presses work. A private message of a bot in `REMOTE_AGENT_BOTS` passes only
-to `inoue/ai/remote.py`, which takes it when `REMOTE_AGENT_KEY` signed it. Everything else is dropped with a warning, and an update
-from a chat in `IGNORE_CHAT_IDS` is dropped silently before any of these
-checks.
-
-`RenderContext.__init__` decides whether a render is trusted, from `USER_ID` and
-`CHAN_ID`. The builtins that `render_bridge.py` marks `@trusted`, such as
-`system`, `read_file`, `write_file`, `communicate` and `evil`, are reachable only
-from there, while `@public` ones are reachable by anyone whose update survived
-the first level.
+A render of `USER_ID` or `CHAN_ID` is trusted, and only a trusted render reaches
+the builtins that act on the host, such as `system`, `read_file`, `write_file`,
+`communicate` and `evil`. A visitor reaches a document only when its name starts
+with one of `ALLOWED_VISITOR_DOC_PREFIXES`.
 
 A document may call `escalate()` to run trusted after a visitor expanded it, and
 the call succeeds only in a render of a saved document. It is a claim by the
@@ -92,33 +70,14 @@ document's author that every trusted builtin the document reaches does the same
 thing whoever expanded it. A visitor who presses a button can send any callback
 data, so every flag, `_btn`, `_mem` and `_state` is visitor input, and so is
 every `pm.` name. An escalating document passes none of them to a trusted
-builtin and never uses them to decide whether to call one. A flag may not name
-one of the `HOST_KEYS` in `render.py`, so the context values the host writes,
-such as `_user_id` and `_trusted`, are genuine or absent. Nothing verifies the
-claim, and no mechanical check can. A taint mark on a visitor value is lost
-through `str.split`, `+` or an f-string, and a flag that only selects a branch
-steers a trusted call without any visitor value reaching it. A gate that refuses
-trusted builtins once a render has both escalated and read callback data also
-refuses benign documents and still misses `pm.` names. The safety therefore
-rests on keeping the escalating documents under `ALLOWED_VISITOR_DOC_PREFIXES`
-few and reviewing each one, and
+builtin and never uses them to decide whether to call one. inoue cannot verify
+the claim, so the safety rests on keeping the escalating documents under
+`ALLOWED_VISITOR_DOC_PREFIXES` few and reviewing each one, and
 `SELECT name FROM Doc WHERE text LIKE '%escalate%'` lists them.
-
-Inside the language the names `os` and `sys` are bound to the `Bridge` object,
-so source reaching for `os.system` finds the guarded method. simpleeval refusing
-attribute names that start with an underscore is what keeps the real modules out
-of reach. `evil` evaluates Python with the real `os` and `sys` in scope, which is
-one reason it is trusted. The evaluator in `render_core/context.py` sets no
-`allowed_attrs`, so a document can read every other attribute of every object it
-can name, which is why the fields of `SubDoc` start with an underscore. A public
-method added to `Engine`, `SubDoc` or `Bridge` that returns or accepts a callable
-would be reachable from documents. A per-type attribute whitelist would close
-that, at the cost of breaking every document that reads an attribute of a type
-the list omits.
 
 ## Claude
 
-`inoue/ai/` answers the messages of `USER_ID` with Claude Code through
+inoue answers the messages of `USER_ID` with Claude Code through
 claude-agent-sdk, on the subscription that the system `claude` is logged in
 with. `/ai` turns the answering on or off for the current chat or topic.
 
@@ -138,9 +97,9 @@ after its next tool call. A turn that calls no more tools leaves the message to
 start the next turn, and the bot marks that message with a 👾 reaction.
 
 Each text that Claude writes in a turn, before or after a tool call, and each
-media that it sends goes out at once as a reply of its own, while a status
-message above them names the running tool, or the step of a compaction, until
-the turn ends and shows each text while Claude writes it. In the private chat,
+media that it sends goes out at once as a reply of its own. Until the turn ends,
+a status message above them shows the running tool, or the step of a compaction,
+and each text while Claude writes it. In the private chat,
 the thinking of Claude that arrives with text goes out the same way. A text that
 fails with a flood wait or a network error is sent again, which may post it
 twice, and the turn goes on without a text that Telegram refuses.
@@ -170,7 +129,7 @@ in a topic of the private chat, needs the feature.
 | Schedule, tell and name tools, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |
 | Message that arrives while a turn runs | joins the turn | starts the next turn | choice |
 | `pre-compact` turn | yes | no | the turn writes files |
-| Idle session | wakes while turns without a message are left | compacts a large context and closes | choice |
+| Idle session | wakes for a turn, within the limit that Agents below gives | compacts a large context and closes | choice |
 
 In another chat, `USER_ID` should start a message with `!` or `！` only after
 reading what that turn can reach, because text that others wrote in the chat
@@ -197,18 +156,18 @@ an answer that `USER_ID` did not ask to show.
 
 ### Agents
 
-Claude calls the session of each topic of the private chat an agent. An agent
-sets tasks, each of which starts a turn of its own at its time, sends a text
-through the tell tool to any agent whose id `USER_ID` tells it, and wakes for a
-turn once it has been idle for most of the prompt cache's hour. A reaction of `USER_ID` to a message
-of that chat starts a turn of the agent that wrote the message. After each
+An agent is the session of a topic of the private chat. It sets tasks, each of
+which starts a turn of its own at its time, sends a text through the tell tool
+to any agent whose id `USER_ID` tells it, and wakes for a turn once it has been
+idle for most of the hour that the prompt cache holds its context. A reaction of
+`USER_ID` to a message of that chat starts a turn of the agent that wrote the message. After each
 message or reaction of `USER_ID`, only a fixed number of wakes, and of tasks,
 texts and reactions that a turn without a message sets or sends, may run, so a
 loop of turns that Claude keeps alive ends.
 
 An agent reads and posts in another chat as `USER_ID`, or in one topic of it,
 only after `USER_ID` allows it with a button that the bot sends when Claude
-first asks for it. The grant lasts until `USER_ID` revokes it with the button
+first asks for it. That grant lasts until `USER_ID` revokes it with the button
 that replaces the first one or in `/grants`, or until the session ends with
 `/clear`.
 
@@ -245,8 +204,8 @@ the configuration directory deletes the transcripts older than
 of the session fails until `/clear`. A restart of inoue that changes the system
 prompt or the tools reaches a session after its next compaction or `/clear`.
 
-Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
-command creates once, asking for the login code on the terminal:
+Reading a chat over MTProto needs a Telethon session file logged in as
+`USER_ID`, which this command creates once, asking for the login code on the terminal:
 
     set -a; . ./.env; set +a; uv run python -c "import os; from telethon.sync import TelegramClient; TelegramClient(os.environ['TELETHON_SESSION'], int(os.environ['TELETHON_API_ID']), os.environ['TELETHON_API_HASH']).start()"
 
@@ -301,25 +260,20 @@ replaces the default `/help`.
 
 ## External programs
 
-`ffmpeg` with `libvpx-vp9` and `ffprobe` for audio and video, `rg` for `/rg`,
-`gifski` for animated stickers, `bash` for `/run`, `sh` for the
+inoue calls `ffmpeg` with `libvpx-vp9` and `ffprobe` for audio and video, `rg`
+for `/rg`, `gifski` for animated stickers, `bash` for `/run`, `sh` for the
 `system` and `communicate` builtins, a `run.sh` in `UPDATE_CWD` for
-`/update`, and `claude` and `systemd-run` with a running systemd user instance
+`/update`, `claude` and `systemd-run` with a running systemd user instance
 for Claude, and the headless Chromium of Playwright with a color emoji font
 for the screenshots of widgets. A command of `/run` or `/update` that prints a line
 `INOUE_SEND_FILE=<path>` has the bot send that file.
 
 ## Running
 
-Python 3.14 and uv. `uv run python -m inoue` starts the bot, which polls for
+inoue needs Python 3.14 and uv. `uv run python -m inoue` starts the bot, which polls for
 updates and holds `<me>.pid` in the working directory. It drops the updates that
 arrived while it was stopped, since running them at once would answer requests
-that have gone stale, and a Bot API server that the bot never logged out of
-keeps the updates that another server has handled.
+that have gone stale.
 
 `uv sync --all-extras` and `uv run playwright install --only-shell chromium`
-prepare the tree, and `.github/workflows/ci.yml` runs
-ruff check, ruff format, pyright and pytest over it.
-`render_core/test_render.py` covers the language and `tests/` covers the bot.
-The BPM detection tests and the tests of the frames that the media tool shows
-call `ffmpeg`, and the tests of the screenshots of widgets call Chromium.
+prepare the tree.

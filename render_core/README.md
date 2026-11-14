@@ -5,18 +5,17 @@ ordinary text with code embedded in it, and rendering walks the document from
 top to bottom, emitting text fragments as they are and replacing each code block
 with whatever that block produces.
 
-`Engine.render(text)` returns the result as a string and `Engine.render_value`
-keeps the value's type. `python -m render_core.cli <file>` renders a file, with
-positional arguments bound to the names `0`, `1` and so on. `Engine.errors`
-collects every error the run produced; rendering continues past most of them.
+`python -m render_core.cli <file>` renders a file, with positional arguments
+bound to the names `0`, `1` and so on. A render collects its errors and
+continues past most of them.
 
 `examples/redirect_hook.m` at the repository root is a worked document that uses
 most of what follows.
 
 ## Text and code
 
-`lex.py` splits a document into text fragments and code chunks before anything
-is parsed. A chunk becomes code in one of two ways.
+A document splits into text fragments and code chunks before anything is
+parsed. A chunk becomes code in one of two ways.
 
 A balanced `{ ... }` block is code. The outer braces are stripped before the
 inside is parsed, so a scope modifier written before the outer brace stays
@@ -115,11 +114,10 @@ below reach the variable a lookup would have found.
 `a = b = value` assigns to both names, and every operator after the first in
 such a chain has to be `=`.
 
-`:=`, `+name` and `-name` hand the write to `setitem_with(key, value, op)` on
-the mapping the host passed to `Engine`, so the host decides what they do beyond
-assigning. The base `Context` assigns, and `python -m render_core.cli` keeps
-that. A host may instead freeze the key, so the first value written this way
-outlasts every later assignment.
+`:=`, `+name` and `-name` hand the write to the host, which decides what they
+do beyond assigning. `python -m render_core.cli` assigns. A host may instead
+freeze the key, so the first value written this way outlasts every later
+assignment.
 
 `?=` evaluates its expression only when at least one name needs it. It writes to
 the current scope in every case, so a name that resolved to an enclosing scope
@@ -129,7 +127,8 @@ An `=` chain in a condition or in parentheses tests equality and yields `1` or
 `0`, so `{a = 2; a = 1 ? y : n}` renders `n` and `{a = 2; x = (a = 1)}` leaves
 `a` at 2. As a statement it assigns, also when it is the only statement of a
 block, as in `{a = 1}` or `x = {a = 1}`. `?=` and `:=` assign in both positions
-and yield the first name's value.
+and yield the first name's value. `==` also tests equality and is the clearer
+thing to write in a condition.
 
 `name | pat / sub | pat2 / sub2` replaces text in place, applying each pair in
 turn and writing the result back after each one. Writing `\` in place of `/`
@@ -144,7 +143,7 @@ and true otherwise, so the string `0.0` is true.
 
 `cond ? then : else` chooses between two statement lists, and `:` with an empty
 right side is allowed. The parser is greedy here, so a bare `cond ? a; b; c;`
-would swallow everything; the interpreter keeps only the first statement of the
+would swallow everything, so the interpreter keeps only the first statement of the
 last branch under the condition and runs the rest unconditionally. Write braces
 around a branch, or close the whole thing with `!`, to say otherwise:
 
@@ -235,24 +234,12 @@ declares. `__this__` returns the name of the innermost document being rendered,
 which is the name it was loaded by, or the declared name at the root. A
 sub-document call changes neither, and `__this__` is empty in text rendered by
 `eval`. `len` and simpleeval's own defaults are available, and the host adds the
-rest through the `funcs` argument to `Engine`.
+rest.
 
 ## Limits
 
-Each evaluation step spends one unit of gas, capped at `MAX_GAS` in `engine.py`,
-which is 2000 by default and raised by the CLI. Nesting is capped at `MAX_DEPTH`
-of 20, counting every nested block, document expansion and sub-document call
-except `{**name}` and an expansion in tail position. Both raise `Abort`, which
-ends the render and leaves the reason in `Engine.errors`.
-
-## Constraints behind irregular rules
-
-`=` assigns as a statement and tests equality in a condition, and existing
-documents depend on both meanings. `==` also tests equality and is the clearer
-thing to write in a condition.
-
-A conditional is not an expression because `branch` conflicts with
-`assign_or_equal` under LALR. The same parser generator is why a document name
-must precede any statement in its block, and why `BranchNormalizer` exists at
-all: lark parses `a ? b; c; d` with the branch swallowing every following
-statement, and that pass puts the extra statements back outside the branch.
+Each evaluation step spends one unit of gas, capped at 2000 by default and
+raised by the CLI. Nesting is capped at 20, counting every nested block,
+document expansion and sub-document call except `{**name}` and an expansion in
+tail position. Either cap ends the render and leaves the reason among its
+errors.

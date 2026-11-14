@@ -1,8 +1,8 @@
 # The Telegram layer
 
 This package talks to Telegram and knows nothing about this particular bot. A
-command function names a `Responder` and never names a chat id, a message id or
-an API method, which is what lets the same function serve a person typing in a
+command function takes a `Responder` and uses no chat id, message id or API
+method, which is what lets the same function serve a person typing in a
 chat, a document calling it through `Bridge.exec`, a button on an inline message
 and a guest.
 
@@ -35,13 +35,8 @@ appended to. `InlineEmitter` holds the address and re-edits that slot.
 
 ## Guest exchanges
 
-`GuestEmitter.emit` ends by replacing itself:
-
-```python
-r = await bot.answer_guest_query(gid, result)
-...
-rs._emitter = InlineEmitter(r.inline_message_id)
-```
+`GuestEmitter.emit` ends by replacing itself with an `InlineEmitter` that holds
+the `inline_message_id` of its answer.
 
 A guest exchange starts with no address, answers once, receives an
 `inline_message_id` from that answer, and is editable from then on. The guest
@@ -68,10 +63,8 @@ edits their command, the update arrives again, the same key is computed, and the
 stored message is edited in place. The mapping lives in the KV table, so it
 survives a restart.
 
-Two things disable that path and force a fresh send. A reply markup that is not
-an `InlineKeyboardMarkup` cannot be edited in, and neither can a media payload
-that has no `InputMedia` type. The second is why sending a voice message always
-starts a new message.
+A reply whose media has no `InputMedia` type, such as a voice message, always
+starts a new message, since no edit can carry it.
 
 ## Edit handles
 
@@ -82,13 +75,9 @@ afterwards, which is what `examples/redirect_hook.m` does when it chains
 responder, so it is a separate object that the caller keeps.
 
 `InlineFragmentHandle` holds a responder and an index into `_fragments`, so a
-handle can name a position in output that has not been sent yet. Editing it
+handle can refer to a position in output that has not been sent yet. Editing it
 rewrites one fragment and re-emits the whole message. This keeps the
 reply-then-edit contract true where the API allows one answer.
-
-`EditHandle.delete` removes the reply. Telegram deletes no inline message, so
-the handle of a whole inline message keeps it and returns False, and a fragment
-is removed from its message unless nothing else would be left.
 
 `EditHandle.as_responder` converts back, so that output can become the
 destination of the next output. `RenderContext._reply_to_rs` is the only caller:
@@ -108,11 +97,16 @@ for a sticker, and stages a local file before the edit.
 
 The split between `MediaPayload` and `MediaPayloadWithInput` follows which kinds
 have an `InputMedia` class in python-telegram-bot. Photos, documents, videos and
-audio have one. Voice has none in the Bot API, and stickers have one in the Bot
-API that the library does not support yet. The comment block above
-`PhotoPayload` in `payload.py` lists that and the other irregularities in the
-media API, and it is the reason one interface cannot be generated over the six
-kinds.
+audio have one. The six kinds are written out one by one in `payload.py`, since
+the media API is too irregular to generate one interface over them:
+
+- `InlineQueryResultCachedAudio` accepts no `title`.
+- `InputMediaVideo` requires `supports_streaming=True`.
+- `InputMediaVoice` does not exist.
+- `PhotoSize` occurs as a sequence in `Message`.
+- `InlineQueryResultCachedSticker` accepts neither `caption` nor `title`.
+- `InputMediaSticker` is added in API 10.0 and unsupported by PTB yet.
+- `VideoNote` has neither `InputMedia` nor `InlineQueryResult` type.
 
 An inline result carries media by `file_id` only, so `stage()` sends locally
 produced bytes to the staging chat and reads the `file_id` back off the

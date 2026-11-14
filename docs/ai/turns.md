@@ -1,16 +1,16 @@
 # Turns
 
 `README.md` lists the messages that start a turn. This document covers what a
-turn reads and how its answer leaves, in `inoue/ai/session.py`,
+turn reads and where its answer goes, in `inoue/ai/session.py`,
 `inoue/ai/history.py` and `inoue/ai/known.py`.
 
 ## Messages
 
-A service message starts no turn, and the next turn finds it among the missed
-messages. In a supergroup, once a message of an album mentions the bot or
+A service message starts no turn, and the prompt of the next turn lists it. In a
+supergroup, once a message of an album mentions the bot or
 replies to it, the messages of the album that arrive after it go to Claude as
-well. Claude reads a message that joins a running turn as a message of the
-owner.
+well. Claude reads a message that joins a running turn as a message of
+`USER_ID`.
 
 ## Prompts
 
@@ -32,14 +32,14 @@ A message that the session's context already holds appears again as only its
 id, and an answer of the bot as its id and the id of the message it answered,
 while a message whose text, media or widget has changed since appears in full.
 A prompt likewise leaves out its chat, the bot and the sender of its message
-while they equal the latest ones that the context holds. inoue finds these in
-every turn by reading the session's transcript through claude-agent-sdk, since
+while they equal the latest ones that the context holds. inoue finds what the
+context holds in every turn by reading the session's transcript through claude-agent-sdk, since
 the CLI decides what a compaction keeps.
 
 ## Answers
 
-Only the bot that is no member of a chat answers a guest message there, so the
-session of the guest messages of a chat has a system prompt of its own, which
-describes an answer as one inline message. That message joins the replies and
+A guest message comes from a chat that the bot is no member of, where the bot
+answers with one inline message, so the session of the guest messages of a chat
+has a system prompt of its own, which describes that answer. That message joins the replies and
 carries at most one media with an `InputMedia` type, so it shows a sticker as a
 photo.
