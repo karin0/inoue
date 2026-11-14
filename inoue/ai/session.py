@@ -127,6 +127,7 @@ CLAUDE = shutil.which('claude')
 # inoue shows Claude the paths under this directory, and Claude runs in it,
 # while `/session` prints it for a shell that runs anywhere.
 CWD = None if (cwd := os.environ.get('AI_CWD')) is None else os.path.abspath(cwd)
+CHATS_DIR = os.path.abspath('assets/ai_chats')
 # The CLI runs in the directory of each session, which a relative path would
 # depend on.
 SETTINGS = None if (f := os.environ.get('AI_SETTINGS')) is None else os.path.abspath(f)
@@ -137,10 +138,10 @@ USAGE_WIDGET = Path('inoue/ai/usage.html').read_text(encoding='utf-8')
 
 
 def workdir(chat_id: int) -> str:
-    '''The directory that the sessions of a chat run in, where only the private
-    chat of `USER_ID` runs in `CWD` itself.'''
+    '''The directory that the sessions of a chat run in, which is `CWD` for the
+    private chat of `USER_ID` and a directory of its own for another chat.'''
     assert CWD is not None
-    return CWD if chat_id == USER_ID else os.path.join(CWD, 'chats', str(chat_id))
+    return CWD if chat_id == USER_ID else os.path.join(CHATS_DIR, str(chat_id))
 
 
 # The prompt cache lives for an hour, so a session idle for this long wakes

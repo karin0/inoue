@@ -182,7 +182,7 @@ chat, needs the feature.
 
 | | Private chat of `USER_ID` | Another chat | Cause |
 | --- | --- | --- | --- |
-| Directory | `AI_CWD`, or the directory that `/clear` gives | `AI_CWD/chats/<chat id>` | others write |
+| Directory | `AI_CWD`, or the directory that `/clear` gives | `assets/ai_chats/<chat id>` | others write |
 | Shell, written files and files outside the directory | every turn | a turn whose text starts with `!` or `！` | others write |
 | Tools that read and post in other chats as `USER_ID`, and the edit and request tools | yes | no | others read |
 | Widgets | yes | no | Telegram accepts a widget only in a private chat |
@@ -199,7 +199,7 @@ chat, needs the feature.
 Each chat or topic has one session, recorded in the `AiSession` table, and the
 guest messages of a chat share one. The sessions of the private chat of
 `USER_ID` with the bot run in `AI_CWD` by default, and those of another chat run in
-`AI_CWD/chats/<chat id>`, so that a turn without the shell reaches only the
+`assets/ai_chats/<chat id>` under inoue's directory, so that a turn without the shell reaches only the
 files of its own chat. A session appends the `AGENTS.md` of its directory, when
 the file exists, to its system prompt. Sent in the chat, `/clear` starts a new session in the
 directory of the session it ends, or in the private chat of `USER_ID` in the
@@ -527,7 +527,7 @@ reaches inoue some other way than its starting environment.
 | `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |
 | `DOC_OVERRIDE_DIR`, `DOC_SEARCH_PATH` | file lookup for documents, the second colon-separated |
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
-| `AI_CWD` | directory that Claude's sessions and commands run in or under, absolute or relative to inoue's, which enables Claude |
+| `AI_CWD` | directory that Claude's sessions and commands of the private chat of `USER_ID` run in, absolute or relative to inoue's, which enables Claude |
 | `AI_SETTINGS` | a Claude Code settings file for every session, such as its hooks |
 | `AI_PAGE_LISTEN` | `<host>:<port>` where inoue serves the main Mini App of the bot, which lets Claude publish pages. BotFather sets the URL of the main Mini App, an HTTPS address whose requests a reverse proxy forwards there |
 | `AI_STATUS_COMMAND` | a command that inoue runs whenever the quota changes, with the quota on its stdin as the `session_id` and `rate_limits` of the status line input of Claude Code, since the CLI draws no status line for a session of the SDK |

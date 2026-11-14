@@ -269,6 +269,7 @@ def fake_options(**args: object) -> ClaudeAgentOptions:
 def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[FakeClient]]:
     monkeypatch.setattr(ai, 'ClaudeSDKClient', FakeClient)
     monkeypatch.setattr(ai, 'CWD', str(tmp_path / 'ai'))
+    monkeypatch.setattr(ai, 'CHATS_DIR', str(tmp_path / 'chats'))
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
     monkeypatch.setattr(ai, '_options', fake_options)
     monkeypatch.setattr(ai, 'sessions', {})
@@ -324,7 +325,7 @@ def answer(rs: FakeResponder) -> object:
 
 
 def first_cwd() -> str:
-    return f'{ai.CWD}/chats/{CHAT_ID}'
+    return f'{ai.CHATS_DIR}/{CHAT_ID}'
 
 
 def stored_session() -> str | None:
@@ -815,7 +816,7 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_no_answer(
     missed = {'id': a.message_id + 1, 'from': {'name': 'Alice'}, 'text': 'hi'}
     transcript(
         tmp_path,
-        str(tmp_path / 'ai' / 'chats' / str(CHAT_ID)),
+        first_cwd(),
         sid,
         ('user', first),
         (
@@ -1551,9 +1552,9 @@ async def test_a_session_appends_the_agents_file_of_its_own_directory_to_its_sys
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_options', options)
-    (chat := Path(ai.workdir(CHAT_ID))).mkdir(parents=True)
-    (chat / ai.AGENTS_FILE).write_text('chat rules')
-    Path(ai.workdir(USER_ID), ai.AGENTS_FILE).write_text('owner rules')
+    for id, rules in (CHAT_ID, 'chat rules'), (USER_ID, 'owner rules'):
+        (directory := Path(ai.workdir(id))).mkdir(parents=True)
+        (directory / ai.AGENTS_FILE).write_text(rules)
     await (owner('a') if chat_id == USER_ID else ask('a'))
     base, rules = (ai._PRIVATE, 'owner') if chat_id == USER_ID else (ai._PUBLIC, 'chat')
     assert prompts == [f'{base}\n\n{rules} rules']
@@ -2203,7 +2204,7 @@ async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
     assert [os.path.isdir(c.options.cwd or '') for c in clients] == [True, True]
-    assert [c.options.cwd for c in clients] == [f'{ai.CWD}/chats/{CHAT_ID}', ai.CWD]
+    assert [c.options.cwd for c in clients] == [first_cwd(), ai.CWD]
 
 
 async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts_in_other_chats(
