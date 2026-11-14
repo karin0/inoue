@@ -1,0 +1,45 @@
+# Turns
+
+`README.md` lists the messages that start a turn. This document covers what a
+turn reads and how its answer leaves, in `inoue/ai/session.py`,
+`inoue/ai/history.py` and `inoue/ai/known.py`.
+
+## Messages
+
+A service message starts no turn, and the next turn finds it among the missed
+messages. In a supergroup, once a message of an album mentions the bot or
+replies to it, the messages of the album that arrive after it go to Claude as
+well. Claude reads a message that joins a running turn as a message of the
+owner.
+
+## Prompts
+
+Each prompt is a JSON object that describes the message and the context around
+it, since a guest message carries no other context. Every name and text that
+people wrote stays inside a JSON string, and a `role` field marks the bot and
+`USER_ID` by their sender ids, so no text or display name can forge a message or
+a role. A forwarded message gives the text of its original author as
+`forwarded_text`, since the system prompt takes only the `text` of the turn's
+message as an instruction of `USER_ID`.
+
+A prompt lists the messages of the chat since the one that the session's last
+successful turn answered, which the `AiSession` table records. The chat tools
+read the chat only up to the message that the turn answers, which leaves out the
+status message and the replies of the turn, and the next turn lists the messages
+that arrived meanwhile.
+
+A message that the session's context already holds appears again as only its
+id, and an answer of the bot as its id and the id of the message it answered,
+while a message whose text, media or widget has changed since appears in full.
+A prompt likewise leaves out its chat, the bot and the sender of its message
+while they equal the latest ones that the context holds. inoue finds these in
+every turn by reading the session's transcript through claude-agent-sdk, since
+the CLI decides what a compaction keeps.
+
+## Answers
+
+Only the bot that is no member of a chat answers a guest message there, so the
+session of the guest messages of a chat has a system prompt of its own, which
+describes an answer as one inline message. That message joins the replies and
+carries at most one media with an `InputMedia` type, so it shows a sticker as a
+photo.

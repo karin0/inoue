@@ -17,28 +17,6 @@ function whose parameter annotations tell `Route` what to pass in. Works build
 on each other, and the analogy stops at authorship, since `USER_ID` is the only
 author.
 
-## Layout
-
-Three packages, with imports flowing in one direction.
-
-`render_core/` is the language. It knows nothing about Telegram and runs
-standalone through `python -m render_core.cli`.
-
-`bot/` is the Telegram layer, described in `bot/README.md`. It does not import
-`inoue`: `bot/env.py` declares a `Driver` protocol that `inoue/driver.py`
-implements and registers, which keeps this deployment's chat ids, database and
-commands out of `bot/`. `inoue` replies through the protocols of `bot/`, and
-`AGENTS.md` holds the rules for extending them and the other rules for changing
-the tree.
-
-`inoue/` is everything specific to this bot. Its render half spans five
-modules. `render.py` handles commands, buttons and callbacks, `render_ctx.py`
-holds one render's execution state and trust level, `render_context.py` holds
-the variable mapping and the `pm.` store, `render_bridge.py` is the language's
-standard library, and `render_lib.py` provides promises and background tasks.
-Its Claude half is the subpackage `inoue/ai/`, and the rest of `inoue/` uses
-only the names that `inoue/ai/__init__.py` exports.
-
 ## Commands as language functions
 
 There is one registry. `@command` puts a `Route` into `bot.dispatch.commands`,
@@ -140,47 +118,43 @@ the list omits.
 
 ## Claude
 
-When `USER_ID` mentions the bot in a chat the bot is not a member of, Telegram
-delivers a guest message, and `inoue/ai/` answers the text with Claude Code
-through claude-agent-sdk, on the subscription that the system `claude` is logged
-in with. `/ai` turns the same answering on or off for the messages of `USER_ID`
-in the current chat or topic, which can be the private chat with the bot or a
-supergroup, where only a message that mentions the bot or replies to it counts.
-An edit of a message starts no turn, and commands keep their usual handling.
-In a guest message, a text that asks for a conversion keeps its usual handling
-too: a bare mention, a URL alone or followed by `q`, which downloads the video, a
-URL followed by `voice` or by the parameters of a voice conversion, the
-parameters of a voice conversion in reply to audio or video, and the `rembg` of
-a sticker conversion. A guest message that replies to a recent answer continues
-the conversation, so it goes to Claude with its media. In AI mode only commands
-convert, and every message with text or content, such as media, a location or a
-poll, goes to Claude, while a service message starts no turn and the next turn
-finds it among the missed messages. The messages of an album come to one turn,
-which waits until no more of them arrive. In a supergroup, once a message of an
-album mentions the bot or replies to it, the messages of the album that arrive
-after it go to Claude as well. In the private chat of `USER_ID`, a message that
-arrives while a turn runs joins that turn after its next tool call, where Claude
-reads it as a message of the owner, and its status message says so until the
-turn ends. A turn that calls no more tools leaves the message to start the next
-turn, and the bot marks that message with a 👾 reaction.
+`inoue/ai/` answers the messages of `USER_ID` with Claude Code through
+claude-agent-sdk, on the subscription that the system `claude` is logged in
+with. `/ai` turns the answering on or off for the current chat or topic.
+
+| Chat | Messages that start a turn |
+| --- | --- |
+| A chat that the bot is no member of | a guest message, which mentions the bot or replies to a recent answer |
+| The private chat with the bot, after `/ai` | every message with text or content, such as media, a location or a poll |
+| A supergroup or its topic, after `/ai` | a message that mentions the bot or replies to it |
+
+Commands keep their usual handling, and so does a guest message that asks for a
+conversion with a bare mention, a URL alone or followed by `q` or `voice`, the
+parameters of a voice conversion, or `rembg`. An edit of a message starts no
+turn, and the messages of an album come to one turn.
+
+In the private chat, a message that arrives while a turn runs joins that turn
+after its next tool call. A turn that calls no more tools leaves the message to
+start the next turn, and the bot marks that message with a 👾 reaction.
+
 Each text that Claude writes in a turn, before or after a tool call, and each
-media that it sends goes out at once as a reply of its own to the message of the
-turn, or to the message whose id a leading `[[reply_to:<id>]]` of a text gives,
-while a status message above them names the running tool, or the step of a
-compaction, until the turn ends and shows each text while Claude writes it. In
-the private chat, the thinking of Claude that arrives with text goes out the
-same way. A text
-that fails with a flood wait or a network error is sent again, which may post it
-twice, and the turn goes on without a text that Telegram refuses. The answer to a
-guest message is one inline message, which joins the replies and carries at most
-one media with an `InputMedia` type, and it shows a sticker as a photo.
+media that it sends goes out at once as a reply of its own, while a status
+message above them names the running tool, or the step of a compaction, until
+the turn ends and shows each text while Claude writes it. In the private chat,
+the thinking of Claude that arrives with text goes out the same way. A text that
+fails with a flood wait or a network error is sent again, which may post it
+twice, and the turn goes on without a text that Telegram refuses.
+
+Claude searches and fetches the web, reads and searches the chat, reads and
+writes files, runs commands, sends a file of the host, the media of a message, a
+sticker, a dice or a rich message written in Markdown, and reacts to a message
+with an emoji.
 
 The sessions of the private chat of `USER_ID` with the bot differ from those of
-another chat as the table lists. The paragraphs below describe each feature, and
-the last column gives the cause of each difference, which is a limit of
-Telegram, the other people who write in the chat or read its answers, or a
-choice, since only an agent, which works for `USER_ID` in a topic of the private
-chat, needs the feature.
+another chat as the table lists. The last column gives the cause of each
+difference, which is a limit of Telegram, the other people who write in the chat
+or read its answers, or a choice, since only an agent, which works for `USER_ID`
+in a topic of the private chat, needs the feature.
 
 | | Private chat of `USER_ID` | Another chat | Cause |
 | --- | --- | --- | --- |
@@ -198,299 +172,78 @@ chat, needs the feature.
 | `pre-compact` turn | yes | no | the turn writes files |
 | Idle session | wakes while turns without a message are left | compacts a large context and closes | choice |
 
-Each chat or topic has one session, recorded in the `AiSession` table, and the
-guest messages of a chat share one. The sessions of the private chat of
-`USER_ID` with the bot run in `AI_CWD` by default, and those of another chat run in
-`assets/ai_chats/<chat id>` under inoue's directory, so that a turn without the shell reaches only the
-files of its own chat. A session appends the `AGENTS.md` of its directory, when
-the file exists, to its system prompt. Sent in the chat, `/clear` starts a new session in the
-directory of the session it ends, or in the private chat of `USER_ID` in the
-directory that follows the command, absolute or relative to `AI_CWD`, which
-`AiSession` keeps for the topic, while the tasks of the topic stay. In that chat, `/fork` copies the session into a
-new topic, in the directory that follows the command or in the session's own,
-along with the chats that `USER_ID` allowed the session to reach. The first turn of the copy runs at once as the
-event `wake`, since the CLI writes the copy only in a turn, so the copy goes on with the work of the session. The event gives a
-directory of the copy that differs from the session's, since the copy keeps the tool definitions of the session, whose shell tool gives the session's directory. The session's
-lock keeps its own turns out until then. `/btw` answers the text that follows it
-in a fork of the session, as the `pre-compact` turn below does, so the context of
-the session keeps nothing of that turn. A task that Claude sets with `ephemeral`
-runs its turn in such a fork too, so what the turn reads stays out of the
-context, and the turn hands its result over in files, in the chat, or in another
-task. `/compact` compacts
-its context at once, with a status message that names each step and ends with
-the result, and closes the session until its next turn, so the session
-does not wake, `/usage` shows the size of its context and the subscription's quota, and `/session` prints the command that opens a fork of it
-in the CLI, and in the private chat of `USER_ID` the id of its agent. In that
-chat, `/agents` lists each open session and each agent that
-has a task, with its session id once it has one, its directory, whether a turn runs or when it wakes,
-compacts or closes, the size of the context of a loaded session, with the part that the system prompt and the tools take while its CLI runs, and its tasks and the texts that wait for
-it, in a rich message that ends with the time of the list. Its buttons show the list again, stop an
-open session, interrupting its turn and closing it until its next turn, and
-wake an agent at once, which shows what it does while `USER_ID` is away without
-a message of `USER_ID` in its topic. `/greet` and the notice that inoue sends
-once it starts show the same state of each open agent.
-The session runs in Claude Code's restricted mode, which loads by itself
-only the managed settings of the host and no `CLAUDE.md` file, and inoue passes
-it the settings file of `AI_SETTINGS`. The hooks of either can record the
-session for `USER_ID` to audit. Its tools search and fetch the web, read and search the
-chat, read files with Claude Code's Read tool, write files with its Write and
-Edit tools, and run commands through
-`inoue/ai/shell.py`. Through `inoue/ai/send.py`,
-they send a file of the host with an optional caption, the media of a message, a sticker, which
-`inoue/ai/packs.py` shows by its pack, a dice, or a rich message written in Markdown,
-and react to a message with an emoji. In the private chat of `USER_ID`, they
-also send a widget from an HTML file with an optional caption, and the send tool points Claude to
-`inoue/ai/widget.md` for how to write one, and edit the chat data of such a
-widget. The media tool shows a widget as a screenshot in headless Chromium from
-`inoue/ai/screenshot.py`. The `AiWidget` table keeps
-the executable that answers the requests of such a widget, which
-`inoue/ai/widgets.py` runs like a shell command for each `widget_query`, so that
-a request needs no turn.
-Through `inoue/ai/pages.py`, they also publish an HTML file as a page of the
-main Mini App of the bot, and the page tool points Claude to `inoue/ai/page.md`
-for how to write one. A link to the Mini App carries the id of a page in its
-`startapp`, which reaches inoue in the init data that Telegram signs. Telegram
-opens `inoue/ai/page.html`, which fetches the file of the page with the init
-data, so that inoue gives a page only to `USER_ID`. inoue checks the signature
-of Telegram's own key, which a holder of the bot's token cannot forge. The
-`AiPage` table keeps the file of each page, the topic whose agent published it
-and the executable that answers its requests like those of a widget, and a page
-keeps its state in the files of that executable.
-Through `inoue/ai/transcript.py`, they search the session's own transcript,
-which keeps the tool results that a compaction leaves out of the context. The
-CLI gives the transcript's path only to a hook, so a PreToolUse hook on that tool
-and on the shell tool records its directory, which every session of one working directory shares, and
-a fork of the session searches the session's transcript. The `AiStickerPack` table keeps the packs that Claude saves for
-every chat, and `AiStickerNote` keeps the notes that Claude writes about a sticker
-by the sticker's unique id and pack, which the stickers tool searches or lists for a pack.
-Each agent of the private chat of `USER_ID` writes only its own note on a sticker and
-reads the notes of every agent, so the agents share what a sticker shows while each note
-tells whose experience it records. Every other session writes the note of an unknown author.
-A prompt or the history gives a sticker with its number in its pack and its notes, and fetches the pack again for every listing, since a pack's stickers can change. The tools stay the same in every
-turn, since Claude Code announces in the context each tool that a session gains or loses, so commands run,
-files are written, and a file outside the session's directory is read or sent, only in every turn of the private chat
-of `USER_ID` with the bot, where nobody else writes, and in a turn of another chat whose text starts with `!` or
-`！`. `USER_ID` should start a message with either only after reading what that
-turn can reach, because text that others wrote in the chat could otherwise make
-the session act on the machine. Restricted mode keeps the file tools in the
-directories that `--add-dir` gives, so inoue gives `/` and its PreToolUse hook in
-`inoue/ai/shell.py` decides each path.
+In another chat, `USER_ID` should start a message with `!` or `！` only after
+reading what that turn can reach, because text that others wrote in the chat
+could otherwise make the session act on the machine. The system prompt there
+asks Claude to leave secret values, file paths and other private details out of
+an answer that `USER_ID` did not ask to show.
 
-The system prompt asks Claude to leave secret values, file paths and other
-private details out of an answer that `USER_ID` did not ask to show, except in
-the private chat of `USER_ID` with the bot, where nobody else reads the answer.
-Only the bot that is no member of a chat answers a guest message there, so the
-session of the guest messages of a chat has a system prompt of its own, which
-describes an answer as one inline message, and it has no react tool.
+### Commands
 
-Each prompt is a JSON object that describes the message and the context around
-it, since a guest message carries no other context, and outside the private
-chat of `USER_ID` with the bot it states whether commands run and files are
-written in this turn. The Bot API leaves out the link preview of a message, so
-the prompt and the media tool of that private chat ask Telegram for it over
-MTProto, since a preview can hold a page that a web fetch cannot read, such as a
-post on X. It also lists the latest messages
-of the chat since the one that the session's last successful turn answered,
-which `AiSession` records, so a turn that allows the shell reaches them too. The
-chat tools read the chat only up to the message that the turn answers, which
-leaves out the status message and the replies of the turn, and the next turn
-lists the messages that arrived meanwhile. The chat tool returns JSON as well, and it shows content other than text and files,
-such as a location, a poll or a service message, as the JSON that the Bot API
-or Telethon gives for it. Every name and text that people wrote stays
-inside a JSON string, and a `role` field marks the bot and `USER_ID` by their
-sender ids, so no text or display name can forge a message or a role. A
-forwarded message gives the text of its original author as `forwarded_text`,
-since the system prompt takes only the `text` of the turn's message as an
-instruction of `USER_ID`.
+| Command | |
+| --- | --- |
+| `/ai` | turns the answering on or off for the chat or topic |
+| `/clear [directory]` | starts a new session in the directory of the session it ends, or in the private chat in the directory that follows the command, absolute or relative to `AI_CWD`, which the topic keeps. The tasks of the topic stay, and its grants end |
+| `/fork [directory]` | copies the session into a new topic with its grants, in that directory or in the session's own, where the copy goes on with the work of the session at once |
+| `/btw <text>` | answers the text in a fork of the session, so the context of the session keeps nothing of that turn |
+| `/compact` | compacts the context at once and closes the session until its next turn |
+| `/usage` | shows the size of the context and the subscription's quota |
+| `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
+| `/agents` | lists each open session and each agent that has a task. Its buttons show the list again, stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once. `/greet` and the notice that inoue sends once it starts show the same state |
+| `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>` |
+| `/grants` | lists the grants of every agent, each with a button that revokes it |
+| `/rewind` | in reply to a message of a topic, removes that message, every later one of the topic and the command from the record of the chat, and moves the session to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
+| `/forget` | removes the same messages from the record alone, so that no later turn reads them, and refuses when the context holds one of them |
 
-The chat tools read a chat over MTProto as `USER_ID` through `inoue/ai/mtproto.py`,
-and also show the profile of the sender of a message, or of the original author
-of a forwarded one. Telegram identifies a file by the account that reads it, so
-the bot sends again only a sticker of such a message, which it finds in the
-Bot API's copy of the pack at the position it has over MTProto. In a private chat each account numbers the messages on its
-own, so in the private chat of `USER_ID` with the bot those ids differ from the
-bot's, and the tools read the `Message` table through `inoue/ai/history.py`
-instead. The profile tool there finds the account in that table and reads its
-profile over MTProto by its id, which Telethon resolves only from its cache, so
-an account missing from the cache resolves by its username or after fetching
-the dialogs. inoue records there every message of that
-chat that the bot receives, sends or edits, from the request layer of
-`bot/request.py`, and keeps it until the bot deletes it or `/rewind` or `/forget` removes it. The record holds no message from before inoue
-started recording, and it keeps a message that `USER_ID` deleted, since the bot
-learns of no deletion in a private chat. Sent in reply to a message of a topic,
-`/rewind` removes that message, every later one of the topic and the command
-from the record, and moves the session of the topic to a copy of its transcript
-that ends right before the earliest turn that holds one of them as its prompt,
-as an answer or in full. The copy comes from `fork_session` of
-claude-agent-sdk, which leaves the transcript itself for `claude --resume`.
-Since the SDK reads a transcript only from its last compaction on, `/rewind`
-refuses a message that the summary of that compaction may hold. `/forget` removes
-the same messages from the record alone, so that no later turn of the session
-reads them, as it would read the command and the answers of `/btw`. It refuses
-when the context holds one of them, which only `/rewind` can remove. The messages
-stay in the chat, and the bot reacts to the command once it has removed them. It misses the messages of a downtime
-longer than a day, for which Telegram keeps no updates, and a message that the
-bot copies, such as one that `/play` replays, since `copyMessage` returns only
-the id of the copy.
+### Agents
 
-The sessions of the private chat of `USER_ID` with the bot also read and post in
-other chats as `USER_ID` through `inoue/ai/peers.py`, where a post can wait for
-the replies to it. Since what Claude reads there can steer what it posts as
-`USER_ID`, the session reaches a chat, or one topic of it, only after `USER_ID`
-allows it with a button that the bot sends when Claude first asks for it. The
-`AiGrant` table keeps each grant until `USER_ID` revokes it with the button that
-replaces the first one or with the button of the grant in `/grants`, which lists
-the grants of every agent, or until the session ends with `/clear`. Only the
-buttons show the answer, and the text stays the request, since Claude reads the
-request in the record of the chat and could take an answer there for the state
-of its grant. The other chats lack these tools, since their members could read
-what the session reads.
+Claude calls the session of each topic of the private chat an agent. An agent
+sets tasks, each of which starts a turn of its own at its time, sends a text
+through the tell tool to any agent whose id `USER_ID` tells it, and wakes for a
+turn once it has been idle for most of the prompt cache's hour. A reaction of `USER_ID` to a message
+of that chat starts a turn of the agent that wrote the message. After each
+message or reaction of `USER_ID`, only a fixed number of wakes, and of tasks,
+texts and reactions that a turn without a message sets or sends, may run, so a
+loop of turns that Claude keeps alive ends.
 
-These sessions also run turns without a message, whose prompt gives their cause
-and the time. Through `inoue/ai/schedule.py`, Claude sets, lists and cancels
-tasks of its topic, each of which starts a turn of its own at its time. Claude
-calls the session of each topic an agent, and through the tell tool it may send
-a text to any agent whose id `USER_ID` tells it. `/name` in a topic gives its
-agent an id, which may change, and an agent without one has the id
-`topic-<topic>`, and each turn of an agent carries its id. `/name` may also give the agent a name after the id, and the
-agent may give itself one or remove it through the name tool, while `/name`
-without a name keeps the one that the agent has. Telegram
-shows one name for the bot, so the name appears in what Claude reads, as the
-name of the bot in the turns of that agent and as the sender of each message
-that the agent wrote, in the request of that agent for a grant and in
-`/agents`. inoue keeps the topic in every record, such as a task or a
-button, and shows the id that the agent has when Claude reads the record. Since
-what an agent writes reaches only its own topic, that agent replies through the
-tell tool too. The
-bot posts the text in that agent's topic under a button that names the sender,
-so that `USER_ID` sees where the turn comes from, and the turn carries the post
-as the message of another agent. `describe` reads the sender from the button, so
-the post keeps its sender wherever the chat tools show it, and shows its text as
-`note`, which the prompt leaves out of what instructs Claude. The text waits for
-its turn in the `AiTask` table like a task due at once. A reaction of `USER_ID`
-to a message of that chat starts a turn of the agent that wrote the message,
-which is the sender that the button names, or else the agent of the message's
-topic, and a reaction of an agent to a text of another agent starts a turn of
-that agent, so that the writer of a message learns how it was taken. Telegram
-gives a reaction without its topic, so inoue finds the message in the record of
-the chat. A reaction waits for its turn in the `AiTask` table like a task due at
-once, and the turn replies to the message when the message lies in its topic.
+An agent reads and posts in another chat as `USER_ID`, or in one topic of it,
+only after `USER_ID` allows it with a button that the bot sends when Claude
+first asks for it. The grant lasts until `USER_ID` revokes it with the button
+that replaces the first one or in `/grants`, or until the session ends with
+`/clear`.
 
-The agents of two bots reach each other through `inoue/ai/remote.py` when each
-bot lists the other in `REMOTE_AGENT_BOTS` and both hold the same
-`REMOTE_AGENT_KEY`, and when BotFather has Bot to Bot
-Communication Mode on and Restrict Bot Usage off for both. An agent of another
-bot has the id `<agent>@<username>`, which the tell tool takes like the id of a
-local agent. The bots exchange private messages, since Telegram gives the bot
-that sent a message, so a message proves which bot its agent belongs to, while
-that bot vouches for the id of the agent. Each message carries its HMAC under
-the key and the time of its sending, so the token of a bot alone sends no text
-to the agents of the other. The bot posts such a text in the
-topic of its agent like a text of a local agent, where a second button holds
-the name that the sender gave itself, since the bot cannot ask for it later.
-Telegram tells a bot nothing about the reaction of another bot, so a reaction
-to such a post also travels as a message, in reply to the message of the text,
-and so does the refusal of a text for an agent that the bot lacks, which starts
-a turn of the sender. Each bot counts the turns without a message of `USER_ID`
-for its own agents, so a text costs its sender one turn there and the turn that
-it starts is one of the receiver's. The
-`AiTask` table keeps a task by the Unix time it falls due, so a change of the
-host's time zone moves no task, and a task that fell due while inoue was stopped
-runs once inoue starts. A session idle for most of the prompt cache's hour wakes
-for a turn while the cache still holds its context. Such a turn sends no status
-message, so the chat sees only what Claude writes and sends, and what it writes
-and sends replies to the post of another agent's text, or to no message, unless a
-text starts with `[[reply_to:<id>]]`. Claude Code asks a turn
-that ends without a text for one, so a text of only `[[silent]]` stays out of the
-chat. After each message or reaction of
-`USER_ID`, only a fixed number of wakes, and of tasks, texts and reactions that a turn
-without a message sets or sends, may run, where each counts once it is set, so a loop of
-turns that Claude keeps alive ends. The count and the wakes live in memory, and
-inoue restarts the count when it starts. A task that a turn about a message of
-`USER_ID` sets carries the intent of `USER_ID`, so it counts against no limit,
-and when its turn fails, the bot reports the failure to the chat with its note
-instead. A turn without a message also tells Claude the quota while a quota
-window has less left than a reserve for the turns about messages of `USER_ID`,
-which shrinks with the time until the window resets, so a window about to reset
-can be used up. The quota also counts as low until a window resets once the CLI
-rejects a turn, and, when the CLI reports no used share of the windows, once its
-status for a window is other than `allowed`. inoue leaves to Claude how much
-such a turn does, since a wake that keeps the prompt cache costs less than
-writing the context into the cache again.
+The agents of two bots reach each other when each bot lists the other in
+`REMOTE_AGENT_BOTS` and both hold the same `REMOTE_AGENT_KEY`, and when
+BotFather has Bot to Bot Communication Mode on and Restrict Bot Usage off for
+both. An agent of another bot has the id `<agent>@<username>`, which the tell
+tool takes like the id of a local agent.
 
-A message that the session's context already holds appears again as only its
-id, and an answer of the bot as its id and the id of the message it answered,
-or its id alone when its turn answered no message, while a message whose text, media or widget has changed since appears in full. A prompt
-likewise leaves out its chat, the bot and the sender of its message while they
-equal the latest ones that the context holds. inoue finds these in every turn by reading the session's transcript through
-claude-agent-sdk, since the CLI decides what a compaction keeps.
+### The directory of a session
 
-Each command runs in a transient systemd user scope with a time limit, so systemd
-kills every process it started, including those started with `setsid`, even when
-inoue has crashed, and inoue stops the scope as soon as the command's shell
-exits. A command finds the ID of its session, which `claude --resume` takes, in
-`INOUE_SESSION_ID`, and in the private chat of `USER_ID` the id of its agent in
-`INOUE_AGENT_ID`, so a tool such as a GitHub client can record which session
-ran it and which agent the tell tool can reach.
+A session appends the `AGENTS.md` of its directory, when the file exists, to its
+system prompt. In the private chat, a turn of the event `pre-compact` runs
+before each compaction, where Claude can write to files what the summary would
+lose, and it carries the text of `PRE-COMPACT.md` in the session's directory,
+when the file exists, as instructions of the owner. Each compaction of that chat
+also saves its analysis and its summary as `compactions/<time>.md` there.
 
-A command also calls the session's other tools of inoue with `inoue <tool>`,
-which takes the arguments as a JSON object on its stdin or as its second
-argument, so a script passes a tool what it computes, such as the new data of
-a widget, and Claude writes only the script. The description of the shell tool
-gives only the command, whose `--help` describes the rest, since few commands
-call a tool. `inoue/ai/tool_socket.py` serves the calls on a Unix socket in a
-temporary directory that lasts as long as the command, and reaches each tool
-through the session's MCP server like Claude Code, so a call checks its
-arguments and counts against the turn in the same way. Claude Code records
-only the command and its output, so a PostToolUse hook on the shell tool
-returns a line for each call, with the tool and the start of its arguments and
-of its result, as its `systemMessage`. The CLI writes that text to the
-transcript and leaves it out of the context, so the transcript tool finds the
-calls while Claude reads only what the command printed. Claude Code's own
-tools, such as the web search, run inside the CLI, where a command cannot call
-them.
+### Operation
+
+The session runs in Claude Code's restricted mode, which loads by itself only
+the managed settings of the host and no `CLAUDE.md` file, and inoue passes it
+the settings file of `AI_SETTINGS`. The hooks of either can record the session
+for `USER_ID` to audit. A command finds the ID of its session, which
+`claude --resume` takes, in `INOUE_SESSION_ID`, and in the private chat the id
+of its agent in `INOUE_AGENT_ID`, so a tool such as a GitHub client can record
+which session ran it and which agent the tell tool can reach.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session also
 resumes only while its transcript lasts, and every start of a CLI that shares
 the configuration directory deletes the transcripts older than
 `cleanupPeriodDays` of its settings, 30 days by default, after which each turn
-of the session fails until `/clear`. A session idle for
-most of the prompt cache's hour that does not wake compacts its context while
-the cache still holds it and closes, so the next turn resumes from the summary, if the context is
-large enough that reading it uncached would cost more than losing its detail.
-The `AiSession` table keeps when the idle period of each open session ends, and
-whether a guest message loaded the session, which decides its tools. A restart
-arms the period again, so a period that ended while inoue was stopped ends at
-once, and leaves the session closed until its next turn when the cache expired
-in that time. A wake or a compaction stores the next period when it starts, since its first
-request renews the cache, so a session that dies in one wakes or compacts again
-when that period ends. A wake or a compaction that the stop interrupts runs
-again once inoue starts, since the stop stores its period as ended then. Claude Code resumes a session with the system prompt and the
-tool definitions of its start or of its last compaction, and only announces each tool
-that the session gains or loses, so a restart that changes them keeps the cache,
-and the changed texts reach a session after its next compaction or `/clear`. A restart that changes the
-model loses the cache, and the restored period then reads the context uncached
-once, as the next turn would. The `AiTask` table keeps only the tasks, since
-Claude lists and cancels them.
-Every compaction summarizes the chat under headings that inoue gives through a
-PreCompact hook in place of Claude Code's headings for coding, and the summary
-lists each answered message with its id, so a later turn can read the message
-again through the chat tools. The summary comes from an inference that runs no
-tool, and no session can resume the messages before a compaction, so in the
-private chat of `USER_ID` the hook first runs a turn of the event `pre-compact`
-in a fork of the session, which resumes the context before the compaction,
-writes no transcript and never compacts, where Claude can write to files what
-the summary would lose. The turn follows the rules of a wake but takes none of
-its count, the session's lock keeps other turns out until the compaction ends,
-and a failure or the time limit of the turn leaves the compaction to go on with
-a warning. The turn carries the text of `PRE-COMPACT.md` in the session's
-directory, when the file exists, as instructions of the owner, which can say what
-to write and where, close to the end of the context and outside the system
-prompt, whose change would leave the prompt cache of the session invalid. A
-PostCompact hook saves the analysis and the summary of each compaction of that
-chat as `compactions/<time>.md` in the session's directory, since the CLI keeps
-only the summary, and only in the context and the transcript.
+of the session fails until `/clear`. A restart of inoue that changes the system
+prompt or the tools reaches a session after its next compaction or `/clear`.
 
 Reading a chat over MTProto needs a Telethon session file logged in as `USER_ID`, which this
 command creates once, asking for the login code on the terminal:

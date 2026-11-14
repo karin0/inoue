@@ -1,6 +1,43 @@
 # Working on inoue
 
-`README.md` describes the design. This file holds the rules for changing it.
+`README.md` tells how to use, configure and run inoue, and describes its render
+half. The documents under `docs/ai/` record the design of its Claude half, each
+for the code it covers:
+
+- [docs/ai/turns.md](docs/ai/turns.md): the prompt of a turn and where its
+  answer goes, in `inoue/ai/session.py`, `history.py` and `known.py`.
+- [docs/ai/sessions.md](docs/ai/sessions.md): the directory, the forks, the idle
+  period and the compactions of a session, in `inoue/ai/session.py`.
+- [docs/ai/tools.md](docs/ai/tools.md): the tools, the commands, widgets, pages
+  and stickers, in `inoue/ai/shell.py`, `tool_socket.py`, `tool_client.py`,
+  `chat_tools.py`, `send.py`, `widgets.py`, `request.py`, `pages.py`,
+  `screenshot.py`, `transcript.py` and `packs.py`.
+- [docs/ai/history.md](docs/ai/history.md): the record of the private chat,
+  `/rewind` and `/forget`, in `inoue/ai/mtproto.py`, `history.py`,
+  `chat_tools.py` and `known.py`.
+- [docs/ai/agents.md](docs/ai/agents.md): ids, tasks, texts between agents,
+  the agents of another bot and grants, in `inoue/ai/agents.py`, `schedule.py`,
+  `peers.py` and `remote.py`.
+
+## Layout
+
+Three packages, with imports flowing in one direction.
+
+`render_core/` is the language. It knows nothing about Telegram and runs
+standalone through `python -m render_core.cli`.
+
+`bot/` is the Telegram layer, described in `bot/README.md`. It does not import
+`inoue`: `bot/env.py` declares a `Driver` protocol that `inoue/driver.py`
+implements and registers, which keeps this deployment's chat ids, database and
+commands out of `bot/`. `inoue` replies through the protocols of `bot/`.
+
+`inoue/` is everything specific to this bot. Its render half spans five
+modules. `render.py` handles commands, buttons and callbacks, `render_ctx.py`
+holds one render's execution state and trust level, `render_context.py` holds
+the variable mapping and the `pm.` store, `render_bridge.py` is the language's
+standard library, and `render_lib.py` provides promises and background tasks.
+Its Claude half is the subpackage `inoue/ai/`, and the rest of `inoue/` uses
+only the names that `inoue/ai/__init__.py` exports.
 
 ## The Telegram layer
 

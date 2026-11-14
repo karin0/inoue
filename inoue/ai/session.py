@@ -2027,7 +2027,8 @@ def _chat(msg: Message) -> Fields:
 # Every name and text that people wrote stays inside a JSON string, where no
 # newline or quote of theirs can forge another message or role.
 async def _preview(m: Message) -> Fields | None:
-    '''The link preview of `m`, which the Bot API leaves out.'''
+    '''The link preview of `m`, which the Bot API leaves out, and which can
+    hold a page that a web fetch cannot read, such as a post on X.'''
     if mtproto is None or (url := link(m)) is None:
         return None
     try:
