@@ -1,6 +1,7 @@
 import asyncio
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Protocol
 
 from telegram import (
@@ -29,13 +30,18 @@ if TYPE_CHECKING:
 
 type ReplyMarkup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
+# The responder that captures replies and its buffer. A task inherits them from
+# the task that started it, so the other tasks of the responder keep replying.
+_capture: ContextVar[tuple[Responder, list[tuple[str, str | None]]] | None] = ContextVar(
+    '_capture', default=None
+)
+
 
 class Responder(Protocol):
-    __slots__ = ('_text', '_capture_buf')
+    __slots__ = ('_text',)
 
     def __init__(self):
         self._text: str | None = None
-        self._capture_buf: list[tuple[str, str | None]] | None = None
 
     def reply(
         self,
@@ -235,15 +241,18 @@ class Responder(Protocol):
     ) -> Generator[list[tuple[str, str | None]]]:
         if buf is None:
             buf = []
-        old = self._capture_buf
-        self._capture_buf = buf
+        token = _capture.set((self, buf))
         try:
             yield buf
         finally:
-            self._capture_buf = old
+            _capture.reset(token)
+
+    def _capture_buf(self) -> list[tuple[str, str | None]] | None:
+        if (capture := _capture.get()) is not None and capture[0] is self:
+            return capture[1]
 
     def is_captured(self) -> bool:
-        return self._capture_buf is not None
+        return self._capture_buf() is not None
 
     def _try_capture(self, text: str | None, parse_mode: str | None) -> bool:
         '''
@@ -252,7 +261,7 @@ class Responder(Protocol):
 
         Always ignore `cached` when this returns True.
         '''
-        if (buf := self._capture_buf) is not None:
+        if (buf := self._capture_buf()) is not None:
             log.debug('_try_capture: %r %s', self, text)
             if text:
                 buf.append((text, parse_mode))

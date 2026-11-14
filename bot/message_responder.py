@@ -344,7 +344,7 @@ class MessageResponder(Responder):
     def takes_widget(self) -> bool:
         # A captured reply is text, and Telegram takes a widget only in a
         # private chat.
-        return self._capture_buf is None and self.msg.chat.type == ChatType.PRIVATE
+        return not self.is_captured() and self.msg.chat.type == ChatType.PRIVATE
 
     async def reply_widget(
         self, html: str, data: str | None, caption: str | None, *, allow_queries: bool
