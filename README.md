@@ -5,8 +5,9 @@ program rewrites in place. A command replies once and then keeps editing that
 reply, so streamed subprocess output, a paged log viewer and a turn-based game
 are the same mechanism seen from different angles.
 
-The programs are written in a language of this repository's own, documented in
-`render_core/README.md`. Sending `/render <source>` runs it, the result becomes
+The text of such a message comes from a template, which is ordinary text with
+code embedded in it, in a language of this repository's own, documented in
+`render_core/README.md`. Sending `/render <source>` renders it, the result becomes
 the message text, inline buttons become its input, and per-message state
 persists across button presses. `examples/redirect_hook.m` is a document that
 pipes text through an external command and reports the timings of each stage.
@@ -19,7 +20,7 @@ author.
 
 ## Documents
 
-A document is a named program. Posting one to `CHAN_ID`, as `USER_ID` or as the
+A document is a named template. Posting one to `CHAN_ID`, as `USER_ID` or as the
 channel, saves it under the name that its source declares, and editing the post
 so that it declares no name deletes the document. The channel is the editor and
 its history is the revision log, while `/ls` lists the documents with links
