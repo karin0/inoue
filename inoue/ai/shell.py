@@ -209,6 +209,30 @@ async def ask(executable: str, query: object, secs: int) -> dict[str, object]:
     raise ValueError(f'Invalid output: {out}')
 
 
+def host_file(cwd: str, name: str, who: str, *, allowed: bool) -> Path:
+    '''The file `name` of the host for the tool call that `who` describes,
+    which lies in `cwd` unless the turn is `allowed` the shell.'''
+    path = Path(cwd, Path(name).expanduser())
+    if not (allowed or path.resolve().is_relative_to(Path(cwd).resolve())):
+        log.warning('%s: refused: %s', who, path)
+        raise ValueError('This turn sends only a file in your working directory.')
+    if not path.is_file():
+        raise ValueError(f'No file at {tilde(path)}.')
+    return path
+
+
+def executable(cwd: str, name: str, who: str, *, allowed: bool) -> str:
+    '''The executable file `name`, which the bot runs later, outside the turn,
+    like a shell command.'''
+    if not allowed:
+        log.warning('%s: refused: on_request %s', who, name)
+        raise ValueError('The owner did not allow shell commands in this turn.')
+    path = os.path.abspath(Path(cwd, Path(name).expanduser()))
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        raise ValueError(f'No executable file at {tilde(path)}.')
+    return path
+
+
 def _result(text: str, *, error: bool = False) -> dict[str, Any]:
     return {'content': [{'type': 'text', 'text': text}], 'is_error': error}
 

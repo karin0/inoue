@@ -7,7 +7,7 @@ import pytest
 
 from PIL import Image, ImageColor
 
-from inoue.ai import screenshot
+from inoue.ai import pages, screenshot
 
 # Paints the widget in its chat data, and `script` may call `paint` again.
 WIDGET = '''<div style="height: {height}px"></div><script>
@@ -126,3 +126,47 @@ async def test_a_screenshot_of_a_widget_that_never_loads_times_out(
     monkeypatch.setattr(screenshot, 'SCREENSHOT_SECS', 3)
     with pytest.raises(TimeoutError):
         await shoot(script='for (;;);')
+
+
+# `script` may paint the page.
+PAGE = '''<body><script>
+const paint = (color) => { if (color) document.body.style.background = color; };
+SCRIPT
+</script>'''
+
+
+async def shoot_page(script: str) -> Image.Image:
+    html = PAGE.replace('SCRIPT', script).encode()
+    return Image.open(io.BytesIO(await screenshot.page_screenshot(pages.LOADER, html)))
+
+
+async def test_a_screenshot_of_a_page_fills_the_phone_with_the_theme_in_the_fragment():
+    script = f'''const launch = new URLSearchParams(location.hash.slice(1));
+const fills = innerWidth === {screenshot.PAGE_WIDTH} && innerHeight === {screenshot.PAGE_HEIGHT};
+paint(fills && JSON.parse(launch.get('tgWebAppThemeParams')).bg_color);'''
+    im = await shoot_page(script)
+    assert im.size == (
+        round(screenshot.PAGE_WIDTH * screenshot.SCALE),
+        round(screenshot.PAGE_HEIGHT * screenshot.SCALE),
+    )
+    assert center(im) == ImageColor.getrgb(screenshot.PAGE_THEME['bg_color'])
+
+
+async def test_a_page_in_a_screenshot_gets_its_requests_refused():
+    script = "fetch('request', { method: 'POST' }).then((r) => paint(r.status === 403 && 'lime'));"
+    assert center(await shoot_page(script)) == ImageColor.getrgb('lime')
+
+
+async def test_a_page_in_a_screenshot_reaches_the_network():
+    connections = 0
+
+    async def accept(_: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        nonlocal connections
+        connections += 1
+        writer.close()
+
+    server = await asyncio.start_server(accept, '127.0.0.1', 0)
+    url = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/'
+    async with server:
+        await shoot_page(f"new Image().src = '{url}';")
+    assert connections > 0

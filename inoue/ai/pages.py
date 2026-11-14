@@ -22,7 +22,6 @@ from inoue.log import log
 from inoue.text import tilde
 
 from . import shell
-from .send import executable, host_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -76,18 +75,28 @@ def page_tool(cwd: str, thread_id: int, allowed: Callable[[], bool]) -> SdkMcpTo
         PageArgs,
     )
     async def page(args: PageArgs) -> ToolResult:
-        path = os.path.abspath(host_file(cwd, args['path'], who, allowed=allowed()))
+        path = os.path.abspath(shell.host_file(cwd, args['path'], who, allowed=allowed()))
         on_request = (
             None
             if (e := args.get('on_request')) is None
-            else executable(cwd, e, who, allowed=allowed())
+            else shell.executable(cwd, e, who, allowed=allowed())
         )
         id = db.set_ai_page(secrets.token_urlsafe(16), thread_id, path, on_request)
         log.info('%s: %s', who, args)
-        link = f'https://t.me/{bot.bot.username}?startapp={id}'
-        return {'content': [{'type': 'text', 'text': link}]}
+        return {'content': [{'type': 'text', 'text': f'{_link()}{id}'}]}
 
     return page
+
+
+def _link() -> str:
+    return f'https://t.me/{bot.bot.username}?startapp='
+
+
+def linked(url: str) -> str | None:
+    '''The file of the page that `url` links.'''
+    if not url.startswith(link := _link()) or (page := db.ai_page(url.removeprefix(link))) is None:
+        return None
+    return page[1]
 
 
 def opened(init_data: str) -> str:

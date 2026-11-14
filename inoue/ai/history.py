@@ -38,7 +38,7 @@ from inoue.db import db
 from inoue.env import USER_ID
 from inoue.text import visible
 
-from . import packs
+from . import packs, pages
 from .agents import agent_id, agent_name, agent_of
 from .chat_tools import (
     HISTORY_LIMIT,
@@ -63,7 +63,7 @@ from .chat_tools import (
     stamp,
 )
 from .remote import AGENT_KEY, Told, told
-from .screenshot import SCREENSHOT, screenshot
+from .screenshot import PAGE_SCREENSHOT, SCREENSHOT, page_screenshot, screenshot
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -255,6 +255,17 @@ def _dict(v: object) -> object:
             return v
 
 
+def _screenshot(png: bytes, text: str, save: Path | None) -> ToolResult:
+    '''Shows the screenshot `png` that `text` describes, saved beside `save`
+    unless it is None.'''
+    shown = {'content': [{'type': 'text', 'text': text}, *image(png, 'image/png')['content']]}
+    if save is None:
+        return shown
+    path = save.with_name(save.name + '.png')
+    path.write_bytes(png)
+    return saved(path, shown)
+
+
 def link(m: Message) -> str | None:
     '''The link of `m` whose preview Telegram shows, which is the first one
     unless the sender chose another.'''
@@ -414,19 +425,20 @@ class Record:
                 # draws the time of such a message in the caption's line.
                 time = None if m.caption else f'{m.date.astimezone():%H:%M}'
                 png = await screenshot(w['html'], w.get('chat_data'), time)
-                shown = {
-                    'content': [
-                        {'type': 'text', 'text': SCREENSHOT},
-                        *image(png, 'image/png')['content'],
-                    ]
-                }
-                if save is None:
-                    return shown
-                path = save.with_name(save.name + '.png')
-                path.write_bytes(png)
-                return saved(path, shown)
+                return _screenshot(png, SCREENSHOT, save)
             if (a := attachment(m)) is None:
-                if self.mtproto is None or (url := link(m)) is None:
+                if (url := link(m)) is None:
+                    return error('The message has no media.')
+                if (path := pages.linked(url)) is not None:
+                    if args.get('frames') is not None:
+                        return error('A page has no frames.')
+                    try:
+                        html = Path(path).read_bytes()
+                    except OSError:
+                        return error('The file of this page is gone.')
+                    png = await page_screenshot(pages.LOADER, html)
+                    return _screenshot(png, PAGE_SCREENSHOT, save)
+                if self.mtproto is None:
                     return error('The message has no media.')
                 return await self.mtproto.page_media(url, args.get('frames'), save)
             kind, f = a

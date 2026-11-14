@@ -2,13 +2,18 @@ import asyncio
 import io
 import json
 
+from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING
+from urllib.parse import urlencode, urlsplit
 
 from PIL import Image, ImageDraw, ImageFont
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 if TYPE_CHECKING:
-    from playwright.async_api import Route
+    from collections.abc import AsyncGenerator
+
+    from playwright.async_api import Page, Route
 
 # The Telegram Android app gives a widget these on a phone, in a dark theme.
 WIDTH = 396
@@ -111,6 +116,84 @@ SCREENSHOT = (
     'The app may show it differently.'
 )
 
+PAGE_SCREENSHOT = (
+    'A screenshot of the first screen of this page in headless Chromium imitating the Telegram '
+    'app on a phone, where the requests of the page get the status 403. The app may show it '
+    'differently.'
+)
+
+# The Telegram Android app gives a Mini App these on the phone, in a dark theme.
+PAGE_WIDTH = 417
+PAGE_HEIGHT = 859
+PAGE_THEME = {
+    'accent_text_color': '#64b5ef',
+    'bg_color': '#212d3b',
+    'bottom_bar_bg_color': '#151e27',
+    'button_color': '#229af0',
+    'button_text_color': '#ffffff',
+    'destructive_text_color': '#ee686f',
+    'header_bg_color': '#242d39',
+    'hint_color': '#7d8b99',
+    'link_color': '#5eabe1',
+    'secondary_bg_color': '#151e27',
+    'section_bg_color': '#1d2733',
+    'section_header_text_color': '#79c4fc',
+    'section_separator_color': '#0d1218',
+    'subtitle_text_color': '#7b8790',
+    'text_color': '#ffffff',
+}
+# A page that keeps a connection open is shown after this long.
+IDLE_SECS = 5
+_PAGE_URL = 'https://page.invalid/'
+# The app passes these to a Mini App in the fragment, where the script of
+# Telegram reads them.
+_LAUNCH = urlencode(
+    {
+        'tgWebAppData': '',
+        'tgWebAppVersion': '9.6',
+        'tgWebAppPlatform': 'android',
+        'tgWebAppThemeParams': json.dumps(PAGE_THEME),
+    }
+)
+
+
+@asynccontextmanager
+async def _phone(width: int, height: int) -> AsyncGenerator[Page]:
+    '''A page of headless Chromium with the screen of the phone, which closes
+    `SCREENSHOT_SECS` later at most.'''
+    async with asyncio.timeout(SCREENSHOT_SECS), async_playwright() as p:
+        browser = await p.chromium.launch()
+        yield await browser.new_page(
+            viewport={'width': width, 'height': height},
+            device_scale_factor=SCALE,
+            color_scheme='dark',
+        )
+
+
+async def page_screenshot(loader: bytes, html: bytes) -> bytes:
+    '''A PNG screenshot of the first screen of the page of `html`, which the
+    document `loader` fetches as in the app, drawn by headless Chromium with
+    the theme of the phone. The page reaches the network, and the bot refuses
+    its requests.'''
+
+    async def load(route: Route):
+        match urlsplit(route.request.url).path, route.request.method:
+            case '/', 'GET':
+                await route.fulfill(body=loader, content_type='text/html; charset=utf-8')
+            case '/page', 'POST':
+                await route.fulfill(body=html, content_type='text/html; charset=utf-8')
+            case _:
+                await route.fulfill(status=403, body='A screenshot sends no requests.')
+
+    async with _phone(PAGE_WIDTH, PAGE_HEIGHT) as page:
+        await page.route(f'{_PAGE_URL}**', load)
+        await page.goto(f'{_PAGE_URL}#{_LAUNCH}')
+        with suppress(PlaywrightTimeoutError):
+            await page.wait_for_load_state('networkidle', timeout=IDLE_SECS * 1000)
+        await asyncio.sleep(SETTLE_SECS)
+        return await page.screenshot()
+
+
 # Widgets have no network, so the page loads only itself.
 _URL = 'https://widget.invalid/'
 
@@ -135,13 +218,7 @@ async def screenshot(html: str, data: str | None, time: str | None) -> bytes:
         else:
             await route.abort()
 
-    async with asyncio.timeout(SCREENSHOT_SECS), async_playwright() as p:
-        browser = await p.chromium.launch()
-        page = await browser.new_page(
-            viewport={'width': WIDTH, 'height': MAX_HEIGHT},
-            device_scale_factor=SCALE,
-            color_scheme='dark',
-        )
+    async with _phone(WIDTH, MAX_HEIGHT) as page:
         await page.add_init_script(f'window.TelegramWidget = ({_STAND_IN})({setup});')
         await page.route('**/*', load)
         await page.goto(_URL)

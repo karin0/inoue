@@ -497,6 +497,24 @@ async def test_the_media_tool_shows_and_saves_a_screenshot_of_a_widget(
     assert times == [f'{datetime.fromtimestamp(cast("int", m["date"])):%H:%M}', None]
 
 
+async def test_the_media_tool_shows_a_screenshot_of_the_page_that_a_message_links(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'username', 'the_bot')
+    file = tmp_path / 'page.html'
+    file.write_text('<body style="background: #ff0000">')
+    link = f'https://t.me/the_bot?startapp={db.set_ai_page("shown", 0, str(file), None)}'
+    receive(message(1, link, sender=BOT, entities=[link_entity(0, len(link))]))
+    media = tools(cwd=str(tmp_path))['media']
+    content = (await media.handler({'message_id': 1}))['content']
+    assert content[0] == {'type': 'text', 'text': screenshot.PAGE_SCREENSHOT}
+    with Image.open(io.BytesIO(base64.b64decode(content[1]['data']))) as im:
+        assert im.convert('RGB').getpixel((0, 0)) == (255, 0, 0)
+    assert (await media.handler({'message_id': 1, 'frames': 2}))['is_error']
+    file.unlink()
+    assert (await media.handler({'message_id': 1}))['is_error']
+
+
 COLORS = ('red', 'lime', 'blue', 'white')
 
 
