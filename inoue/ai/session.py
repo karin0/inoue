@@ -417,7 +417,7 @@ def _options(
                     dice=dice,
                     widget=widget,
                 ),
-                stickers_tool(CWD, history, agent),
+                stickers_tool(history, agent),
                 transcript.tool(),
             )
         ],

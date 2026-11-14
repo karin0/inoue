@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from .chat_tools import Fields, History
 
-GRID_DIR = 'stickers'
+GRID_DIR = Path('assets/ai_stickers')
 # The side of a cell, which shrinks so that the grid of a large pack fits
 # `IMAGE_SIDE`. Telegram keeps thumbnails of 320 pixels.
 CELL = 160
@@ -134,22 +134,22 @@ def _grid(thumbnails: list[bytes | None], cell: int) -> bytes:
     return out.getvalue()
 
 
-async def _grid_of(cwd: str, s: StickerSet) -> bytes:
+async def _grid_of(s: StickerSet) -> bytes:
     # A pack's stickers can change, and the file name changes with them.
     digest = hashlib.sha256(' '.join(x.file_unique_id for x in s.stickers).encode()).hexdigest()
     cell = _cell(len(s.stickers))
-    path = Path(cwd, GRID_DIR, f'{s.name}-{cell}-{digest[:16]}.jpg')
+    path = GRID_DIR / f'{s.name}-{cell}-{digest[:16]}.jpg'
     if path.exists():
         data = path.read_bytes()
     else:
         thumbnails = await asyncio.gather(*map(_thumbnail, s.stickers))
         data = await asyncio.to_thread(_grid, thumbnails, cell)
-        path.parent.mkdir(exist_ok=True)
+        GRID_DIR.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     return data
 
 
-async def _show(cwd: str, s: StickerSet, *, grid: bool) -> ToolResult:
+async def _show(s: StickerSet, *, grid: bool) -> ToolResult:
     notes = _notes(x.file_unique_id for x in s.stickers)
     entries: list[Fields] = []
     for i, x in enumerate(s.stickers):
@@ -160,7 +160,7 @@ async def _show(cwd: str, s: StickerSet, *, grid: bool) -> ToolResult:
     listing = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
     content = [{'type': 'text', 'text': json.dumps(listing, ensure_ascii=False)}]
     if grid:
-        content += image(await _grid_of(cwd, s), 'image/jpeg')['content']
+        content += image(await _grid_of(s), 'image/jpeg')['content']
     return {'content': content}
 
 
@@ -201,7 +201,7 @@ async def _noted(query: str) -> ToolResult:
     return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
 
-def stickers_tool(cwd: str, history: History | None, agent: int | None) -> SdkMcpTool[StickersArgs]:
+def stickers_tool(history: History | None, agent: int | None) -> SdkMcpTool[StickersArgs]:
     '''The stickers tool, whose notes `agent` writes, which is the topic of an
     agent of the private chat of `USER_ID` or None for any other chat.'''
 
@@ -248,7 +248,7 @@ def stickers_tool(cwd: str, history: History | None, agent: int | None) -> SdkMc
                 return await _noted(query)
             case {'name': str(name)} if args.keys() <= {'name', 'text_only'}:
                 s = await bot.get_sticker_set(name)
-                return await _show(cwd, s, grid=not args.get('text_only'))
+                return await _show(s, grid=not args.get('text_only'))
             case {'name': str(name), 'save': True} if len(args) == 2:
                 s = await bot.get_sticker_set(name)
                 if not db.add_ai_sticker_pack(s.name):

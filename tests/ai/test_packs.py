@@ -77,7 +77,7 @@ AT = '2026-11-09 13:46 +0900'
 
 
 @pytest.fixture(autouse=True)
-def telegram(monkeypatch: pytest.MonkeyPatch) -> Generator[AsyncMock]:
+def telegram(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[AsyncMock]:
     async def get_sticker_set(name: str) -> StickerSet:
         # Telegram finds a pack by its name in any case.
         if (s := PACKS.get(name.lower())) is None:
@@ -86,6 +86,7 @@ def telegram(monkeypatch: pytest.MonkeyPatch) -> Generator[AsyncMock]:
 
     monkeypatch.setattr(packs.bot, 'get_sticker_set', get_sticker_set)
     monkeypatch.setattr(packs.time, 'time', lambda: NOW)
+    monkeypatch.setattr(packs, 'GRID_DIR', tmp_path / 'grids')
     monkeypatch.setattr(packs, 'download', download := AsyncMock(side_effect=FILES.get))
     yield download
     with db.conn:
@@ -111,8 +112,8 @@ def pixel(im: Image.Image, xy: tuple[int, int]) -> tuple[int, int, int]:
     return rgb(im.getpixel(xy))
 
 
-async def test_the_tool_saves_and_removes_packs_by_their_names(tmp_path: Path):
-    tool = packs.stickers_tool(str(tmp_path), None, None)
+async def test_the_tool_saves_and_removes_packs_by_their_names():
+    tool = packs.stickers_tool(None, None)
     assert json.loads(text(await run(tool, {}))) == []
     assert text(await run(tool, {'name': 'Cats_by_bot', 'save': True})) == 'Saved Cats.'
     assert (await run(tool, {'name': 'cats_by_bot', 'save': True}))['is_error']
@@ -128,16 +129,16 @@ async def test_the_tool_saves_and_removes_packs_by_their_names(tmp_path: Path):
     assert json.loads(text(await run(tool, {}))) == [{'name': 'dogs_by_bot', 'title': 'Dogs'}]
 
 
-async def test_the_list_shows_the_error_of_a_pack_that_telegram_no_longer_has(tmp_path: Path):
+async def test_the_list_shows_the_error_of_a_pack_that_telegram_no_longer_has():
     db.add_ai_sticker_pack('gone_by_bot')
-    tool = packs.stickers_tool(str(tmp_path), None, None)
+    tool = packs.stickers_tool(None, None)
     assert json.loads(text(await run(tool, {}))) == [
         {'name': 'gone_by_bot', 'error': 'Stickerset_invalid'}
     ]
 
 
-async def test_a_pack_shows_as_a_grid_that_is_drawn_once(tmp_path: Path, telegram: AsyncMock):
-    tool = packs.stickers_tool(str(tmp_path), None, None)
+async def test_a_pack_shows_as_a_grid_that_is_drawn_once(telegram: AsyncMock):
+    tool = packs.stickers_tool(None, None)
     result = await run(tool, {'name': 'cats_by_bot'})
     assert json.loads(text(result))['pack'] == 'cats_by_bot'
     shown = result['content'][1]
@@ -166,18 +167,18 @@ async def test_a_pack_shows_as_a_grid_that_is_drawn_once(tmp_path: Path, telegra
 
     assert await run(tool, {'name': 'cats_by_bot'}) == result
     assert telegram.await_count == 2
-    assert len(list((tmp_path / packs.GRID_DIR).iterdir())) == 1
+    assert len(list(packs.GRID_DIR.iterdir())) == 1
 
 
 @pytest.mark.parametrize('count', [111, 120, 200])
 async def test_the_grid_of_a_large_pack_shrinks_its_cells_to_fill_the_side_that_the_api_takes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, count: int
+    monkeypatch: pytest.MonkeyPatch, count: int
 ):
     stickers = tuple(sticker(i, animated=True, thumbnail=False) for i in range(count))
     monkeypatch.setitem(
         PACKS, 'big_by_bot', StickerSet('big_by_bot', 'Big', stickers, Sticker.REGULAR)
     )
-    result = await run(packs.stickers_tool(str(tmp_path), None, None), {'name': 'big_by_bot'})
+    result = await run(packs.stickers_tool(None, None), {'name': 'big_by_bot'})
     grid = Image.open(io.BytesIO(base64.b64decode(result['content'][1]['data'])))
     rows = -(-count // packs.COLUMNS)
     cell = grid.width // packs.COLUMNS - packs.GAP
@@ -200,8 +201,8 @@ class History:
                 raise ValueError(f'No message {message_id} in this chat.')
 
 
-async def test_a_note_finds_its_sticker_at_its_number_in_its_pack(tmp_path: Path):
-    tool = packs.stickers_tool(str(tmp_path), cast('ChatHistory', History()), None)
+async def test_a_note_finds_its_sticker_at_its_number_in_its_pack():
+    tool = packs.stickers_tool(cast('ChatHistory', History()), None)
     assert text(await run(tool, {'note': 'Hugs', 'sticker': 'cats_by_bot/0'})) == 'Noted.'
     assert text(await run(tool, {'note': 'crying hug', 'message_id': 1})) == 'Noted.'
     await run(tool, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
@@ -216,11 +217,9 @@ async def test_a_note_finds_its_sticker_at_its_number_in_its_pack(tmp_path: Path
     ]
 
 
-async def test_each_agent_writes_only_its_own_note_and_reads_every_note(
-    tmp_path: Path, telegram: AsyncMock
-):
+async def test_each_agent_writes_only_its_own_note_and_reads_every_note(telegram: AsyncMock):
     assert db.set_ai_agent(USER_ID, 5, '/ai', 'claw', None)
-    main, claw, guest = (packs.stickers_tool(str(tmp_path), None, a) for a in (3, 5, None))
+    main, claw, guest = (packs.stickers_tool(None, a) for a in (3, 5, None))
     # A note written before notes had authors has no author and no time.
     with db.conn:
         db.conn.execute(
@@ -255,7 +254,7 @@ async def test_each_agent_writes_only_its_own_note_and_reads_every_note(
         ],
     }
     telegram.assert_not_called()
-    assert not (tmp_path / packs.GRID_DIR).exists()
+    assert not packs.GRID_DIR.exists()
     weeping = {'agent': 'topic-3', 'at': AT, 'note': 'weeping'}
     tears = {'agent': None, 'at': AT, 'note': 'tears'}
     assert packs.place('cats_by_bot', 2, 'u2') == {
@@ -268,10 +267,8 @@ async def test_each_agent_writes_only_its_own_note_and_reads_every_note(
     assert packs.place('cats_by_bot', 2, 'u2')['notes'] == [weeping, tears]
 
 
-async def test_a_note_of_a_sticker_that_left_its_pack_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    tool = packs.stickers_tool(str(tmp_path), None, None)
+async def test_a_note_of_a_sticker_that_left_its_pack_says_so(monkeypatch: pytest.MonkeyPatch):
+    tool = packs.stickers_tool(None, None)
     await run(tool, {'note': 'hug', 'sticker': 'cats_by_bot/0'})
     await run(tool, {'note': 'dog hug', 'sticker': 'dogs_by_bot/0'})
     cats = PACKS['cats_by_bot']
@@ -306,16 +303,16 @@ async def test_a_note_of_a_sticker_that_left_its_pack_says_so(
         ({'note': 'x', 'message_id': 3}, 'No message 3'),
     ],
 )
-async def test_a_note_needs_a_sticker(tmp_path: Path, args: StickersArgs, message: str):
-    tool = packs.stickers_tool(str(tmp_path), cast('ChatHistory', History()), None)
+async def test_a_note_needs_a_sticker(args: StickersArgs, message: str):
+    tool = packs.stickers_tool(cast('ChatHistory', History()), None)
     with pytest.raises(ValueError, match=message):
         await run(tool, args)
     assert db.ai_sticker_notes('') == []
 
 
-async def test_a_note_by_a_message_needs_the_history_of_the_chat(tmp_path: Path):
+async def test_a_note_by_a_message_needs_the_history_of_the_chat():
     with pytest.raises(ValueError, match='no history'):
-        await run(packs.stickers_tool(str(tmp_path), None, None), {'note': 'x', 'message_id': 1})
+        await run(packs.stickers_tool(None, None), {'note': 'x', 'message_id': 1})
 
 
 @pytest.mark.parametrize(
@@ -327,7 +324,7 @@ async def test_a_note_by_a_message_needs_the_history_of_the_chat(tmp_path: Path)
         {'save': True},
     ],
 )
-async def test_the_tool_takes_one_use_at_a_time(tmp_path: Path, args: StickersArgs):
-    result = await run(packs.stickers_tool(str(tmp_path), None, None), args)
+async def test_the_tool_takes_one_use_at_a_time(args: StickersArgs):
+    result = await run(packs.stickers_tool(None, None), args)
     assert result['is_error']
     assert text(result).startswith('Give')
