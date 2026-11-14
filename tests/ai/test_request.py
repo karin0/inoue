@@ -1,5 +1,4 @@
 import asyncio
-import json
 
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -43,8 +42,8 @@ def linking(id: int, url: str) -> Message:
 def sent(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
     '''The requests that the tool sends to the widgets and to the pages.'''
     monkeypatch.setattr(pages.bot.bot, 'username', 'test_bot')
-    monkeypatch.setattr(widgets, 'request', widget := AsyncMock(return_value='二'))
-    monkeypatch.setattr(pages.Source, 'request', page := AsyncMock(return_value={'a': None}))
+    monkeypatch.setattr(widgets, 'request', widget := AsyncMock())
+    monkeypatch.setattr(pages.Source, 'request', page := AsyncMock())
     return widget, page
 
 
@@ -61,7 +60,7 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
     )
 
     source = 7
-    assert text(await tool.handler({'request': 'b'})) == ('"二"', False)
+    assert text(await tool.handler({'request': 'b'})) == ('Sent.', False)
     widget.assert_awaited_once_with(7, 'b')
     assert text(await tool.handler({'request': {'b': 1}})) == (
         'The `request` of a widget is a string.',
@@ -69,7 +68,7 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
     )
 
     source = pages.Source('id', '/a.html', asyncio.get_running_loop().create_future())
-    assert text(await tool.handler({'request': {'b': 1}})) == (json.dumps({'a': None}), False)
+    assert text(await tool.handler({'request': {'b': 1}})) == ('Sent.', False)
     page.assert_awaited_once_with({'b': 1})
 
 
@@ -86,13 +85,10 @@ async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_mess
     linking(53, 'https://example.com/')
     message(54, text='a')
 
-    assert text(await tool.handler({'request': 'a', 'message_id': 50})) == ('"二"', False)
+    assert text(await tool.handler({'request': 'a', 'message_id': 50})) == ('Sent.', False)
     widget.assert_awaited_once_with(50, 'a')
 
-    assert text(await tool.handler({'request': [1], 'message_id': 51})) == (
-        json.dumps({'a': None}),
-        False,
-    )
+    assert text(await tool.handler({'request': [1], 'message_id': 51})) == ('Sent.', False)
     page.assert_awaited_once_with([1])
     assert request._target(51, THREAD) == pages.Source(own, '/own.html', None)
 

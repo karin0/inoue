@@ -1,5 +1,3 @@
-import json
-
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
@@ -43,9 +41,9 @@ def request_tool(
     @tool(
         'request',
         'Send `request` to the `on_request` of the widget or the linked page in the message '
-        '`message_id`, and return the `result` that it prints. Without `message_id`, the '
-        'request goes to the widget or the page whose `notify` started the turn. `request` '
-        'is a string for a widget, or a JSON value for a page.',
+        '`message_id`. Without `message_id`, the request goes to the widget or the page whose '
+        '`notify` started the turn. `request` is a string for a widget, or a JSON value for a '
+        'page.',
         RequestArgs,
     )
     async def request(args: RequestArgs) -> ToolResult:
@@ -56,12 +54,12 @@ def request_tool(
             return error(f'Message {message_id} has no widget and links no page.')
         match target, args['request']:
             case int(widget), str(text):
-                result = await widgets.request(widget, text)
+                await widgets.request(widget, text)
             case int(), _:
                 return error('The `request` of a widget is a string.')
             case Source() as page, query:
-                result = await page.request(query)
+                await page.request(query)
         log.info('request: %s', args)
-        return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}]}
+        return {'content': [{'type': 'text', 'text': 'Sent.'}]}
 
     return request

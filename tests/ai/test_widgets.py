@@ -195,9 +195,9 @@ async def test_the_edit_tool_replaces_the_chat_data_after_a_running_request(requ
 async def test_a_request_of_the_agent_writes_the_chat_data_and_starts_no_turn(
     requests: AsyncMock,
 ):
-    assert await widgets.request(WIDGET, 'a') == 'a:1'
+    await widgets.request(WIDGET, 'a')
     # The second request of the counter notifies.
-    assert await widgets.request(WIDGET, 'b') == 'b:2'
+    await widgets.request(WIDGET, 'b')
     assert calls(requests) == [edit('1'), edit('2')]
     with pytest.raises(ValueError, match='takes no requests'):
         await widgets.request(WIDGET + 1, 'a')

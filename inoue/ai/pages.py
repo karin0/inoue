@@ -210,9 +210,9 @@ class Source:
     path: str
     response: asyncio.Future[object] | None
 
-    async def request(self, query: object) -> object:
-        '''The `result` of the `on_request` of the page for `query`, which the
-        turn sends and the response that still waits takes.'''
+    async def request(self, query: object):
+        '''Sends `query` of the turn to the `on_request` of the page, whose
+        `result` the response that still waits takes.'''
         page = db.ai_page(self.id)
         # The bot keeps the row of every published page.
         assert page is not None
@@ -222,7 +222,6 @@ class Source:
             result, _ = await _answer(on_request, query, preview=False)
         if self.response is not None and not self.response.done():
             self.response.set_result(result)
-        return result
 
 
 async def _request(turn: Turn, request: web.Request) -> web.Response:

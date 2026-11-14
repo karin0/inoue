@@ -272,11 +272,10 @@ async def test_the_first_request_of_a_turn_answers_the_request_that_waits_for_it
     handler.write_text(f'#!{sys.executable}\n{WAITER}')
     ended = asyncio.Event()
     requested = asyncio.Event()
-    results: list[object] = []
 
     async def turn(source: pages.Source):
-        results.append(await source.request('answer'))
-        results.append(await source.request('wait'))
+        await source.request('answer')
+        await source.request('wait')
         requested.set()
         await ended.wait()
 
@@ -285,7 +284,7 @@ async def test_the_first_request_of_a_turn_answers_the_request_that_waits_for_it
         async with asyncio.timeout(5):
             await requested.wait()
         # A request of a turn starts no turn.
-        assert (results, len(started)) == (['answer', 1], 1)
+        assert len(started) == 1
         ended.set()
 
 
@@ -293,8 +292,10 @@ async def test_a_request_of_a_turn_fails_with_the_stderr_of_the_file(
     page: tuple[str, Path, Path],
 ):
     id, html, handler = page
-    source = pages.Source(id, str(html), None)
-    assert await source.request('a') == {'request': 'a', 'count': 1}
+    response = asyncio.get_running_loop().create_future()
+    source = pages.Source(id, str(html), response)
+    await source.request('a')
+    assert response.result() == {'request': 'a', 'count': 1}
     handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
     with pytest.raises(ValueError, match='boom'):
         await source.request('a')

@@ -84,14 +84,13 @@ async def answer(query: object) -> tuple[Message, str] | None:
     return None if (text := output.get('notify')) is None else (m, text)
 
 
-async def request(message_id: int, text: str) -> str | None:
-    '''The `result` of the `on_request` of the widget of a message for the
-    request `text` of its agent, whose `data` becomes the chat data.'''
+async def request(message_id: int, text: str):
+    '''Sends the request `text` of its agent to the `on_request` of the widget
+    of a message, whose `data` becomes the chat data.'''
     async with _lock:
         if (on_request := db.ai_widget(USER_ID, message_id)) is None:
             raise ValueError('This widget takes no requests.')
-        _, output = await _run(message_id, on_request, text)
-    return output.get('result')
+        await _run(message_id, on_request, text)
 
 
 async def _run(message_id: int, on_request: str, request: str) -> tuple[Message, dict[str, str]]:
