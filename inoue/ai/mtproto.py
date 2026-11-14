@@ -360,7 +360,7 @@ class Mtproto:
         '''Show the photo or the document of the link preview of `url` as the
         media tool shows a file, and save it at `save` with its extension.'''
         if (w := await self.web_page(url)) is None or (doc := _page_file(w)) is None:
-            return error('The message has no media.')
+            return error('The preview of the link has no media.')
         f = File(doc)
 
         async def download() -> bytes:

@@ -955,6 +955,37 @@ async def test_the_media_tool_shows_the_media_of_the_link_preview_of_a_text(
     page_media.assert_awaited_once_with('https://a.co/xy', 2, None)
 
 
+async def test_the_media_tool_takes_a_link_in_place_of_a_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'username', 'the_bot')
+    file = tmp_path / 'page.html'
+    file.write_text('<body style="background: #ff0000">')
+    link = f'https://t.me/the_bot?startapp={db.set_ai_page("linked", 0, str(file), None)}'
+    page_media = AsyncMock(return_value=(shown := {'content': []}))
+    monkeypatch.setattr(Mtproto, 'page_media', page_media)
+    reader = object.__new__(Mtproto)
+    server = history.Record(USER_ID, 0, reader).tools(str(tmp_path), AsyncMock(), lambda: 3)
+    media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
+
+    content = (await media.handler({'link': link, 'save': True}))['content']
+    assert content[1] == {'type': 'text', 'text': screenshot.PAGE_SCREENSHOT}
+    [saved] = (tmp_path / 'media').iterdir()
+    with Image.open(saved) as im:
+        assert im.convert('RGB').getpixel((0, 0)) == (255, 0, 0)
+    page_media.assert_not_awaited()
+
+    assert await media.handler({'link': 'https://a.co/xy', 'frames': 2}) is shown
+    page_media.assert_awaited_once_with('https://a.co/xy', 2, None)
+    for args in ({}, {'frames': 2}, {'message_id': 3, 'link': link}):
+        result = await media.handler(args)
+        assert result['content'][0]['text'] == 'Give one of `message_id` and `link`.'
+
+    plain = tools(cwd=str(tmp_path))['media']
+    result = await plain.handler({'link': 'https://a.co/xy'})
+    assert result['content'][0]['text'] == 'The preview of the link has no media.'
+
+
 async def test_the_media_tool_fails_on_a_text_without_a_link():
     receive(message(3, 'hi'))
     reader = object.__new__(Mtproto)

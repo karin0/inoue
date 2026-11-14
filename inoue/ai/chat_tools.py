@@ -66,14 +66,20 @@ TOOLS = tuple(
     )
 )
 
-MEDIA_DESCRIPTION = (
-    'Show the media of a message or of its link preview by `message_id`: an image or a text '
-    'file as it is; a widget, or a page of the Mini App, as a screenshot; and other media as '
-    'their thumbnails. With '
-    f'`frames`, from 1 to {MAX_FRAMES}, show that many frames of a video, an animation or an '
-    'animated sticker instead, evenly spaced over its duration in one grid image. With `save`, '
-    'also save the file on the host and return its path.'
-)
+
+def media_description(source: str) -> str:
+    '''The description of a media tool that shows the media of `source`.'''
+    return (
+        f'Show the media of {source}: an image or a text file as it is; a widget, or a page of '
+        'the Mini App, as a screenshot; and other media as their thumbnails. With `frames`, '
+        f'from 1 to {MAX_FRAMES}, show that many frames of a video, an animation or an animated '
+        'sticker instead, evenly spaced over its duration in one grid image. With `save`, also '
+        'save the file on the host and return its path.'
+    )
+
+
+MESSAGE_MEDIA = 'a message or of its link preview by `message_id`'
+MEDIA_DESCRIPTION = media_description(MESSAGE_MEDIA)
 
 type ToolResult = dict[str, Any]
 type Fields = dict[str, object]

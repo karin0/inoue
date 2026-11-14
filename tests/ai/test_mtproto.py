@@ -387,7 +387,7 @@ async def test_the_media_of_a_link_preview_is_shown_and_saved(
 async def test_a_link_preview_without_a_photo_has_no_media():
     reader, _ = previewer(WebPage(1, 'https://a.example', 'a.example', 0, title='A'))
     assert await reader.page_media('https://a.example', None, None) == {
-        'content': [{'type': 'text', 'text': 'The message has no media.'}],
+        'content': [{'type': 'text', 'text': 'The preview of the link has no media.'}],
         'is_error': True,
     }
 

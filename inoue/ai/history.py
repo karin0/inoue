@@ -6,10 +6,11 @@ messages on its own, so the ids that `USER_ID` sees over MTProto differ from the
 bot's. inoue records every message of that chat as the bot sees it, and the
 tools of a session there read the record, whose ids are the bot's.'''
 
+import hashlib
 import json
 
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import tool
 from telegram import (
@@ -42,12 +43,11 @@ from . import packs, pages
 from .agents import agent_id, agent_name, agent_of
 from .chat_tools import (
     HISTORY_LIMIT,
-    MEDIA_DESCRIPTION,
+    MESSAGE_MEDIA,
     MISSED_LIMIT,
     SAVE_DIR,
     ChatArgs,
     Fields,
-    MediaArgs,
     Tool,
     ToolResult,
     alone,
@@ -56,6 +56,7 @@ from .chat_tools import (
     image,
     listing,
     media,
+    media_description,
     named,
     raw,
     saved,
@@ -255,6 +256,16 @@ def _dict(v: object) -> object:
             return v
 
 
+class LinkMediaArgs(TypedDict):
+    message_id: NotRequired[int]
+    link: NotRequired[str]
+    frames: NotRequired[int]
+    save: NotRequired[bool]
+
+
+LINK_MEDIA_DESCRIPTION = media_description(f'{MESSAGE_MEDIA}, or of the preview of a `link`')
+
+
 def _screenshot(png: bytes, text: str, save: Path | None) -> ToolResult:
     '''Shows the screenshot `png` that `text` describes, saved beside `save`
     unless it is None.'''
@@ -412,13 +423,20 @@ class Record:
             )
             return {'content': [await listing(await _entries(rows), known)]}
 
-        @tool('media', MEDIA_DESCRIPTION, MediaArgs)
-        async def media(args: MediaArgs) -> ToolResult:
-            m = self._message(args['message_id'])
-            save = save_dir / f'{self.chat_id}_{m.message_id}' if args.get('save') else None
+        @tool('media', LINK_MEDIA_DESCRIPTION, LinkMediaArgs)
+        async def media(args: LinkMediaArgs) -> ToolResult:
+            match args:
+                case {'message_id': int(id)} if 'link' not in args:
+                    m, name = self._message(id), str(id)
+                    url = link(m)
+                case {'link': str(url)} if 'message_id' not in args:
+                    m, name = None, hashlib.sha256(url.encode()).hexdigest()[:16]
+                case _:
+                    return error('Give one of `message_id` and `link`.')
+            save = save_dir / f'{self.chat_id}_{name}' if args.get('save') else None
             if save is not None:
                 save_dir.mkdir(exist_ok=True)
-            if (w := m.api_kwargs.get('widget')) is not None:
+            if m is not None and (w := m.api_kwargs.get('widget')) is not None:
                 if args.get('frames') is not None:
                     return error('A widget has no frames.')
                 # The send tool puts a caption below the widget, and the app
@@ -426,8 +444,8 @@ class Record:
                 time = None if m.caption else f'{m.date.astimezone():%H:%M}'
                 png = await screenshot(w['html'], w.get('chat_data'), time)
                 return _screenshot(png, SCREENSHOT, save)
-            if (a := attachment(m)) is None:
-                if (url := link(m)) is None:
+            if (a := None if m is None else attachment(m)) is None:
+                if url is None:
                     return error('The message has no media.')
                 if (path := pages.linked(url)) is not None:
                     if args.get('frames') is not None:
@@ -439,7 +457,7 @@ class Record:
                     png = await page_screenshot(pages.LOADER, html)
                     return _screenshot(png, PAGE_SCREENSHOT, save)
                 if self.mtproto is None:
-                    return error('The message has no media.')
+                    return error('The preview of the link has no media.')
                 return await self.mtproto.page_media(url, args.get('frames'), save)
             kind, f = a
             thumb = None if isinstance(f, PhotoSize | Voice) else f.thumbnail
