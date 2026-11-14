@@ -167,7 +167,9 @@ Each text that Claude writes in a turn, before or after a tool call, and each
 media that it sends goes out at once as a reply of its own to the message of the
 turn, or to the message whose id a leading `[[reply_to:<id>]]` of a text gives,
 while a status message above them names the running tool, or the step of a
-compaction, until the turn ends and shows each text while Claude writes it. A text
+compaction, until the turn ends and shows each text while Claude writes it. In
+the private chat, the thinking of Claude that arrives with text goes out the
+same way. A text
 that fails with a flood wait or a network error is sent again, which may post it
 twice, and the turn goes on without a text that Telegram refuses. The answer to a
 guest message is one inline message, which joins the replies and carries at most

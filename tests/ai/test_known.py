@@ -60,13 +60,14 @@ def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
                 ]
             ),
         ),
-        ('assistant', answer('A')),
+        ('assistant', [{'type': 'thinking', 'thinking': 'T', 'signature': 's'}, *answer('A')]),
     )
     return Known.read(SESSION, str(tmp_path))
 
 
 def test_an_answer_of_the_bot_refers_to_the_message_it_answered(known: Known):
     assert known.fold({'id': 11, 'from': BOT, 'text': 'A'}) == {'id': 11, 'answer_to': 10}
+    assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12, 'answer_to': 10}
 
 
 def test_a_message_that_a_prompt_or_a_tool_result_held_appears_as_its_id(known: Known):
@@ -219,7 +220,10 @@ def turns(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         ('assistant', answer('A')),
         ('user', prompt(event='wake', date='d', turns_left=9)),
         ('user', tool_result([{'id': 5, 'from': ALICE, 'text': 'hi'}])),
-        ('assistant', answer('[[reply_to:5]] W')),
+        (
+            'assistant',
+            [{'type': 'thinking', 'thinking': 'T', 'signature': 's'}, *answer('[[reply_to:5]] W')],
+        ),
         ('user', prompt(message={'id': 7, 'text': 'b'})),
         ('assistant', answer('B')),
     )
@@ -231,6 +235,7 @@ def test_a_rewind_drops_the_turn_of_a_prompt_from_the_first_message_on(turns: li
 
 def test_a_rewind_drops_the_turn_that_wrote_an_answer_it_removes(turns: list):
     assert rewind_point(turns, 6, {6: 'W'}, {'W'}, 7) == Rewind(turns[1].uuid, 1)
+    assert rewind_point(turns, 6, {6: 'T'}, {'T'}, 7) == Rewind(turns[1].uuid, 1)
 
 
 def test_a_rewind_drops_the_turn_whose_tool_result_held_a_message_it_removes(turns: list):

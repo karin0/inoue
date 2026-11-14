@@ -28,6 +28,7 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
+    ThinkingBlock,
     ToolUseBlock,
     create_sdk_mcp_server,
     fork_session,
@@ -498,7 +499,8 @@ class Origin:
 
 class Reply:
     '''The messages of one turn in a chat or topic. Each text that Claude writes
-    and each media that it sends goes out at once. In a turn that answers a
+    and each media that it sends goes out at once, and so does the thinking that
+    arrives with text in the private chat of `USER_ID`. In a turn that answers a
     message, they reply to it, and until the turn ends, a status message above
     them shows the tool the turn runs, the time it has taken, the size of the
     context, and the share of the first API call that the prompt cache held. The
@@ -586,8 +588,13 @@ class Reply:
             )
             self._context = tokens, cached
         for b in event.content:
+            # `known` reads the same blocks from the transcript as the answers,
+            # so a kind of block that goes out here is added to `known._said`.
             match b:
                 case TextBlock(text=text) if text.strip():
+                    await self._say(text)
+                # Thinking may hold what the other chats must not show.
+                case ThinkingBlock(thinking=text) if text.strip() and self._chat_id == USER_ID:
                     await self._say(text)
                 case ToolUseBlock(name=name, input=args):
                     if (

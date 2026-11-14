@@ -28,6 +28,7 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
+    ThinkingBlock,
     ToolUseBlock,
 )
 from mcp import Client
@@ -2805,6 +2806,16 @@ async def test_a_silent_text_stays_out_of_the_chat(posts: AsyncMock):
     assert [c.args for c in posts.call_args_list] == [(USER_ID, 'hi')]
     rs, reply = previewing()
     await reply.see(AssistantMessage([TextBlock('[[silent]]')], 'model'))
+    assert rs.replies == []
+
+
+async def test_thinking_with_text_goes_out_only_in_the_private_chat(posts: AsyncMock):
+    thinking = AssistantMessage([ThinkingBlock('', 's'), ThinkingBlock('hm', 's')], 'model')
+    reply = ai.Reply(USER_ID, 0, None)
+    await reply.see(thinking)
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'hm')]
+    rs, reply = previewing()
+    await reply.see(thinking)
     assert rs.replies == []
 
 

@@ -27,6 +27,15 @@ def head(text: str) -> str:
     return text.strip()[:256]
 
 
+def _said(block: Mapping[str, object]) -> str | None:
+    '''The text that a block of an assistant message sent to the chat, where
+    the thinking with text goes out like a text.'''
+    match block:
+        case {'type': 'text', 'text': str(text)} | {'type': 'thinking', 'thinking': str(text)}:
+            return text
+    return None
+
+
 def _added(session_id: str, cwd: str) -> dict[str, list[SessionMessage]]:
     '''The context that the hooks of a session added, as user messages by the id
     of the message that each follows in the transcript.'''
@@ -115,9 +124,8 @@ class Known:
         for m in read(session_id, cwd):
             content = m.message['content']
             if m.type == 'assistant':
-                for b in content:
-                    if b['type'] == 'text' and answering:
-                        answers[b['text']] = answered
+                if answering:
+                    answers.update((text, answered) for b in content if (text := _said(b)))
                 continue
             for o in _objects(content):
                 if not isinstance(o, dict):
@@ -243,7 +251,7 @@ def rewind_point(
     for i, m in enumerate(entries):
         content = m.message['content']
         if m.type == 'assistant':
-            if any(b['type'] == 'text' and head(b['text']) in answers for b in content):
+            if any((text := _said(b)) and head(text) in answers for b in content):
                 hit = i
         else:
             for o in _objects(content):
