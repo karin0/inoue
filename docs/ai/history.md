@@ -20,6 +20,12 @@ misses the messages of a downtime longer than a day, for which Telegram keeps no
 updates, and a message that the bot copies, since `copyMessage` returns only the
 id of the copy.
 
+Telegram returns a rich message as blocks alone, so the request layer adds the
+markdown or the HTML of the call to the message that it records. The tools show
+that source for a rich message whose record holds it, and the blocks of every
+other one. A query matches the text of the blocks, which every rich message
+has.
+
 ## Removed messages
 
 `/rewind`, sent in reply to a message, removes that message and every later one

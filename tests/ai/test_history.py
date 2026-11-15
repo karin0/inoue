@@ -7,14 +7,17 @@ import sys
 
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from claude_agent_sdk import create_sdk_mcp_server
 from PIL import Image, ImageColor
+from ptbcontrib.aiohttp_request import AiohttpRequest
 from telegram import Dice, Message, Sticker, StickerSet
 from telegram.error import BadRequest
+from telegram.request import RequestData
+from telegram.request._requestparameter import RequestParameter
 from telethon.tl.types import InputPeerUser
 
 from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
@@ -102,8 +105,15 @@ def receive(*messages: dict[str, object]):
         history.record(Message.de_json(m, None))
 
 
-def respond(result: object) -> dict[str, object]:
-    return Request.parse_json_payload(json.dumps({'ok': True, 'result': result}).encode())
+async def call(payload: bytes, code: int = 200, **parameters: object) -> object:
+    '''Makes a call with `parameters` that Telegram answers with `payload`.'''
+    data = RequestData([RequestParameter(k, v, None) for k, v in parameters.items()])
+    with patch.object(AiohttpRequest, 'do_request', AsyncMock(return_value=(code, payload))):
+        return await Request.__new__(Request).post('https://api.test/x', data)
+
+
+async def respond(result: object, **parameters: object):
+    await call(json.dumps({'ok': True, 'result': result}).encode(), 200, **parameters)
 
 
 def tools(
@@ -139,7 +149,7 @@ async def read(args: dict[str, object], **kwargs: Any) -> list[dict[str, object]
 
 async def test_the_record_keeps_what_the_owner_and_the_bot_send_in_their_private_chat():
     receive(message(1, 'hi'))
-    respond(message(2, 'hello', sender=BOT, reply_to_message=message(1, 'hi')))
+    await respond(message(2, 'hello', sender=BOT, reply_to_message=message(1, 'hi')))
     assert await read({}) == [
         {
             'id': 1,
@@ -165,12 +175,12 @@ async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic():
 
 async def test_an_edit_replaces_the_recorded_message():
     receive(message(1, 'hi'))
-    respond(message(1, 'hi again', edit_date=1_762_229_500))
+    await respond(message(1, 'hi again', edit_date=1_762_229_500))
     assert [m['text'] for m in await read({})] == ['hi again']
 
 
 async def test_the_record_keeps_every_message_of_an_album():
-    respond([message(1, sender=BOT, caption='a'), message(2, sender=BOT)])
+    await respond([message(1, sender=BOT, caption='a'), message(2, sender=BOT)])
     assert [m['id'] for m in await read({})] == [1, 2]
 
 
@@ -182,15 +192,27 @@ async def test_the_record_keeps_every_message_of_an_album():
         message(1, 'elsewhere', chat_id=USER_ID + 1),
     ],
 )
-def test_the_record_leaves_out_other_chats_and_other_results(result: object):
-    respond(result)
+async def test_the_record_leaves_out_other_chats_and_other_results(result: object):
+    await respond(result)
     receive(message(2, 'elsewhere', chat_id=-100))
     assert db.conn.execute('SELECT COUNT(*) FROM Message;').fetchone() == (0,)
 
 
-def test_a_failed_call_parses_as_usual():
-    data = Request.parse_json_payload(b'{"ok": false, "error_code": 400, "description": "x"}')
-    assert data['description'] == 'x'
+async def test_a_failed_call_raises_as_usual():
+    with pytest.raises(BadRequest, match='x'):
+        await call(b'{"ok": false, "error_code": 400, "description": "x"}', 400)
+
+
+async def test_a_download_returns_its_bytes():
+    with patch.object(AiohttpRequest, 'do_request', AsyncMock(return_value=(200, b'\x89PNG'))):
+        assert await Request.__new__(Request).retrieve('https://api.test/file') == b'\x89PNG'
+
+
+async def test_a_failure_to_record_a_message_raises_as_itself(monkeypatch: pytest.MonkeyPatch):
+    # A network error would send the message again.
+    monkeypatch.setattr('inoue.ai.record', MagicMock(side_effect=RuntimeError('disk')))
+    with pytest.raises(RuntimeError, match='disk'):
+        await respond(message(1, 'hi', sender=BOT))
 
 
 async def test_the_chat_tool_reads_the_current_topic_before_an_id():
@@ -206,7 +228,7 @@ async def test_the_chat_tool_reads_the_current_topic_before_an_id():
 
 async def test_the_chat_tool_reads_up_to_the_message_that_the_turn_answers():
     receive(message(1, 'hi'), message(2, 'question'))
-    respond(message(3, '…', sender=BOT))
+    await respond(message(3, '…', sender=BOT))
     receive(message(4, 'more'))
     assert [m['id'] for m in await read({}, latest=2)] == [1, 2]
     assert [m['id'] for m in await read({'before_id': 4}, latest=2)] == [1, 2]
@@ -214,8 +236,8 @@ async def test_the_chat_tool_reads_up_to_the_message_that_the_turn_answers():
 
 
 async def test_the_record_forgets_a_deleted_message(monkeypatch: pytest.MonkeyPatch):
-    respond(message(1, '…', sender=BOT))
-    respond(message(2, 'answer', sender=BOT))
+    await respond(message(1, '…', sender=BOT))
+    await respond(message(2, 'answer', sender=BOT))
     bot = MagicMock(delete_message=AsyncMock(return_value=True))
     monkeypatch.setattr(message_responder, 'bot', bot)
     assert await MessageEditHandle(USER_ID, 1).delete()
@@ -817,14 +839,51 @@ async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author():
         await profile.handler({'message_id': 3})
 
 
-async def test_the_history_keeps_a_rich_message_that_the_bot_sent():
-    rich = {'blocks': [{'type': 'paragraph', 'text': 'Hi'}]}
-    respond(message(2, sender=BOT, rich_message=rich))
-    assert [e.get('rich') for e in await read({})] == [rich]
+RICH = {'blocks': [{'type': 'paragraph', 'text': ['A ', {'type': 'bold', 'text': 'Cat'}]}]}
+
+
+@pytest.mark.parametrize('source', ['markdown', 'html'])
+async def test_the_history_keeps_a_rich_message_as_the_bot_wrote_it(source: str):
+    await respond(message(2, sender=BOT, rich_message=RICH), rich_message={source: 'A **Cat**'})
+    assert [e.get('rich') for e in await read({})] == [{source: 'A **Cat**'}]
+
+
+async def test_an_edit_replaces_the_source_of_a_rich_message():
+    await respond(message(2, sender=BOT, rich_message=RICH), rich_message={'markdown': 'a'})
+    await respond(message(2, sender=BOT, rich_message=RICH), rich_message={'markdown': 'b'})
+    assert [e.get('rich') for e in await read({})] == [{'markdown': 'b'}]
+
+
+async def test_an_edit_of_the_buttons_keeps_the_source_of_a_rich_message():
+    await respond(message(2, sender=BOT, rich_message=RICH), rich_message={'markdown': 'a'})
+    await respond(message(2, sender=BOT, rich_message=RICH), reply_markup={'inline_keyboard': []})
+    assert [e.get('rich') for e in await read({})] == [{'markdown': 'a'}]
+
+
+async def test_the_record_keeps_the_blocks_that_telegram_returned():
+    await respond(message(2, sender=BOT, rich_message=RICH), rich_message={'blocks': []})
+    assert [e.get('rich') for e in await read({})] == [RICH]
+
+
+async def test_a_rich_message_without_its_source_reads_as_its_blocks():
+    receive(message(2, rich_message=RICH))
+    assert [e.get('rich') for e in await read({})] == [RICH]
+
+
+async def test_a_copy_of_a_rich_message_reads_as_the_bot_wrote_it():
+    await respond(message(2, sender=BOT, rich_message=RICH), rich_message={'markdown': 'A **Cat**'})
+    copy = Message.de_json(message(2, sender=BOT, rich_message=RICH), None)
+    assert history.describe(copy, '', {})['rich'] == {'markdown': 'A **Cat**'}
+
+
+async def test_the_chat_tool_finds_the_text_of_a_rich_message_across_its_formatting():
+    receive(message(1, 'dog'), message(2, rich_message=RICH))
+    assert [m['id'] for m in await read({'query': 'a cat'})] == [2]
+    assert await read({'query': 'bold'}) == []
 
 
 async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Path):
-    respond(m := message(2, sender=BOT, sticker=STICKER))
+    await respond(m := message(2, sender=BOT, sticker=STICKER))
     (tmp_path / 'a.webp').write_bytes(b'webp')
     deliver = AsyncMock(return_value=Message.de_json(m, None))
     tool = send_tool(

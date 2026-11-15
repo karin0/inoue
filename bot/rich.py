@@ -2,6 +2,26 @@ from telegram import InlineKeyboardMarkup, InputMessageContent, Message, ReplyPa
 
 from .app import bot
 
+_TEXTS = ('summary', 'text', 'expression', 'alternative_text', 'button', 'credit', 'caption')
+_BLOCKS = ('blocks', 'items', 'buttons')
+
+
+def rich_text(rich: object) -> str:
+    '''The text of `rich`, a rich message or a part of one as the Bot API
+    returns it, without its formatting and with a line for each block.'''
+    match rich:
+        case str():
+            return rich
+        case list():
+            return ''.join(map(rich_text, rich))
+        case dict():
+            text = ''.join(rich_text(rich[k]) for k in _TEXTS if k in rich)
+            lines = [rich_text(x) for k in _BLOCKS for x in rich.get(k, ())]
+            rows = [' '.join(map(rich_text, row)) for row in rich.get('cells', ())]
+            return '\n'.join([*([text] if text else ()), *lines, *rows])
+        case _:
+            return ''
+
 
 def _body(text: str, html: bool) -> dict[str, str]:
     return {'html' if html else 'markdown': text}

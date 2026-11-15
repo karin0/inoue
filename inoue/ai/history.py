@@ -34,7 +34,7 @@ from telegram import (
 )
 from telegram.constants import MessageType
 
-from bot import StickerPayload, bot, download
+from bot import RICH_SOURCES, StickerPayload, bot, download
 from bot.payload import ALL_PAYLOAD
 from inoue.db import db
 from inoue.env import USER_ID
@@ -240,11 +240,27 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     # python-telegram-bot lacks `rich_message` of Bot API 10.1 and `widget` of
     # 10.4.
     if (rich := m.api_kwargs.get('rich_message')) is not None:
-        fields['rich'] = raw(rich)
+        rich = _sourced(m, rich)
+        # The blocks repeat what the source shows.
+        fields['rich'] = raw({k: rich[k] for k in RICH_SOURCES if k in rich} or rich)
     if (widget := m.api_kwargs.get('widget')) is not None:
         # The HTML of a widget draws its chat data, which holds what it shows.
         fields['widget'] = raw({'data': widget['chat_data']} if 'chat_data' in widget else {})
     return fields
+
+
+def _sourced(m: Message, rich: Fields) -> Fields:
+    '''`rich`, the rich message of `m`, with the source that the record of `m`
+    holds. Telegram returns a rich message without it, as in the message that
+    another one replies to and after an edit of the buttons alone.'''
+    if (
+        any(k in rich for k in RICH_SOURCES)
+        or m.chat_id != USER_ID
+        or (kept := recorded(m.message_id)) is None
+    ):
+        return rich
+    old = kept.api_kwargs.get('rich_message', {})
+    return rich | {k: old[k] for k in RICH_SOURCES if k in old}
 
 
 def _dict(v: object) -> object:
@@ -304,7 +320,10 @@ def reply(m: Message) -> Message | None:
 
 def record(m: Message):
     if m.chat.id == USER_ID:
-        db.save_message(m.chat.id, m.message_id, thread(m), m.to_json())
+        data = m.to_dict()
+        if (rich := data.get('rich_message')) is not None:
+            data['rich_message'] = _sourced(m, rich)
+        db.save_message(m.chat.id, m.message_id, thread(m), json.dumps(data))
 
 
 def forget(chat_id: int, message_id: int):

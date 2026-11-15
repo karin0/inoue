@@ -21,8 +21,9 @@ from .payload import (
     VoicePayload,
     download,
 )
+from .request import RICH_SOURCES
 from .responder import EditHandle, Responder
-from .rich import send_rich
+from .rich import rich_text, send_rich
 from .tasks import create_task
 from .text import escape, html_escape, shorten, truncate_text
 from .widget import answer_widget_query, edit_widget_data, effective_sender, send_widget
@@ -37,6 +38,8 @@ __all__ = [
     'create_task',
     'Responder',
     'send_rich',
+    'rich_text',
+    'RICH_SOURCES',
     'send_widget',
     'edit_widget_data',
     'answer_widget_query',

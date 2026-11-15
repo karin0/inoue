@@ -5,6 +5,8 @@ import logging
 from sqlite3 import IntegrityError, connect
 from typing import TYPE_CHECKING
 
+from bot import rich_text
+
 from .env import DB_FILE
 
 if TYPE_CHECKING:
@@ -13,12 +15,17 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _rich_text(rich: str | None) -> str | None:
+    return None if rich is None else rich_text(json.loads(rich))
+
+
 class DataStore:
     __slots__ = ('conn',)
 
     def __init__(self):
         self.conn = connect(DB_FILE, autocommit=False)
         atexit.register(self.conn.close)
+        self.conn.create_function('rich_text', 1, _rich_text, deterministic=True)
 
         with self.conn:
             self.conn.executescript('''CREATE TABLE IF NOT EXISTS Doc (
@@ -791,14 +798,20 @@ class DataStore:
         sender_id: int | None = None,
     ) -> list[str]:
         '''The latest `limit` messages of the thread between the two ids, whose
-        text or caption contains `query`, ignoring the case of ASCII letters, and
-        whose sender is `sender_id`, newest first.'''
+        text, caption or rich message contains `query`, ignoring the case of
+        ASCII letters, and whose sender is `sender_id`, newest first.'''
         cursor = self.conn.execute(
             '''SELECT data FROM Message
                WHERE chat_id = :chat AND thread_id = :thread AND message_id > :after
                AND (:before IS NULL OR message_id < :before)
                AND (:query IS NULL OR instr(
-                   lower(coalesce(data ->> '$.text', data ->> '$.caption', '')), lower(:query)
+                   lower(coalesce(
+                       data ->> '$.text',
+                       data ->> '$.caption',
+                       rich_text(data -> '$.rich_message'),
+                       ''
+                   )),
+                   lower(:query)
                ))
                AND (:sender IS NULL OR data ->> '$.from.id' = :sender)
                ORDER BY message_id DESC LIMIT :limit;''',
