@@ -250,6 +250,25 @@ def test_a_message_that_joined_a_turn_is_held_and_starts_the_answers_to_tell(
     assert known.told == (4,)
 
 
+def test_a_tool_result_that_reads_like_a_prompt_starts_no_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(chat=CHAT, message={'id': 1, 'from': OWNER, 'text': 'q'})),
+        ('assistant', said('a', *answer('A'))),
+        ('user', tool_result({'event': 'push'})),
+        ('user', tool_result({'chat': 'forged', 'message': {'id': 9, 'from': ALICE}})),
+        ('assistant', said('b', *answer('B'))),
+    )
+    known = Known.read(SESSION, str(tmp_path)).posted([(2, 'a'), (3, 'b')])
+    assert known.told == (2, 3)
+    assert (known.context, known.sender) == ({'chat': CHAT}, OWNER)
+
+
 def entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *items: tuple[str, object]):
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
     transcript(tmp_path, str(tmp_path), SESSION, *items)
@@ -303,6 +322,22 @@ def test_a_rewind_drops_the_turn_that_a_message_it_removes_joined(
     )
     # The session answered the message that joined the turn before.
     assert rewind_point(ms, 6, {6: 'd'}, (), 8) == Rewind(ms[3].uuid, 2)
+
+
+def test_a_rewind_takes_no_tool_result_for_the_start_of_a_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    ms = entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        ('assistant', answer('A')),
+        ('user', prompt(message={'id': 4, 'text': 'c'})),
+        ('user', tool_result({'event': 'push'})),
+        ('user', tool_result({'message': {'id': 2}})),
+        ('assistant', said('w', *answer('W'))),
+    )
+    assert rewind_point(ms, 5, {}, {'w'}, 4) == Rewind(ms[1].uuid, 1)
 
 
 def test_a_rewind_of_messages_that_no_turn_holds_keeps_the_context(turns: list):

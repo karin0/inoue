@@ -141,8 +141,8 @@ class Known:
                     answers.append(m.message['id'])
                     recent.append(m.message['id'])
                 continue
-            for o in _objects(content):
-                if not isinstance(o, dict):
+            for o, prompted in _objects(content):
+                if not prompted or not isinstance(o, dict):
                     pass
                 elif isinstance(prompt := o.get('message'), dict):
                     hold(o, prompt)
@@ -191,23 +191,24 @@ class Known:
         return sender.get('role') == 'bot' and 'agent' not in sender
 
 
-def _objects(content: str | list[dict]) -> Iterator[object]:
-    '''The JSON values of the prompts and the tool results that inoue wrote in
-    a user message of the transcript.'''
+def _objects(content: str | list[dict]) -> Iterator[tuple[object, bool]]:
+    '''The JSON values that inoue wrote in a user message of the transcript,
+    and whether each is a prompt, which starts a turn or joins one, or else a
+    tool result, which may hold any JSON.'''
     if isinstance(content, str):
-        texts = [content]
+        texts = [(content, True)]
     else:
-        texts = [b['text'] for b in content if b['type'] == 'text']
+        texts = [(b['text'], True) for b in content if b['type'] == 'text']
         for b in content:
             if b['type'] == 'tool_result' and isinstance(c := b.get('content'), list):
-                texts += (x['text'] for x in c if x['type'] == 'text')
-    for t in texts:
+                texts += ((x['text'], False) for x in c if x['type'] == 'text')
+    for t, prompted in texts:
         try:
             o = json.loads(t)
         # The CLI's own texts, such as a summary of the context, are no JSON.
         except ValueError:
             continue
-        yield o
+        yield o, prompted
 
 
 def _joined(o: object) -> list[dict]:
@@ -277,8 +278,10 @@ def rewind_point(
             if m.message['id'] in answers:
                 hit = i
         else:
-            for o in _objects(content):
+            for o, prompted in _objects(content):
                 match o:
+                    case _ if not prompted:
+                        pass
                     case {'message': {'id': int() as id}}:
                         turns.append((i, id))
                         if id >= first:
