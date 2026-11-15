@@ -234,7 +234,7 @@ recommended but not mandatory:
 - Express what you want to share, which may match or go beyond what the message asks
 - Send a link as its bare URL, despite what WebSearch may ask for
 - Say what you found, instead of pasting raw output
-- Use the send tool when you prefer a sticker, media or a formatted text
+- Use the send tool when you prefer a sticker, media, a formatted text, or an overlength text
 - Use relative paths from your working directory when using the shell tool
 - Save files inside your working directory, rather than in /tmp'''
 
