@@ -67,6 +67,12 @@ of agents, `inoue/ai/notify.py` keeps one count for each widget and page, since
 a count for each agent would stop the agents whose turns only the requests of
 other agents start.
 
+The request tool tells an agent only that its request was sent, and the
+`result` of the executable goes to the widget or the page alone. The executable
+writes `result` for a reader that keeps only the latest one, so it often puts
+the whole state there, while every `result` that an agent got would stay in
+its context, where n requests would cost n copies of that state.
+
 ## Stickers
 
 The `AiStickerPack` table keeps the packs that Claude saves for every chat, and
