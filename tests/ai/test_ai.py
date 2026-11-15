@@ -1579,6 +1579,12 @@ async def test_a_session_appends_the_agents_file_of_its_own_directory_to_its_sys
     assert prompts == [f'{base}\n\n{rules} rules']
 
 
+def test_a_blank_agents_file_adds_nothing_to_the_system_prompt():
+    (cwd := Path(ai.workdir(USER_ID))).mkdir(parents=True)
+    (cwd / ai.AGENTS_FILE).write_text('\n')
+    assert ai.system_prompt(USER_ID, str(cwd), guest=False) == ai._PRIVATE
+
+
 async def test_a_change_to_the_agents_file_takes_effect_after_the_next_compaction(
     clients: list[FakeClient],
 ):
@@ -2871,7 +2877,7 @@ async def test_a_compaction_of_the_private_chat_saves_what_it_wrote_in_the_worki
     assert all(re.fullmatch(r'\d{4}-\d\d-\d\dT\d{4}\.md', f.name) for f in files)
 
 
-@pytest.mark.parametrize('instructions', [None, 'Write your notes.'])
+@pytest.mark.parametrize('instructions', [None, '\n', 'Write your notes.\n'])
 async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     monkeypatch: pytest.MonkeyPatch,
     clients: list[FakeClient],
@@ -2899,7 +2905,7 @@ async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     assert [
         (o['event'], o['turns_left'], o.get('instructions'), o['ephemeral'])
         for o in unattended(fork)
-    ] == [('pre-compact', ai.UNATTENDED_TURNS, instructions, True)]
+    ] == [('pre-compact', ai.UNATTENDED_TURNS, (instructions or '').strip() or None, True)]
     assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to pre-compact')]
     # The turn that compacted runs as its own turn again after the copy.
     assert turns == [('a', True), ('pre-compact', False), ('full', True)]

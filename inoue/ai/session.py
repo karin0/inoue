@@ -358,7 +358,7 @@ def _compaction_hook(before: Callable[[], Awaitable[None]]) -> HookMatcher:
 
 def _read(cwd: str, name: str) -> str | None:
     try:
-        return Path(cwd, name).read_text()
+        return Path(cwd, name).read_text().strip()
     except FileNotFoundError:
         return None
 
@@ -385,7 +385,7 @@ def system_prompt(chat_id: int, cwd: str, *, guest: bool) -> str:
     member of a chat answers a guest message there, as one inline message.'''
     prompt = _PRIVATE if chat_id == USER_ID else _INLINE if guest else _PUBLIC
     extra = _read(cwd, AGENTS_FILE)
-    return prompt if extra is None else f'{prompt}\n\n{extra}'
+    return f'{prompt}\n\n{extra}' if extra else prompt
 
 
 def _options(
@@ -1472,7 +1472,7 @@ class Session:
         on.'''
         text = _read(self._cwd, PRE_COMPACT_FILE)
         fields: Fields = {'event': 'pre-compact', 'ephemeral': True}
-        if text is not None:
+        if text:
             fields['instructions'] = text
         try:
             async with self._copy() as client:
