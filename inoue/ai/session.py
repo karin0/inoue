@@ -105,11 +105,12 @@ from .history import (
 )
 from .known import QUOTE, Known, Rewind, head, read, rewind_point
 from .mtproto import mtproto, page
+from .notify import Agent
 from .packs import stickers_tool
 from .pages import page_tool
 from .peers import Peers
 from .remote import Peer, Remote, Told, remote_of
-from .request import request_tool
+from .request import request_tool, send
 from .schedule import Task, quota, report, schedule_tool, tell_tool
 from .send import Deliver, TextSender, WidgetSender, react_tool, send_tool
 from .transcript import Transcript
@@ -254,8 +255,10 @@ another agent or with one of these as its `event`:
 - `reaction`: the owner, or the agent whose id is `agent`, reacted with the emoji of \
 `reaction` to `message`, a message of your chat or a text that you sent another agent.
 - `task`: a `task` that you set with the schedule tool falls due.
-- `widget`: the `on_request` of the widget `message` returned the text of `notify`.
-- `page`: the `on_request` of the page at `page` returned the text of `notify`. When `wait` \
+- `widget`: the `on_request` of the widget `message`, or of a widget of the agent `agent`, \
+returned the text of `notify`.
+- `page`: the `on_request` of the page at `page`, or of a page of the agent `agent`, \
+returned the text of `notify`. When `wait` \
 is true, the page is still waiting for the response.
 - `pre-compact`: your context is about to be compacted.
 - `undelivered`: no agent has the id `agent` that you sent the text of `note` to.
@@ -975,8 +978,9 @@ class _Turn:
     attended: bool
     # The latest message of `USER_ID` that the turn holds.
     answered: int | None = None
-    # The page or the message of the widget that started the turn.
-    source: pages.Source | int | None = None
+    # The page, the message of the widget or the message of another bot that
+    # started the turn.
+    source: pages.Source | remote.Wake | int | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1306,6 +1310,12 @@ class Session:
             fields['wait'] = True
         await self._use(lambda client: self._unattended(client, fields, source=source))
 
+    async def woken(self, event: str, text: str, wake: remote.Wake):
+        '''Runs a turn about the `notify` text of `wake`, whose `event` tells a
+        widget from a page.'''
+        fields: Fields = {'event': event, 'notify': text, 'agent': wake.by.id}
+        await self._use(lambda client: self._unattended(client, fields, source=wake))
+
     async def _reaction(self, client: ClaudeSDKClient, task: Task, message_id: int):
         '''Runs a turn about the reaction of `task` to the message `message_id`,
         which replies to that message when it lies in this topic.'''
@@ -1340,13 +1350,13 @@ class Session:
         answers: int | None = None,
         *,
         attended: bool = False,
-        source: pages.Source | int | None = None,
+        source: pages.Source | remote.Wake | int | None = None,
     ):
         '''Runs a turn without a message of `USER_ID` about the `event` or the
         `message` of another agent in `fields`, whose id `answers` gives. An
         `attended` turn is about a reaction of `USER_ID`, which counts as a
-        message of `USER_ID` for `turns_left`. The page or the message of the
-        widget that started the turn is its `source`.'''
+        message of `USER_ID` for `turns_left`. The page or the message that
+        started the turn is its `source`.'''
         log.info('ai: %s: %s, %d turns left', self._id, fields.get('event', 'message'), self._left)
         prompt: Fields = {**fields, 'date': stamp(datetime.now())}
         if attended:
@@ -1943,8 +1953,9 @@ def _waits(thread_id: int, at: int, note: str, bot_id: int, message_id: int | No
 
 async def handle_remote(msg: Message, bot_id: int):
     '''Takes the message that the bot `bot_id` of `REMOTE_AGENT_BOTS` sent for one of
-    its agents: a text for an agent of this bot, a reaction to a text of one,
-    or the refusal of such a text.'''
+    its agents: a text or a `notify` for an agent of this bot, a reaction to a
+    text of one, the refusal of such a text or `notify`, a request to a widget
+    or a page of one, or the outcome of a request of one.'''
     try:
         letter = remote.read(msg)
     except ValueError as e:
@@ -1961,6 +1972,14 @@ async def handle_remote(msg: Message, bot_id: int):
                 await remote.refuse(Remote(bot_id, by), to, msg.message_id)
             else:
                 _waits(thread_id, now, text, bot_id, None, Peer(by, name, msg.message_id))
+        case {'to': str(to), 'from': str(by), 'notify': str(text), 'widget': int()} if is_id(by):
+            await _woken(msg, Remote(bot_id, by), to, 'widget', text)
+        case {'to': str(to), 'from': str(by), 'notify': str(text), 'page': str()} if is_id(by):
+            await _woken(msg, Remote(bot_id, by), to, 'page', text)
+        case {'from': str(by), 'request': query, 'id': str(id)} if is_id(by):
+            create_task(_requested(msg, Remote(bot_id, by), query, id))
+        case {'requested': str(id), **rest} if isinstance(error := rest.get('error'), str | None):
+            remote.settle(id, error)
         case {'to': str(to), 'from': str(by), **rest} if (
             is_id(by)
             and (thread_id := thread_of(to)) is not None
@@ -1978,20 +1997,70 @@ async def handle_remote(msg: Message, bot_id: int):
             log.warning('ai: bot %d: unknown message: %s', bot_id, shorten(msg.text))
 
 
+async def _woken(msg: Message, by: Remote, to: str, event: str, text: str):
+    '''Runs a turn of the agent `to` about the `notify` text of the message
+    `msg`, which a widget or a page of the agent `by` returned as `event`
+    tells.'''
+    if (thread_id := thread_of(to)) is None:
+        log.info('ai: bot %d: agent %s: no agent %s', by.bot, by.agent, to)
+        await remote.refuse(by, to, msg.message_id)
+    else:
+        wake = remote.Wake(by, msg.message_id)
+        create_task(_load((USER_ID, thread_id), guest=False).woken(event, text, wake))
+
+
+async def _requested(msg: Message, by: Remote, query: object, id: str):
+    '''Sends the request `query` of the agent `by` to the widget or the page
+    whose `notify` the message `msg` replies to, and tells `by` the outcome
+    of the request `id`.'''
+    if (woken := remote.woken(msg, by.agent)) is None:
+        return log.warning('ai: bot %d: unknown message: %s', by.bot, shorten(msg.text))
+    owner, target = woken
+    try:
+        if isinstance(target, str):
+            page = db.ai_page(target)
+            # The bot keeps the row of every published page.
+            assert page is not None
+            target = pages.Source(target, page[1], None)
+        await send(target, query, by, _notified)
+    except (ValueError, TelegramError) as e:
+        error = str(e)
+    else:
+        error = None
+    await remote.answer(by, owner, id, error)
+
+
 async def handle_widget_query(query: object):
     '''Answers a request of a widget, and passes the `notify` texts that its
     `on_request` returns to their agents.'''
     message_id, woken = await answer(query)
-    for thread_id, text in woken.items():
-        create_task(_notified(thread_id, text, message_id))
+    for agent, text in woken.items():
+        create_task(_notified(agent, text, message_id))
 
 
-def _notified(thread_id: int, text: str, source: pages.Source | int):
-    '''Runs a turn of the agent of the topic about a `notify` text that the
-    `on_request` of the page or of the widget of the message `source`
-    returned.'''
-    s = _load((USER_ID, thread_id), guest=False)
+def _notified(agent: Agent, text: str, source: pages.Source | int):
+    '''Runs a turn of `agent` about a `notify` text that the `on_request` of
+    the page or of the widget of the message `source` returned.'''
+    if isinstance(agent, Remote):
+        return _wake(agent, text, source)
+    s = _load((USER_ID, agent), guest=False)
     return s.page_turn(text, source) if isinstance(source, pages.Source) else s.notify(source, text)
+
+
+async def _wake(agent: Remote, text: str, source: pages.Source | int):
+    '''Passes `agent` the `notify` text like `_notified`, as a text of the agent
+    of the page or the widget.'''
+    if isinstance(source, pages.Source):
+        page = db.ai_page(source.id)
+        # The bot keeps the row of every published page.
+        assert page is not None
+        owner, target = page[0], source.id
+    else:
+        m = recorded(source)
+        # The record of a message keeps the `AiWidget` row of its widget.
+        assert m is not None
+        owner, target = thread(m), source
+    await remote.wake(agent, agent_id(owner), text, target)
 
 
 _pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _notified)

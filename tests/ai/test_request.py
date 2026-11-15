@@ -62,10 +62,8 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
     source = 7
     assert text(await tool.handler({'request': 'b'})) == ('Sent.', False)
     widget.assert_awaited_once_with(7, 'b', THREAD)
-    assert text(await tool.handler({'request': {'b': 1}})) == (
-        'The `request` of a widget is a string.',
-        True,
-    )
+    with pytest.raises(ValueError, match='The `request` of a widget is a string'):
+        await tool.handler({'request': {'b': 1}})
 
     source = pages.Source('id', '/a.html', asyncio.get_running_loop().create_future())
     assert text(await tool.handler({'request': {'b': 1}})) == ('Sent.', False)

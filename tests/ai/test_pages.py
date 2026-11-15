@@ -105,7 +105,7 @@ def page(tmp_path: Path) -> tuple[str, Path, Path]:
     return db.set_ai_page(f'id-{tmp_path.name}', THREAD, str(html), str(handler)), html, handler
 
 
-type Started = tuple[int, str, pages.Source]
+type Started = tuple[notify.Agent, str, pages.Source]
 
 
 @contextlib.asynccontextmanager

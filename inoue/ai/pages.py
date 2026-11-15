@@ -32,9 +32,9 @@ if TYPE_CHECKING:
 
     from .chat_tools import ToolResult
 
-# Runs a turn of the agent of a topic about a `notify` text that the
-# `on_request` of a page returned.
-type Turn = Callable[[int, str, Source], Coroutine[object, object, None]]
+# Runs a turn of an agent about a `notify` text that the `on_request` of a
+# page returned.
+type Turn = Callable[[notify.Agent, str, Source], Coroutine[object, object, None]]
 
 
 def _address(listen: str) -> tuple[str, int]:
@@ -159,7 +159,7 @@ async def _html(request: web.Request) -> web.Response:
 
 async def _answer(
     on_request: str, stdin: dict[str, object], owner: int
-) -> tuple[object, dict[int, str], bool]:
+) -> tuple[object, dict[notify.Agent, str], bool]:
     '''The `result` of `on_request` for `stdin`, its `notify` texts as
     `notify.texts` gives them for the topic `owner` of the page, and its
     `wait`.'''
@@ -175,7 +175,7 @@ async def _answer(
 
 async def _respond(
     page: tuple[int, str, str | None], body: str, *, preview: bool
-) -> tuple[object, dict[int, str], bool]:
+) -> tuple[object, dict[notify.Agent, str], bool]:
     '''`_answer` for the request with `body` that `USER_ID` sends from `page`.'''
     owner, path, on_request = page
     if on_request is None:
@@ -211,10 +211,10 @@ class Source:
     path: str
     response: asyncio.Future[object] | None
 
-    async def request(self, query: object, by: int) -> dict[int, str]:
-        '''Sends `query` of the turn of the agent of the topic `by` to the
-        `on_request` of the page, whose `result` the response that still waits
-        takes, and returns the `notify` texts for the other agents.'''
+    async def request(self, query: object, by: notify.Agent) -> dict[notify.Agent, str]:
+        '''Sends `query` of the turn of the agent `by` to the `on_request` of
+        the page, whose `result` the response that still waits takes, and
+        returns the `notify` texts for the other agents.'''
         page = db.ai_page(self.id)
         # The bot keeps the row of every published page.
         assert page is not None
@@ -235,8 +235,8 @@ async def _request(turn: Turn, request: web.Request) -> web.Response:
     result, woken, wait = await _respond(page, await request.text(), preview=False)
     response = asyncio.get_running_loop().create_future() if wait else None
     tasks = [
-        create_task(turn(thread_id, text, Source(id, page[1], response)))
-        for thread_id, text in woken.items()
+        create_task(turn(agent, text, Source(id, page[1], response)))
+        for agent, text in woken.items()
     ]
     if response is not None:
         # A `wait` comes with the one turn of a string `notify`, which goes on

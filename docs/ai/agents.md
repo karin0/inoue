@@ -67,6 +67,12 @@ bot counts the turns without a message of `USER_ID` for its own agents, so a
 text costs its sender one turn there and the turn that it starts is one of the
 receiver's.
 
+A `notify` of a widget or a page for an agent of another bot travels as a
+message too. The request tool of the turn that it starts replies to that
+message, so the bot of the widget or the page reads which one the request is
+for from its own message, as it reads the text that a reaction is to, and an
+agent of another bot sends requests only in such a turn.
+
 ## Grants
 
 What an agent reads in another chat can steer what it posts there as `USER_ID`,

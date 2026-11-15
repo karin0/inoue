@@ -4631,3 +4631,173 @@ async def test_a_text_that_another_bot_refuses_runs_a_turn_of_the_agent_that_sen
         'note': 'hello',
     }
     assert db.ai_tasks() == []
+
+
+@pytest.fixture
+def request_tool(
+    private_tools: dict[str, SdkMcpTool],
+) -> Callable[[dict], Coroutine[object, object, dict]]:
+    return lambda args: call_tool(private_tools['request'], args)
+
+
+FAR = remote.Remote(900, 'far')
+# A `notify` of the widget 80 of agent 3 for the agent `far` of the other bot.
+NOTIFIED: dict[str, object] = {'to': 'far', 'from': 'topic-3', 'notify': 'yours', 'widget': 80}
+
+
+def widget_80():
+    record(
+        TgMessage.de_json(
+            {
+                'message_id': 80,
+                'date': 0,
+                'chat': {'id': USER_ID, 'type': 'private'},
+                'from': BOT_SENDER,
+                'message_thread_id': 3,
+                'is_topic_message': True,
+                'widget': {'html': '<p>a</p>'},
+            },
+            None,
+        )
+    )
+
+
+@pytest.mark.usefixtures('agents', 'other_bot')
+async def test_a_notify_for_an_agent_of_another_bot_goes_to_that_bot(
+    monkeypatch: pytest.MonkeyPatch, posts: AsyncMock, fired: list[asyncio.Task]
+):
+    widget_80()
+    monkeypatch.setattr(ai, 'answer', AsyncMock(return_value=(80, {FAR: 'yours'})))
+    await ai.handle_widget_query({'id': 'q'})
+    await asyncio.gather(*fired)
+    page = db.set_ai_page('shared', 5, '/a/page.html', None)
+    await ai._notified(FAR, 'wait', ai.pages.Source(page, '/a/page.html', None))
+    await asyncio.gather(*fired)
+    assert [(c.args[0], opened(c.args[1])) for c in posts.await_args_list] == [
+        (900, NOTIFIED),
+        (900, {'to': 'far', 'from': 'topic-5', 'notify': 'wait', 'page': page}),
+    ]
+
+
+@pytest.mark.usefixtures('agents', 'other_bot')
+@pytest.mark.parametrize(
+    ('target', 'event'), [({'widget': 80}, 'widget'), ({'page': 'shared'}, 'page')]
+)
+async def test_a_notify_of_another_bot_runs_a_turn_whose_requests_go_to_that_bot(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+    request_tool: Callable[[dict], Coroutine[object, object, dict]],
+    target: dict[str, object],
+    event: str,
+):
+    results: list[dict] = []
+    replies: list[int] = []
+
+    async def requested(query: object, outcome: dict[str, object] | None) -> dict:
+        call = asyncio.create_task(request_tool({'request': query}))
+        await spin()
+        sent = posts.await_args
+        assert sent is not None
+        fields = cast('dict[str, object]', opened(sent.args[1]))
+        id = fields.pop('id')
+        assert (sent.args[0], fields) == (900, {'to': 'far', 'from': 'topic-3', 'request': query})
+        replies.append(sent.kwargs['reply_parameters'].message_id)
+        if outcome is not None:
+            await handle_remote(
+                letter(41, {'to': 'topic-3', 'from': 'far', 'requested': id, **outcome}), 900
+            )
+        return await call
+
+    async def hook(_: str):
+        results.append(await requested({'tile': 1}, {}))
+        results.append(await requested('x', {'error': 'exit status 1\nboom'}))
+        monkeypatch.setattr(remote, 'REQUESTED_SECS', 0.01)
+        results.append(await requested('y', None))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    notified = {'to': 'topic-3', 'from': 'far', 'notify': 'yours', **target}
+    await handle_remote(letter(40, notified), 900)
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[0])
+    assert {k: prompt[k] for k in ('event', 'notify', 'agent')} == {
+        'event': event,
+        'notify': 'yours',
+        'agent': 'far@Other_Bot',
+    }
+    assert prompt['turns_left'] == ai.UNATTENDED_TURNS
+    assert answers(results) == [
+        (False, 'Sent.'),
+        (True, 'exit status 1\nboom'),
+        (True, 'The bot of agent far@Other_Bot did not answer within 0.01 seconds.'),
+    ]
+    # Each request replies to the message of the `notify`.
+    assert replies == [40, 40, 40]
+    assert remote._requests == {}
+
+
+@pytest.mark.usefixtures('agents', 'other_bot')
+async def test_a_notify_that_another_bot_refuses_runs_a_turn_of_the_agent_of_its_widget(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    await handle_remote(letter(40, {**NOTIFIED, 'to': 'nobody', 'from': 'far'}), 900)
+    [refused] = posts.await_args_list
+    assert opened(refused.args[1]) == {'to': 'far', 'from': 'nobody', 'undelivered': True}
+    assert refused.kwargs['reply_parameters'].message_id == 40
+
+    await handle_remote(
+        letter(42, {'to': 'topic-3', 'from': 'far', 'undelivered': True}, NOTIFIED), 900
+    )
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[0])
+    assert {k: prompt[k] for k in ('event', 'agent', 'note')} == {
+        'event': 'undelivered',
+        'agent': 'far@Other_Bot',
+        'note': 'yours',
+    }
+
+
+@pytest.mark.usefixtures('agents', 'other_bot')
+async def test_a_request_of_an_agent_of_another_bot_goes_to_the_widget_or_page_that_notified_it(
+    monkeypatch: pytest.MonkeyPatch,
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+    caplog: pytest.LogCaptureFixture,
+):
+    monkeypatch.setattr(ai, 'send', send := AsyncMock())
+    page = db.set_ai_page('requested', 3, '/b/page.html', None)
+    request: dict[str, object] = {'to': 'topic-3', 'from': 'far', 'request': 'tile', 'id': 'r1'}
+    await handle_remote(letter(41, request, NOTIFIED), 900)
+    by_page = {k: v for k, v in NOTIFIED.items() if k != 'widget'} | {'page': page}
+    await handle_remote(letter(42, {**request, 'request': [1], 'id': 'r2'}, by_page), 900)
+    await asyncio.gather(*fired)
+    send.side_effect = ValueError('exit status 1\nboom')
+    await handle_remote(letter(43, {**request, 'id': 'r3'}, NOTIFIED), 900)
+    await asyncio.gather(*fired)
+    send.side_effect = BadRequest('Data is too long')
+    await handle_remote(letter(47, {**request, 'id': 'r4'}, NOTIFIED), 900)
+    # The `notify` that these reply to is for another agent, or is none.
+    await handle_remote(letter(44, {**request, 'from': 'near'}, NOTIFIED), 900)
+    await handle_remote(letter(45, request, SENT), 900)
+    await handle_remote(letter(46, request), 900)
+    await asyncio.gather(*fired)
+
+    assert [c.args for c in send.await_args_list] == [
+        (80, 'tile', FAR, ai._notified),
+        (ai.pages.Source(page, '/b/page.html', None), [1], FAR, ai._notified),
+        (80, 'tile', FAR, ai._notified),
+        (80, 'tile', FAR, ai._notified),
+    ]
+    assert [(c.args[0], opened(c.args[1])) for c in posts.await_args_list] == [
+        (900, {'to': 'far', 'from': 'topic-3', 'requested': 'r1'}),
+        (900, {'to': 'far', 'from': 'topic-3', 'requested': 'r2'}),
+        (
+            900,
+            {'to': 'far', 'from': 'topic-3', 'requested': 'r3', 'error': 'exit status 1\nboom'},
+        ),
+        (900, {'to': 'far', 'from': 'topic-3', 'requested': 'r4', 'error': 'Data is too long'}),
+    ]
+    assert caplog.text.count('unknown message') == 3

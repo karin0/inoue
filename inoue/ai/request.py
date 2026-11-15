@@ -6,15 +6,23 @@ from claude_agent_sdk import tool
 from bot import create_task
 from inoue.log import log
 
-from . import pages, widgets
+from . import pages, remote, widgets
+from .agents import agent_id
 from .chat_tools import ToolResult, error
 from .history import link, recorded
 from .pages import Source
+from .remote import Wake
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
     from claude_agent_sdk import SdkMcpTool
+
+    from .notify import Agent
+
+# Runs a turn of an agent about a `notify` text that the `on_request` of a
+# page or of the widget of a message returned.
+type Turn = Callable[[Agent, str, Source | int], Coroutine[object, object, None]]
 
 
 class RequestArgs(TypedDict):
@@ -34,14 +42,29 @@ def _target(message_id: int, thread_id: int) -> Source | int | None:
     return None if (url := link(m)) is None else pages.source(url, thread_id)
 
 
+async def send(target: Source | int, query: object, by: Agent, turn: Turn):
+    '''Sends the request `query` of the agent `by` to the `on_request` of the
+    page or of the widget of the message `target`, and runs `turn` about each
+    `notify` text for another agent.'''
+    match target, query:
+        case int(), str():
+            woken = await widgets.request(target, query, by)
+        case int(), _:
+            raise ValueError('The `request` of a widget is a string.')
+        case Source(), _:
+            woken = await target.request(query, by)
+            # The response of a page waits only for the turn of `by`.
+            target = replace(target, response=None)
+    for agent, notify in woken.items():
+        create_task(turn(agent, notify, target))
+
+
 def request_tool(
-    thread_id: int,
-    source: Callable[[], Source | int | None],
-    turn: Callable[[int, str, Source | int], Coroutine[object, object, None]],
+    thread_id: int, source: Callable[[], Source | Wake | int | None], turn: Turn
 ) -> SdkMcpTool[RequestArgs]:
-    '''The request tool of the agent of a topic, where `source` gives the page
-    or the message of the widget that started the turn, and `turn` runs a turn
-    of the agent of another topic about a `notify` text of the request.'''
+    '''The request tool of the agent of a topic, where `source` gives the page,
+    the message of the widget or the message of another bot that started the
+    turn, and `turn` is that of `send`.'''
 
     @tool(
         'request',
@@ -57,17 +80,10 @@ def request_tool(
                 return error('No page or widget started this turn, so give a `message_id`.')
         elif (target := _target(message_id, thread_id)) is None:
             return error(f'Message {message_id} has no widget and links no page.')
-        match target, args['request']:
-            case int(widget), str(text):
-                woken = await widgets.request(widget, text, thread_id)
-            case int(), _:
-                return error('The `request` of a widget is a string.')
-            case Source() as page, query:
-                woken = await page.request(query, thread_id)
-                # The response of a page waits only for the turn of this agent.
-                target = replace(page, response=None)
-        for agent, notify in woken.items():
-            create_task(turn(agent, notify, target))
+        if isinstance(target, Wake):
+            await remote.request(target, agent_id(thread_id), args['request'])
+        else:
+            await send(target, args['request'], thread_id, turn)
         log.info('request: %s', args)
         return {'content': [{'type': 'text', 'text': 'Sent.'}]}
 

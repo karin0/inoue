@@ -1,7 +1,16 @@
 '''The `notify` of the `on_request` of a widget or a page, which starts turns
 of agents, and the requests that agents send to the `on_request`.'''
 
+from typing import TYPE_CHECKING
+
 from .agents import agent_id, thread_of
+from .remote import Remote, remote_of
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+# The topic of an agent of this bot, or an agent of another bot.
+type Agent = int | Remote
 
 # The turns of other agents that the requests of agents to one widget or page
 # may start after a request of `USER_ID`, so that agents that keep starting
@@ -12,33 +21,39 @@ WAKES = 25
 _left: dict[int | str, int] = {}
 
 
-def texts(notify: object, owner: int) -> dict[int, str]:
-    '''The texts of the `notify` of an `on_request` by the topics of the agents
-    whose turns they start, where a string is for the agent of the topic
-    `owner`.'''
+def texts(notify: object, owner: int) -> dict[Agent, str]:
+    '''The texts of the `notify` of an `on_request` by the agents whose turns
+    they start, where a string is for the agent of the topic `owner`.'''
     match notify:
         case None:
             return {}
         case str():
             return {owner: notify}
         case dict():
-            woken: dict[int, str] = {}
-            for agent, text in notify.items():
-                if not isinstance(text, str) or (thread_id := thread_of(agent)) is None:
+            woken: dict[Agent, str] = {}
+            for id, text in notify.items():
+                agent = remote_of(id) if '@' in id else thread_of(id)
+                if not isinstance(text, str) or agent is None:
                     break
-                woken[thread_id] = text
+                woken[agent] = text
             else:
                 return woken
     raise ValueError(f'Invalid notify: {notify}')
 
 
-def requester(by: int | None) -> dict[str, str]:
+def requester(by: Agent | None) -> dict[str, str]:
     '''The fields that the stdin of an `on_request` has for a request of the
-    agent of the topic `by`, or of `USER_ID` for None.'''
-    return {} if by is None else {'agent': agent_id(by)}
+    agent `by`, or of `USER_ID` for None.'''
+    match by:
+        case None:
+            return {}
+        case int():
+            return {'agent': agent_id(by)}
+        case Remote():
+            return {'agent': by.id}
 
 
-def admit(target: int | str, by: int | None):
+def admit(target: int | str, by: Agent | None):
     '''Takes a request to `target` like `requester`, which `USER_ID` sends at
     any time and an agent only while turns are left.'''
     if by is None:
@@ -50,9 +65,9 @@ def admit(target: int | str, by: int | None):
         )
 
 
-def started(target: int | str, woken: dict[int, str], by: int) -> dict[int, str]:
-    '''The turns of `woken` that the request of the agent of the topic `by` to
-    `target` starts, which are those of the other agents.'''
-    others = {thread_id: text for thread_id, text in woken.items() if thread_id != by}
+def started(target: int | str, woken: Mapping[Agent, str], by: Agent) -> dict[Agent, str]:
+    '''The turns of `woken` that the request of the agent `by` to `target`
+    starts, which are those of the other agents.'''
+    others = {agent: text for agent, text in woken.items() if agent != by}
     _left[target] = max(0, _left.get(target, WAKES) - len(others))
     return others

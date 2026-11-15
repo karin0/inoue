@@ -53,7 +53,7 @@ def edit_tool() -> SdkMcpTool[EditArgs]:
     return edit
 
 
-async def answer(query: object) -> tuple[int, dict[int, str]]:
+async def answer(query: object) -> tuple[int, dict[notify.Agent, str]]:
     '''Answers a request of a widget of the private chat of `USER_ID` through
     its `on_request` from the send tool, and returns the id of the widget's
     message with the `notify` texts of `on_request` as `notify.texts` gives
@@ -85,10 +85,10 @@ async def answer(query: object) -> tuple[int, dict[int, str]]:
     return message_id, woken
 
 
-async def request(message_id: int, text: str, by: int) -> dict[int, str]:
-    '''Sends the request `text` of the agent of the topic `by` to the
-    `on_request` of the widget of a message, whose `data` becomes the chat
-    data, and returns the `notify` texts for the other agents.'''
+async def request(message_id: int, text: str, by: notify.Agent) -> dict[notify.Agent, str]:
+    '''Sends the request `text` of the agent `by` to the `on_request` of the
+    widget of a message, whose `data` becomes the chat data, and returns the
+    `notify` texts for the other agents.'''
     notify.admit(message_id, by)
     async with _lock:
         if (on_request := db.ai_widget(USER_ID, message_id)) is None:
@@ -98,8 +98,8 @@ async def request(message_id: int, text: str, by: int) -> dict[int, str]:
 
 
 async def _run(
-    message_id: int, on_request: str, request: str, by: int | None
-) -> tuple[str | None, dict[int, str]]:
+    message_id: int, on_request: str, request: str, by: notify.Agent | None
+) -> tuple[str | None, dict[notify.Agent, str]]:
     '''The `result` and the `notify` texts of `on_request` for `request` of
     `by`, whose `data` becomes the chat data.'''
     m = recorded(message_id)
