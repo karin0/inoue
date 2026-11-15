@@ -41,6 +41,7 @@ MAX_SECS = 600
 # systemctl.
 GRACE_SECS = 10
 KEEP_BYTES = 15_000
+ASK_BYTES = 1 << 20
 # `systemctl stop` exits with this when the scope already ended.
 NOT_LOADED = 5
 
@@ -51,22 +52,23 @@ class ShellArgs(TypedDict):
 
 
 class Output:
-    '''The first and the last `KEEP_BYTES` of a stream, and how many bytes
+    '''The first and the last `keep` bytes of a stream, and how many bytes
     between them were dropped.'''
 
-    __slots__ = ('head', 'tail', 'dropped')
+    __slots__ = ('keep', 'head', 'tail', 'dropped')
 
-    def __init__(self):
+    def __init__(self, keep: int = KEEP_BYTES):
+        self.keep = keep
         self.head = bytearray()
         self.tail = bytearray()
         self.dropped = 0
 
     def add(self, data: bytes):
-        if (room := KEEP_BYTES - len(self.head)) > 0:
+        if (room := self.keep - len(self.head)) > 0:
             self.head += data[:room]
             data = data[room:]
         self.tail += data
-        if (over := len(self.tail) - KEEP_BYTES) > 0:
+        if (over := len(self.tail) - self.keep) > 0:
             del self.tail[:over]
             self.dropped += over
 
@@ -181,32 +183,29 @@ async def run(command: str, secs: int, cwd: str, env: Mapping[str, str]) -> str:
     return f'{out.text()}\n[{status(code)}, {time.monotonic() - t0:.1f}s]'
 
 
-async def call(
-    command: str, input: bytes, secs: int, cwd: str, env: Mapping[str, str]
-) -> tuple[int, str, str]:
-    '''Runs `command` like `run` with `input` as its stdin, and returns its exit
-    status, its stdout and its stderr.'''
-    out, err = Output(), Output()
-    code = await _scoped(command, secs, cwd, env, input, out, err)
-    return code, out.text(), err.text()
-
-
 async def ask(executable: str, query: object, secs: int) -> dict[str, object]:
     '''Runs the file `executable` in its directory like `run` with the JSON of
     `query` as its stdin, and returns the JSON object that it prints.'''
-    code, out, err = await call(
+    # A JSON text with a part cut out cannot be read, so the whole output is
+    # kept up to `ASK_BYTES`.
+    out, err = Output(ASK_BYTES // 2), Output()
+    code = await _scoped(
         shlex.quote(executable),
-        json.dumps(query, ensure_ascii=False).encode(),
         secs,
         os.path.dirname(executable),
         {**os.environ, **AI_ENV},
+        json.dumps(query, ensure_ascii=False).encode(),
+        out,
+        err,
     )
     if code != 0:
-        raise ValueError(f'{status(code)}\n{err}')
-    match json.loads(out):
+        raise ValueError(f'{status(code)}\n{err.text()}')
+    if out.dropped:
+        raise ValueError(f'The output is over {ASK_BYTES} bytes.')
+    match json.loads(out.text()):
         case dict() as output:
             return output
-    raise ValueError(f'Invalid output: {out}')
+    raise ValueError(f'Invalid output: {out.text()}')
 
 
 def host_file(cwd: str, name: str, who: str, *, allowed: bool) -> Path:

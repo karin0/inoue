@@ -76,6 +76,31 @@ async def test_a_long_output_keeps_its_head_and_tail(stopped: list[str]):
     assert untimed(tail) == 'b' * (n - 1) + 'c\n[exit status 0]'
 
 
+def printing(tmp_path: Path, size: int) -> str:
+    '''An executable that prints a JSON object of about `size` bytes.'''
+    file = tmp_path / 'handler'
+    file.write_text(
+        f'''#!/bin/sh\nprintf '{{"result": "'; head -c {size} /dev/zero | tr '\\0' a\n'''
+        '''printf '"}'\n'''
+    )
+    file.chmod(0o755)
+    return str(file)
+
+
+async def test_an_asked_executable_prints_more_than_a_command_shows(
+    stopped: list[str], tmp_path: Path
+):
+    size = 3 * shell.KEEP_BYTES
+    assert await shell.ask(printing(tmp_path, size), {}, 5) == {'result': 'a' * size}
+
+
+async def test_an_asked_executable_fails_on_an_output_over_the_limit(
+    stopped: list[str], tmp_path: Path
+):
+    with pytest.raises(ValueError, match=f'The output is over {shell.ASK_BYTES} bytes.'):
+        await shell.ask(printing(tmp_path, shell.ASK_BYTES), {}, 5)
+
+
 async def test_a_hung_command_times_out_and_is_stopped(
     monkeypatch: pytest.MonkeyPatch, stopped: list[str]
 ):
