@@ -213,8 +213,8 @@ the role `bot` may also include the replies of the bot's other features.
 - `missed` lists the messages of the chat since your last answer, at most the latest \
 {MISSED_LIMIT}. When there are more, the chat tool can read the rest after the id in \
 `more_missed_after`.
-- A message that you have already seen appears again as only its `id`, while one of your \
-answers also includes `answer_to`, the id of the message that it answered.
+- `sent` lists the ids of the messages containing the texts of your previous answer.
+- A message that you have already seen appears again as only its `id`.
 - `chat`, `bot` and the `from` of `message` appear only when they differ from the latest \
 ones that you have seen.
 - The `emoji` of a sticker is chosen by its author, which may or may not match its \
@@ -1135,10 +1135,12 @@ class Session:
         latest = max(shown)
 
         async def turn(client: ClaudeSDKClient):
-            fields = await self._asked(prompt, shown, self._answered_before())
+            known = await self.known()
+            fields = await self._asked(known, prompt, shown, self._answered_before())
             self._left = UNATTENDED_TURNS
             if ephemeral:
                 fields['ephemeral'] = True
+            fields |= _sent(known)
             await self._converse(
                 client, fields, _Turn(reply, latest, shell, attended=True, answered=latest)
             )
@@ -1168,10 +1170,11 @@ class Session:
         # `/clear` may have cleared the row while a turn waited.
         return row[2] if (row := db.get_ai_session(*self._key)) is not None else None
 
-    async def _asked(self, prompt: Fields, shown: frozenset[int], last: int | None) -> Fields:
-        '''`prompt` about the messages `shown` as the context takes it, with the
-        messages missed since `last`.'''
-        known = await self.known()
+    async def _asked(
+        self, known: Known, prompt: Fields, shown: frozenset[int], last: int | None
+    ) -> Fields:
+        '''`prompt` about the messages `shown` as the context `known` takes it,
+        with the messages missed since `last`.'''
         fields = known.trim(prompt)
         if (r := cast('Fields | None', prompt.get('reply_to'))) is not None:
             fields['reply_to'] = known.fold(r)
@@ -1207,9 +1210,10 @@ class Session:
         waiting, self._waiting = sorted(self._waiting, key=lambda w: max(w.shown)), []
         last = self._answered_before() if turn.answered is None else turn.answered
         joined: list[Fields] = []
+        known = await self.known()
         try:
             for w in waiting:
-                joined.append(await self._asked(w.prompt, w.shown, last))
+                joined.append(await self._asked(known, w.prompt, w.shown, last))
                 last = max(w.shown)
         except BaseException:
             self._waiting += waiting
@@ -1221,7 +1225,7 @@ class Session:
         self._left = UNATTENDED_TURNS
         for w in waiting:
             await w.reply.join()
-        context = json.dumps({'joined': joined}, ensure_ascii=False)
+        context = json.dumps({'joined': joined, **_sent(known)}, ensure_ascii=False)
         if input['hook_event_name'] == 'PostToolUseFailure':
             return {
                 'hookSpecificOutput': {
@@ -1370,7 +1374,7 @@ class Session:
         message of `USER_ID` for `turns_left`. The page or the message that
         started the turn is its `source`.'''
         log.info('ai: %s: %s, %d turns left', self._id, fields.get('event', 'message'), self._left)
-        prompt: Fields = {**fields, 'date': stamp(datetime.now())}
+        prompt: Fields = {**fields, 'date': stamp(datetime.now()), **_sent(await self.known())}
         if attended:
             self._left = UNATTENDED_TURNS
         else:
@@ -2101,6 +2105,12 @@ def _chat(msg: Message) -> Fields:
     if chat.type == ChatType.PRIVATE:
         return {'type': chat.type, 'peer': named(chat.full_name, chat.username, chat.id)}
     return {'type': chat.type, 'title': visible(chat.title or '')}
+
+
+def _sent(known: Known) -> Fields:
+    '''The field of a prompt that tells Claude the ids of the messages that its
+    texts since the prompt before went out as, which it learns nowhere else.'''
+    return {'sent': list(known.told)} if known.told else {}
 
 
 # Every name and text that people wrote stays inside a JSON string, where no

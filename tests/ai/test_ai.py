@@ -855,7 +855,9 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_none_of_its_ow
     msg.reply_to_message.from_user.id = 7
     await handle_ai(rs, msg, 'b')
     prompt = json.loads(clients[0].prompts[1])
-    assert prompt['reply_to'] == {'id': a.message_id + 2, 'answer_to': a.message_id}
+    assert prompt['reply_to'] == {'id': a.message_id + 2}
+    # The prompt gives the ids that the answers to the prompt before went out as.
+    assert prompt['sent'] == [a.message_id + 2, a.message_id + 3]
     assert prompt['missed'] == [{'id': a.message_id + 1}]
     assert {'chat', 'bot'} <= json.loads(first).keys()
     assert {'chat', 'bot'}.isdisjoint(prompt)
@@ -2786,6 +2788,29 @@ async def test_a_message_that_joins_a_turn_without_one_makes_it_a_turn_of_the_ow
 def unattended(client: FakeClient) -> list[dict[str, object]]:
     '''The prompts of the turns without a message.'''
     return [o for p in client.prompts if p[0] == '{' and 'event' in (o := json.loads(p))]
+
+
+async def test_every_prompt_and_the_messages_that_join_a_turn_tell_the_ids_of_the_answers(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    told = Known({}, {}, {}, None, told=(8, 9))
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=told))
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    FakeClient.gate.clear()
+    _, first = waiting('a', 1)
+    await spin()
+    _, second = waiting('b', 4)
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(first, second)
+    await settle()
+    client, *_ = clients
+    assert json.loads(client.prompts[0])['sent'] == [8, 9]
+    [added] = client.added
+    assert cast('dict', added)['sent'] == [8, 9]
+    assert 'sent' not in cast('dict', added)['joined'][0]
+    assert [o['sent'] for o in unattended(client)] == [[8, 9]]
 
 
 async def test_an_idle_private_session_wakes_until_no_turn_is_left(

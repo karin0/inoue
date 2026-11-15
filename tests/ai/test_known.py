@@ -75,15 +75,15 @@ def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
     return Known.read(SESSION, str(tmp_path))
 
 
-def test_an_answer_of_the_bot_refers_to_the_message_it_answered(known: Known):
+def test_an_answer_of_the_bot_is_held_by_the_id_of_its_message(known: Known):
     # The thinking and the text of one message of Claude went out as two
     # messages.
     known = known.posted([(11, 'a'), (12, 'a')])
     rich = {'blocks': [{'type': 'heading', 'text': 'A', 'size': 1}]}
-    assert known.fold({'id': 11, 'from': BOT, 'rich': rich}) == {'id': 11, 'answer_to': 10}
-    assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12, 'answer_to': 10}
+    assert known.fold({'id': 11, 'from': BOT, 'rich': rich}) == {'id': 11}
+    assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12}
     assert known.is_own({'id': 11, 'from': BOT, 'rich': rich})
-    assert known.answers == {'m': None, 'b': None, 'a': 10}
+    assert list(known.answers) == ['m', 'b', 'a']
     # Another message of the bot with the text of an answer is no answer.
     m = {'id': 13, 'from': BOT, 'text': 'A'}
     assert known.fold(m) == m
@@ -184,7 +184,6 @@ def test_a_prompt_gives_the_chat_bot_and_sender_that_changed(context: Known):
 
 def test_the_message_of_a_prompt_without_its_sender_is_held(context: Known):
     assert context.fold({'id': 21, 'from': OWNER, 'text': 'y'}) == {'id': 21}
-    assert context.fold({'id': 22, 'from': BOT, 'text': 'Y'}) == {'id': 22, 'answer_to': 21}
 
 
 def test_a_compaction_drops_the_chat_bot_and_sender_it_summarized(
@@ -209,7 +208,7 @@ def test_an_answer_after_a_compaction_in_the_middle_of_its_turn_is_held(known: K
     assert 'old' not in known.answers
 
 
-def test_an_answer_of_a_turn_without_a_message_refers_to_no_message(
+def test_the_answers_after_the_latest_prompt_are_told_in_their_order(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
@@ -221,14 +220,17 @@ def test_an_answer_of_a_turn_without_a_message_refers_to_no_message(
         ('assistant', said('a', *answer('A'))),
         ('user', prompt(event='wake', date='d', turns_left=9)),
         ('assistant', said('w', *answer('W'))),
+        ('user', tool_result([])),
+        ('assistant', said('x', THOUGHT, *answer('X'))),
     )
-    known = Known.read(SESSION, str(tmp_path)).posted([(2, 'a'), (3, 'w')])
-    assert known.fold({'id': 2, 'from': BOT, 'text': 'A'}) == {'id': 2, 'answer_to': 1}
-    assert known.fold({'id': 3, 'from': BOT, 'text': 'W'}) == {'id': 3}
+    # The posts of another session of the chat belong to no answer here.
+    known = Known.read(SESSION, str(tmp_path)).posted([(6, 'x'), (2, 'a'), (5, 'x'), (3, 'w')])
+    assert known.told == (3, 5, 6)
+    assert known.fold({'id': 2, 'from': BOT, 'text': 'A'}) == {'id': 2}
     assert known.is_own({'id': 3, 'from': BOT, 'text': 'W'})
 
 
-def test_a_message_that_joined_a_turn_is_held_while_the_turn_answers_its_own(
+def test_a_message_that_joined_a_turn_is_held_and_starts_the_answers_to_tell(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
@@ -237,13 +239,15 @@ def test_a_message_that_joined_a_turn_is_held_while_the_turn_answers_its_own(
         str(tmp_path),
         SESSION,
         ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
-        ('user', tool_result([])),
-        ('added', prompt(joined=[{'message': {'id': 2, 'text': 'b'}}])),
         ('assistant', said('a', *answer('A'))),
+        ('user', tool_result([])),
+        ('added', prompt(joined=[{'message': {'id': 3, 'text': 'b'}}], sent=[2])),
+        ('assistant', said('b', *answer('B'))),
     )
-    known = Known.read(SESSION, str(tmp_path)).posted([(3, 'a')])
-    assert known.fold({'id': 2, 'from': OWNER, 'text': 'b'}) == {'id': 2}
-    assert known.fold({'id': 3, 'from': BOT, 'text': 'A'}) == {'id': 3, 'answer_to': 1}
+    known = Known.read(SESSION, str(tmp_path)).posted([(2, 'a'), (4, 'b')])
+    assert known.fold({'id': 3, 'from': OWNER, 'text': 'b'}) == {'id': 3}
+    assert known.fold({'id': 2, 'from': BOT, 'text': 'A'}) == {'id': 2}
+    assert known.told == (4,)
 
 
 def entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *items: tuple[str, object]):

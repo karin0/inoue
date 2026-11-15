@@ -2,7 +2,7 @@ import json
 import os
 import re
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -100,62 +100,60 @@ class Known:
     prompt or a tool result gives again by reference, and the fields of the
     prompts that a prompt leaves out while they stay the same.'''
 
-    # The id that the API gave each message of Claude with a text, and the id
-    # of the message that its turn answered, or None for a turn without a
-    # message and for one whose prompt a compaction removed.
-    answers: Mapping[str, int | None]
+    # The id that the API gave each message of Claude with a text.
+    answers: Collection[str]
     # The text, the media and the widget of each message by its id.
     messages: Mapping[int, tuple[object, object, object]]
     # The latest `chat` and `bot` of the prompts.
     context: Mapping[str, object]
     # The latest sender of a prompt's message.
     sender: object
-    # The id of each chat message that an answer went out as, and the id of the
-    # message it answered.
-    sent: Mapping[int, int | None] = field(default_factory=dict)
+    # Those of `answers` that follow the latest prompt.
+    recent: Collection[str] = ()
+    # The id of each chat message that an answer went out as.
+    sent: Collection[int] = ()
+    # Those of `sent` whose answers follow the latest prompt, in their order.
+    told: Sequence[int] = ()
 
     @classmethod
     def read(cls, session_id: str, cwd: str) -> Known:
-        answers: dict[str, int | None] = {}
+        answers: list[str] = []
+        recent: list[str] = []
         messages: dict[int, tuple[object, object, object]] = {}
         context: dict[str, object] = {}
         sender: object = None
-        # The message that the latest turn answered, if any.
-        answered: int | None = None
 
-        def hold(o: Mapping[str, object], prompt: Mapping[str, object]) -> int | None:
-            '''Records the prompt `o` about the message `prompt`, and returns the
-            id of that message.'''
+        def hold(o: Mapping[str, object], prompt: Mapping[str, object]):
+            '''Records the prompt `o` about the message `prompt`.'''
             nonlocal sender
+            recent.clear()
             context.update((k, o[k]) for k in _CONTEXT if k in o)
             if 'from' in prompt:
                 sender = prompt['from']
-            if not isinstance(id := prompt.get('id'), int):
-                return None
-            # A message without its sender is still in full.
-            messages[id] = _content(prompt)
-            return id
+            if isinstance(id := prompt.get('id'), int):
+                # A message without its sender is still in full.
+                messages[id] = _content(prompt)
 
         for m in read(session_id, cwd):
             content = m.message['content']
             if m.type == 'assistant':
                 if any(_said(b) for b in content):
-                    answers[m.message['id']] = answered
+                    answers.append(m.message['id'])
+                    recent.append(m.message['id'])
                 continue
             for o in _objects(content):
                 if not isinstance(o, dict):
                     pass
                 elif isinstance(prompt := o.get('message'), dict):
-                    answered = hold(o, prompt)
+                    hold(o, prompt)
                 elif 'event' in o:
-                    answered = None
+                    recent.clear()
                 else:
-                    # The texts of the turn reply to its own message.
                     for j in _joined(o):
                         hold(j, j['message'])
                 for id, text, media, widget in _messages(o):
                     messages[id] = (text, media, widget)
-        return cls(answers, messages, context, sender)
+        return cls(answers, messages, context, sender, recent)
 
     def trim(self, prompt: Fields) -> Fields:
         '''`prompt` without the `chat`, `bot` and sender that the context holds.'''
@@ -169,18 +167,17 @@ class Known:
         '''`self` with the chat messages that its answers went out as, where
         `posts` gives the id of each with the id that the API gave the message
         of Claude that it holds.'''
-        return replace(self, sent={id: self.answers[api_id] for id, api_id in posts})
+        posts = sorted(posts)
+        return replace(
+            self,
+            sent=frozenset(id for id, _ in posts),
+            told=tuple(id for id, api_id in posts if api_id in self.recent),
+        )
 
     def fold(self, m: Fields) -> Fields:
         '''`m` by reference when the context holds it, or else `m` itself.'''
         id = cast('int', m['id'])
-        if id in self.sent:
-            if (answered := self.sent[id]) is None:
-                return {'id': id}
-            return {'id': id, 'answer_to': answered}
-        if self.messages.get(id) == _content(m):
-            return {'id': id}
-        return m
+        return {'id': id} if id in self.sent or self.messages.get(id) == _content(m) else m
 
     def is_own(self, m: Fields) -> bool:
         '''Whether `m` is an answer of the session or a message that it sent,

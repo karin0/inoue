@@ -26,11 +26,11 @@ A prompt lists the messages of the chat since the one that the session's last
 successful turn answered, which the `AiSession` table records. The chat tools
 read the chat only up to the message that the turn answers, which leaves out the
 status message and the replies of the turn, and the next turn lists the messages
-that arrived meanwhile.
+that arrived meanwhile. Claude writes an answer without learning the ids of its
+messages, so the next prompt lists them in `sent`.
 
 A message that the session's context already holds appears again as only its
-id, and an answer of the bot as its id and the id of the message it answered,
-while a message whose text, media or widget has changed since appears in full.
+id, while a message whose text, media or widget has changed since appears in full.
 A prompt likewise leaves out its chat, the bot and the sender of its message
 while they equal the latest ones that the context holds. inoue finds what the
 context holds in every turn by reading the session's transcript through claude-agent-sdk, since
