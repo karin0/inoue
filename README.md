@@ -125,12 +125,12 @@ start the next turn, and the bot marks that message with a 👾 reaction.
 
 A text of Claude that fails with a flood wait or a network error is sent again,
 which may post it twice, and the turn goes on without a text that Telegram
-refuses.
+refuses. A text that starts with `[[markdown]]` goes out as a rich message
+written in Markdown, or as plain text when Telegram refuses the rich message.
 
 Claude searches and fetches the web, reads and searches the chat, reads and
 writes files, runs commands, sends a file of the host, the media of a message, a
-sticker, a dice or a rich message written in Markdown, and reacts to a message
-with an emoji.
+sticker or a dice, and reacts to a message with an emoji.
 
 In a chat other than the private chat, Claude runs commands and writes files
 only in a turn whose text starts with `!` or `！`. `USER_ID` should start a

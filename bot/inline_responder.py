@@ -192,7 +192,11 @@ class InlineResponder(Responder):
     def takes_rich(self) -> bool:
         return self._media is None and all(m in (None, RICH) for _, m in self._fragments)
 
-    async def reply_rich(self, text: str, *, html: bool = False) -> InlineFragmentHandle:
+    async def reply_rich(
+        self, text: str, *, html: bool = False, quote: int | None = None
+    ) -> InlineFragmentHandle:
+        if quote is not None:
+            log.debug('InlineResponder: ignored quote: %d', quote)
         # The message joins its fragments as markdown.
         if html or not self.takes_rich():
             raise TypeError(f'Cannot reply with a rich message: {self}')

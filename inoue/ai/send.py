@@ -42,7 +42,6 @@ class SendArgs(TypedDict):
     path: NotRequired[str]
     message_id: NotRequired[int]
     sticker: NotRequired[str]
-    markdown: NotRequired[str]
     dice: NotRequired[str]
     text: NotRequired[str]
 
@@ -59,9 +58,8 @@ class WidgetSendArgs(SendArgs):
 
 # Sends the media of a send call with its caption.
 type Deliver = Callable[[Mapping[str, object], MediaPayload, str | None], Awaitable[Message | None]]
-# Sends the text of a send call, which is the markdown of a rich message or the
-# emoji of a dice.
-type TextSender = Callable[[Mapping[str, object], str], Awaitable[Message | None]]
+# Sends the dice of a send call by its emoji.
+type DiceSender = Callable[[Mapping[str, object], str], Awaitable[Message | None]]
 # Sends the widget of a send call with its HTML, its chat data, its caption and
 # its `on_request`.
 type WidgetSender = Callable[
@@ -90,8 +88,7 @@ def send_tool(
     allowed: Callable[[], bool],
     *,
     deliver: Deliver,
-    rich: TextSender,
-    dice: TextSender,
+    dice: DiceSender,
     widget: WidgetSender | None,
 ) -> SdkMcpTool[WidgetSendArgs]:
     '''The send tool, which also sends a widget through `widget` unless it is
@@ -106,14 +103,12 @@ def send_tool(
 
     description = (
         'Send one of these to the chat: a file on the host by its `path`; the media of a message '
-        'by its `message_id`; a sticker that the stickers tool shows, as `<pack>/<number>`; a '
-        '`dice` that Telegram rolls, by its emoji; or a rich message in `markdown`, which '
-        'Telegram shows formatted. A WebP file is sent as a sticker. Telegram reads GitHub '
-        'Flavored Markdown with `||spoiler||`, `==marked text==` and `$formula$`, so escape a '
-        'literal dollar sign as `\\$`. A `path` other than a WebP file takes an optional `text` '
+        'by its `message_id`; a sticker that the stickers tool shows, as `<pack>/<number>`; or a '
+        '`dice` that Telegram rolls, by its emoji. A WebP file is sent as a sticker. A `path` '
+        'other than a WebP file takes an optional `text` '
         f'beside it as its caption, of at most {MessageLimit.CAPTION_LENGTH} characters.'
     )
-    forms = '`path`, `message_id`, `sticker`, `dice` and `markdown`'
+    forms = '`path`, `message_id`, `sticker` and `dice`'
     if widget is not None:
         # `docs.py` prints `widget.md` beside this file.
         description += (
@@ -122,7 +117,7 @@ def send_tool(
             f'`widget` as its caption. `{COMMAND} {DOCS} widget` in a shell command prints '
             'the guide to writing one.'
         )
-        forms = '`path`, `message_id`, `sticker`, `dice`, `markdown` and `widget`'
+        forms = '`path`, `message_id`, `sticker`, `dice` and `widget`'
 
     @tool('send', description, SendArgs if widget is None else WidgetSendArgs)
     async def send(args: WidgetSendArgs) -> ToolResult:
@@ -150,8 +145,6 @@ def send_tool(
                 if emoji not in DiceEmoji:
                     return error(f'Telegram rolls only these emoji: {" ".join(DiceEmoji)}')
                 sent = await dice(args, emoji)
-            case {'markdown': str(markdown)} if len(args) == 1:
-                sent = await rich(args, markdown)
             case {'widget': {'path': str(name)} as w} if (
                 len(args) == 1 + (caption is not None) and widget is not None
             ):
@@ -172,11 +165,8 @@ def send_tool(
         if sent is None:
             return {'content': [{'type': 'text', 'text': 'Edited into the inline message.'}]}
         # The sender, the text and the media let a later prompt refer to the
-        # message by its id, and `rich` only marks the rich form, which the
-        # markdown of the call holds.
+        # message by its id.
         fields = describe(sent, sent.caption or '', await packs_of((sent,)))
-        if 'rich' in fields:
-            fields['rich'] = True
         return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 
     return send

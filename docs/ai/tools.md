@@ -9,8 +9,8 @@ The session searches and fetches the web and reads and writes files with
 Claude Code's own tools. The tools of inoue run commands through
 `inoue/ai/shell.py`, read and search the chat through `chat_tools.py`, and
 through `send.py` send a file of the host, the media of a message, a sticker,
-which `packs.py` shows by its pack, a dice or a rich message written in
-Markdown, and react to a message with an emoji. The transcript tool searches the
+which `packs.py` shows by its pack, or a dice, and react to a message with an
+emoji. The transcript tool searches the
 session's own transcript, which keeps the tool results that a compaction leaves
 out of the context.
 

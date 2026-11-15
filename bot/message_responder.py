@@ -317,14 +317,16 @@ class MessageResponder(Responder):
     def takes_rich(self) -> bool:
         return True
 
-    async def reply_rich(self, text: str, *, html: bool = False) -> MessageEditHandle:
+    async def reply_rich(
+        self, text: str, *, html: bool = False, quote: int | None = None
+    ) -> MessageEditHandle:
         m = self.msg
         sent = await send_rich(
             m.chat_id,
             text,
             html=html,
             message_thread_id=m.message_thread_id if m.is_topic_message else None,
-            reply_to=m.message_id,
+            reply_to=m.message_id if quote is None else quote,
         )
         return MessageEditHandle.from_message(sent)
 

@@ -74,7 +74,6 @@ async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(
         None,
         lambda: allowed,
         deliver=attach,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
@@ -102,7 +101,6 @@ async def test_send_writes_the_home_directory_as_a_tilde(
         None,
         lambda: True,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
@@ -122,7 +120,6 @@ async def test_send_rejects_a_file_over_the_upload_limit(
         None,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
@@ -132,7 +129,7 @@ async def test_send_rejects_a_file_over_the_upload_limit(
 
 
 @pytest.mark.parametrize(
-    'args', [{}, {'path': 'a.png', 'sticker': 'cats_by_bot/0'}, {'path': 'a.png', 'markdown': 'a'}]
+    'args', [{}, {'path': 'a.png', 'sticker': 'cats_by_bot/0'}, {'path': 'a.png', 'dice': '🎲'}]
 )
 async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.WidgetSendArgs):
     attached, attach = attacher()
@@ -142,42 +139,10 @@ async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.WidgetSe
         None,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
     assert (await tool.handler(args))['is_error']
-    assert attached == []
-
-
-async def test_send_sends_markdown_as_a_rich_message_and_only_marks_its_rich_form(
-    tmp_path: Path,
-):
-    sent = Message(
-        7,
-        datetime(2026, 11, 7, tzinfo=UTC),
-        Chat(42, Chat.PRIVATE),
-        api_kwargs={'rich_message': {'blocks': [{'type': 'paragraph', 'text': '1'}]}},
-    )
-    rich = AsyncMock(return_value=sent)
-    attached, attach = attacher()
-    args: send.WidgetSendArgs = {'markdown': '| a |\n|---|\n| 1 |'}
-    result = await send_tool(
-        str(tmp_path),
-        42,
-        None,
-        lambda: True,
-        deliver=attach,
-        rich=rich,
-        dice=AsyncMock(),
-        widget=None,
-    ).handler(args)
-    assert json.loads(result['content'][0]['text']) == {
-        'id': 7,
-        'from': {'name': '?'},
-        'rich': True,
-    }
-    rich.assert_awaited_once_with(args, args['markdown'])
     assert attached == []
 
 
@@ -196,7 +161,6 @@ async def test_send_rolls_a_dice_and_shows_its_value(tmp_path: Path):
         None,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=dice,
         widget=None,
     )
@@ -219,7 +183,6 @@ async def test_send_rolls_only_the_emoji_of_a_dice(tmp_path: Path):
         None,
         lambda: True,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=dice,
         widget=None,
     )
@@ -239,7 +202,6 @@ async def test_send_takes_the_media_of_a_message_from_the_history(tmp_path: Path
         history,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
@@ -253,7 +215,6 @@ async def test_send_takes_the_media_of_a_message_from_the_history(tmp_path: Path
         None,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
@@ -273,7 +234,6 @@ async def test_send_rolls_the_dice_of_a_message_again(tmp_path: Path):
         history,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=dice,
         widget=None,
     )
@@ -296,7 +256,6 @@ async def test_send_takes_a_sticker_of_a_pack_by_its_number(
         None,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
@@ -323,7 +282,6 @@ async def test_send_gives_a_file_or_a_widget_its_text_as_the_caption(tmp_path: P
         None,
         lambda: True,
         deliver=deliver,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=widget,
     )
@@ -374,7 +332,6 @@ async def test_send_sends_an_html_file_as_a_widget_and_shows_only_its_data(tmp_p
         None,
         lambda: True,
         deliver=attach,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=widget,
     )
@@ -400,7 +357,6 @@ async def test_send_gives_a_widget_the_absolute_path_of_its_executable_on_reques
         None,
         lambda: True,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=widget,
     )
@@ -421,7 +377,6 @@ async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows
         None,
         lambda: True,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=widget,
     )
@@ -434,7 +389,6 @@ async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows
         None,
         lambda: False,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=widget,
     )
@@ -455,7 +409,6 @@ async def test_send_reads_a_widget_only_from_a_file_that_it_reaches(tmp_path: Pa
         None,
         lambda: False,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=widget,
     )
@@ -474,7 +427,6 @@ async def test_only_a_send_tool_given_a_sender_of_widgets_takes_a_widget(tmp_pat
         None,
         lambda: True,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )
@@ -489,7 +441,6 @@ async def test_only_a_send_tool_given_a_sender_of_widgets_takes_a_widget(tmp_pat
         None,
         lambda: True,
         deliver=AsyncMock(),
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=widget,
     )

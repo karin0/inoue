@@ -2,29 +2,50 @@ import json
 import os
 import re
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import SessionMessage, get_session_messages, project_key_for_directory
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from .mtproto import Fields
 
 _CONTEXT = ('chat', 'bot')
-QUOTE = re.compile(r'\s*\[\[reply_to:(\d+)\]\]\s*')
+MARKDOWN = '[[markdown]]'
+_MARK = re.compile(r'\s*\[\[(?:reply_to:(\d+)|markdown)\]\]\s*')
 _ABSENT = object()
+
+
+@dataclass(frozen=True, slots=True)
+class Marked:
+    '''A text that Claude wrote, after the marks that start it.'''
+
+    text: str
+    # The message that `[[reply_to:<id>]]` replies to.
+    quote: int | None
+    # Whether `[[markdown]]` makes the text a rich message.
+    rich: bool
+
+
+def marked(text: str) -> Marked:
+    quote, rich = None, False
+    while m := _MARK.match(text):
+        if m[1] is None:
+            rich = True
+        else:
+            quote = int(m[1])
+        text = text[m.end() :]
+    return Marked(text, quote, rich)
 
 
 def head(text: str) -> str:
     '''The start of the message that the answer `text` goes out as. Telegram
     strips the text of a message, and the handle cuts a long answer to the limit
     of its message, which keeps the start of the answer.'''
-    if m := QUOTE.match(text):
-        text = text[m.end() :]
-    return text.strip()[:256]
+    return marked(text).text.strip()[:256]
 
 
 def _said(block: Mapping[str, object]) -> str | None:
@@ -95,6 +116,9 @@ class Known:
     context: Mapping[str, object]
     # The latest sender of a prompt's message.
     sender: object
+    # The id of each rich message that an answer went out as, and the id of the
+    # message it answered.
+    rich: Mapping[int, int | None] = field(default_factory=dict)
 
     @classmethod
     def read(cls, session_id: str, cwd: str) -> Known:
@@ -151,10 +175,27 @@ class Known:
             fields['message'] = {k: v for k, v in message.items() if k != 'from'}
         return fields
 
+    def sent(self, id_of: Callable[[str], int | None]) -> Known:
+        '''`self` with the rich messages that its answers went out as, where
+        `id_of` gives the id of the message of an answer.'''
+        return replace(
+            self,
+            rich={
+                id: answered
+                for text, answered in self.answers.items()
+                if marked(text).rich and (id := id_of(text)) is not None
+            },
+        )
+
     def fold(self, m: Fields) -> Fields:
         '''`m` by reference when the context holds it, or else `m` itself.'''
         if self.is_answer(m):
-            if (answered := self.answers[cast('str', m['text'])]) is None:
+            answered = (
+                self.rich[cast('int', m['id'])]
+                if 'rich' in m
+                else self.answers[cast('str', m['text'])]
+            )
+            if answered is None:
                 return {'id': m['id']}
             return {'id': m['id'], 'answer_to': answered}
         if self.messages.get(cast('int', m['id'])) == _content(m):
@@ -162,11 +203,12 @@ class Known:
         return m
 
     def is_answer(self, m: Fields) -> bool:
-        return (
-            isinstance(text := m.get('text'), str)
-            and cast('Fields', m['from']).get('role') == 'bot'
-            and text in self.answers
+        held = (
+            m['id'] in self.rich
+            if 'rich' in m
+            else isinstance(text := m.get('text'), str) and text in self.answers
         )
+        return held and cast('Fields', m['from']).get('role') == 'bot'
 
     def is_own(self, m: Fields) -> bool:
         '''Whether `m` is an answer of the session or a message that it sent,

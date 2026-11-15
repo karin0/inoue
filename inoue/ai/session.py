@@ -103,7 +103,7 @@ from .history import (
     text_of,
     thread,
 )
-from .known import QUOTE, Known, Rewind, head, read, rewind_point
+from .known import MARKDOWN, Known, Marked, Rewind, head, marked, read, rewind_point
 from .mtproto import mtproto, page
 from .notify import Agent
 from .packs import stickers_tool
@@ -112,7 +112,7 @@ from .peers import Peers
 from .remote import Peer, Remote, Told, remote_of
 from .request import request_tool, send
 from .schedule import Task, quota, report, schedule_tool, tell_tool
-from .send import Deliver, TextSender, WidgetSender, react_tool, send_tool
+from .send import Deliver, DiceSender, WidgetSender, react_tool, send_tool
 from .transcript import Transcript
 from .widgets import answer, edit_tool
 
@@ -183,12 +183,15 @@ SEND_TOOL = f'mcp__{SERVER}__send'
 (SHELL_TOOL,) = shell.TOOLS
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 _QUOTE_HEAD = '[[reply_to:'
+_MARKS = (_QUOTE_HEAD, MARKDOWN)
 # A text that stays out of the chat, since Claude Code asks a turn that ends
 # without a text for one.
 SILENT = '[[silent]]'
 # Telegram sends each message of an album as its own update, so a turn answers
 # an album once this time passes without another of its messages.
 ALBUM_SECS = 1
+# Telegram keeps about this many bytes of the markdown of a rich message.
+RICH_BYTES = 35000
 # The reaction to a message that the turn running at its arrival did not take.
 UNJOINED = ReactionEmoji.ALIEN_MONSTER
 
@@ -235,20 +238,25 @@ recommended but not mandatory:
 - Express what you want to share, which may match or go beyond what the message asks
 - Send a link as its bare URL, despite what WebSearch may ask for
 - Say what you found, instead of pasting raw output
-- Use the send tool when you prefer a sticker, media, a formatted text, or an overlength text
 - Use relative paths from your working directory when using the shell tool
 - Save files inside your working directory, rather than in /tmp'''
 
 
 _TEXT = f'at most {MAX_TEXT_LENGTH} characters'
+_DIALECT = '''Telegram reads GitHub Flavored Markdown with `||spoiler||`, `==marked text==` \
+and `$formula$`, so escape a literal dollar sign as `\\$`.'''
 _REPLIES = f'''Each text that you write, before or after a tool call, and each media that \
 the send tool sends reach the chat at once as a message of their own. Each of them \
 replies to the message of the turn, and a text that starts with `[[reply_to:<id>]]` \
-replies to the message with that id instead. `{SILENT}` as an answer sends no message.'''
+replies to the message with that id instead. A text that starts with `{MARKDOWN}` is sent \
+as a rich message, which Telegram shows formatted and cuts after about {RICH_BYTES} bytes. \
+{_DIALECT} A text can start with both marks. `{SILENT}` as an answer sends no message.'''
 _INLINE_REPLY = f'''Your answer is one inline message, which joins every text that you \
 write and everything that you send. It can carry one media, but no voice message, video \
-note or dice. `markdown` can be sent more than once, but not in the same answer as a \
-media. To add no caption after a media or `markdown`, write only `{SILENT}`.'''
+note or dice. To add no caption after a media, write only `{SILENT}`. A text that starts \
+with `{MARKDOWN}` turns the message into a rich message, which Telegram shows formatted and \
+cuts after about {RICH_BYTES} bytes. {_DIALECT} A rich message cannot carry a media, so a \
+text that starts with `{MARKDOWN}` after a media appears as plain text.'''
 
 _UNATTENDED = '''A turn may also come without a message of the owner, with the `message` of \
 another agent or with one of these as its `event`:
@@ -413,8 +421,7 @@ def _options(
     history: History | None,
     shell_allowed: Callable[[], bool],
     send: Deliver,
-    rich: TextSender,
-    dice: TextSender,
+    dice: DiceSender,
     widget: WidgetSender | None,
     react: Callable[[int | None, str | None], Awaitable[None]] | None,
     known: Callable[[], Awaitable[Known]],
@@ -451,7 +458,6 @@ def _options(
                     history,
                     shell_allowed,
                     deliver=send,
-                    rich=rich,
                     dice=dice,
                     widget=widget,
                 ),
@@ -649,41 +655,37 @@ class Reply:
         if text.strip() == SILENT:
             self._sent = True
             return
-        quote = None
-        if m := QUOTE.match(text):
-            quote, text = int(m[1]), text[m.end() :]
-            if not text:
-                return
-        if await self._post(truncate_text(text, MAX_TEXT_LENGTH), quote):
-            self._texts.append(text)
+        answer = marked(text)
+        if not answer.text:
+            return
+        if await self._post(answer, text):
+            self._texts.append(answer.text)
             self._sent = True
         self._draft = ''
         await self._show()
 
-    async def _post(self, text: str, quote: int | None) -> bool:
-        '''Sends `text` as a reply to the message `quote` or to the one this
-        reply answers, and returns whether Telegram took it. A flood wait and a
-        network error send it again, where an error after Telegram took the text
-        posts it twice, and the turn goes on without a text that Telegram
-        refuses.'''
+    async def _post(self, answer: Marked, source: str) -> bool:
+        '''Sends `answer`, which Claude wrote as `source`, as a reply to the
+        message that it quotes or to the one this reply answers, and returns
+        whether Telegram took it. A flood wait and a network error send it
+        again, where an error after Telegram took the text posts it twice. A
+        rich message that Telegram refuses goes out as plain text, and the turn
+        goes on without a plain text that Telegram refuses.'''
         backoffs = iter(SEND_BACKOFF_SECS)
+        rich = answer.rich
         while True:
             try:
-                if (o := self._origin) is not None:
-                    await o.rs.reply(text, quote=quote, allow_not_modified=True)
-                else:
-                    to = self._answers if quote is None else quote
-                    await bot.send_message(
-                        self._chat_id,
-                        text,
-                        message_thread_id=self._thread_id or None,
-                        reply_parameters=(
-                            None
-                            if to is None
-                            else ReplyParameters(to, allow_sending_without_reply=True)
-                        ),
+                if rich:
+                    rich = await self._post_rich(answer, source)
+                if not rich:
+                    await self._post_plain(
+                        truncate_text(answer.text, MAX_TEXT_LENGTH), answer.quote
                     )
             except TelegramError as e:
+                if rich and isinstance(e, BadRequest):
+                    log.warning('ai: %d: rich text sent as plain: %s', self._chat_id, e)
+                    rich = False
+                    continue
                 backoff = next(backoffs, None)
                 match e:
                     case RetryAfter():
@@ -702,6 +704,39 @@ class Reply:
             else:
                 return True
 
+    async def _post_plain(self, text: str, quote: int | None):
+        if (o := self._origin) is not None:
+            await o.rs.reply(text, quote=quote, allow_not_modified=True)
+            return
+        to = self._answers if quote is None else quote
+        await bot.send_message(
+            self._chat_id,
+            text,
+            message_thread_id=self._thread_id or None,
+            reply_parameters=(
+                None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
+            ),
+        )
+
+    async def _post_rich(self, answer: Marked, source: str) -> bool:
+        '''Sends `answer` as a rich message, and returns whether the reply
+        takes one. `remember_rich` records the message whose id the bot
+        learns.'''
+        if (o := self._origin) is None:
+            sent = await send_rich(
+                self._chat_id,
+                answer.text,
+                message_thread_id=self._thread_id or None,
+                reply_to=self._answers if answer.quote is None else answer.quote,
+            )
+        elif o.rs.takes_rich():
+            sent = (await o.rs.reply_rich(answer.text, quote=answer.quote)).get_message()
+        else:
+            return False
+        if sent is not None:
+            remember_rich(self._chat_id, source, sent.message_id)
+        return True
+
     async def send(
         self, args: Mapping[str, object], media: MediaPayload, caption: str | None
     ) -> Message | None:
@@ -717,7 +752,7 @@ class Reply:
         elif not o.rs.takes_media(media):
             raise ValueError(
                 'This answer is one inline message. It cannot carry a voice message, a video '
-                'note, a second media, or a media together with `markdown`.'
+                'note, a second media, or a media in a rich message.'
             )
         else:
             sent = (await o.rs.reply(caption, media=media)).get_message()
@@ -741,26 +776,6 @@ class Reply:
             raise ValueError('This answer is one inline message, which carries no dice.')
         else:
             sent = (await o.rs.reply_dice(emoji)).get_message()
-        self._sent = True
-        return sent
-
-    async def send_rich(self, args: Mapping[str, object], markdown: str) -> Message | None:
-        '''Sends a rich message of `markdown` for the send call with `args`.'''
-        await self._reach(args)
-        if (o := self._origin) is None:
-            sent = await send_rich(
-                self._chat_id,
-                markdown,
-                message_thread_id=self._thread_id or None,
-                reply_to=self._answers,
-            )
-        elif not o.rs.takes_rich():
-            raise ValueError(
-                'This answer is one inline message and already carries a media, so it '
-                'cannot take `markdown`.'
-            )
-        else:
-            sent = (await o.rs.reply_rich(markdown)).get_message()
         self._sent = True
         return sent
 
@@ -886,11 +901,11 @@ class Reply:
 
     def _preview(self) -> str:
         '''The part of the text that Claude is writing that its message will show.'''
-        if m := QUOTE.match(self._draft):
-            return self._draft[m.end() :]
-        # The text may go on to a `[[reply_to:<id>]]`.
-        text = self._draft.lstrip()
-        return '' if text.startswith(_QUOTE_HEAD) or _QUOTE_HEAD.startswith(text) else text
+        text = marked(self._draft).text.lstrip()
+        # The text may go on to a mark.
+        if text.startswith(_QUOTE_HEAD) or any(m.startswith(text) for m in _MARKS):
+            return ''
+        return text
 
     async def _show(self):
         '''Edits the status message to show the status line and the preview.'''
@@ -1084,7 +1099,6 @@ class Session:
                 history=history,
                 shell_allowed=self._allows_shell,
                 send=self._send,
-                rich=self._send_rich,
                 dice=self._send_dice,
                 widget=self._send_widget if key[0] == USER_ID else None,
                 # The bot is no member of the chat of a guest message.
@@ -1545,9 +1559,6 @@ class Session:
     ) -> Awaitable[Message | None]:
         return self._current().reply.send(args, media, caption)
 
-    def _send_rich(self, args: Mapping[str, object], markdown: str) -> Awaitable[Message | None]:
-        return self._current().reply.send_rich(args, markdown)
-
     def _send_dice(self, args: Mapping[str, object], emoji: str) -> Awaitable[Message | None]:
         return self._current().reply.send_dice(args, emoji)
 
@@ -1638,8 +1649,9 @@ class Session:
             timer.cancel()
         return True
 
-    def known(self) -> Awaitable[Known]:
-        return asyncio.to_thread(Known.read, self._id, self._cwd)
+    async def known(self) -> Known:
+        known = await asyncio.to_thread(Known.read, self._id, self._cwd)
+        return known.sent(functools.partial(rich_answer, self._key[0]))
 
     async def compact(self, reply: Reply) -> tuple[int, int]:
         '''Returns the tokens of the context before and after compacting it, and
@@ -2099,9 +2111,25 @@ def remember_answer(chat_id: int, text: str):
     db[_answer_key(chat_id, text)] = ''
 
 
+def _rich_key(chat_id: int, text: str) -> str:
+    return f'ai-rich-{chat_id}-{hashlib.sha256(text.encode()).hexdigest()}'
+
+
+def remember_rich(chat_id: int, text: str, message_id: int):
+    '''Records the rich message that the answer `text` went out as, which comes
+    back as blocks in place of its text. The KV store keeps only its latest
+    keys.'''
+    db[_rich_key(chat_id, text)] = str(message_id)
+
+
+def rich_answer(chat_id: int, text: str) -> int | None:
+    '''The id of the rich message that `remember_rich` recorded for `text`.'''
+    return None if (id := db.get(_rich_key(chat_id, text))) is None else int(id)
+
+
 def is_answer(m: Message | None) -> bool:
     '''Whether `m` is an answer that `remember_answer` recorded, or a rich
-    answer to a guest message, which only the send tool makes.'''
+    answer to a guest message, which only a text of Claude makes.'''
     if m is None or (u := m.from_user) is None or u.id != bot.bot.id:
         return False
     if (text := m.text or m.caption) is not None:

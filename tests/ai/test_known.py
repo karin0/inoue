@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from inoue.ai.known import Known, Rewind, read, rewind_point
+from inoue.ai.known import Known, Marked, Rewind, marked, read, rewind_point
 from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
@@ -68,6 +68,46 @@ def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
 def test_an_answer_of_the_bot_refers_to_the_message_it_answered(known: Known):
     assert known.fold({'id': 11, 'from': BOT, 'text': 'A'}) == {'id': 11, 'answer_to': 10}
     assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12, 'answer_to': 10}
+
+
+def test_a_rich_answer_of_the_bot_refers_to_the_message_it_answered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 10, 'from': OWNER, 'text': 'q'})),
+        ('assistant', answer('[[markdown]]# A')),
+        ('assistant', answer('[[markdown]]# lost')),
+        ('assistant', answer('plain')),
+    )
+    ids = {'[[markdown]]# A': 11, 'plain': 13}
+    known = Known.read(SESSION, str(tmp_path)).sent(ids.get)
+    rich = {'blocks': [{'type': 'heading', 'text': 'A', 'size': 1}]}
+    assert known.rich == {11: 10}
+    assert known.fold({'id': 11, 'from': BOT, 'rich': rich}) == {'id': 11, 'answer_to': 10}
+    assert known.is_own({'id': 11, 'from': BOT, 'rich': rich})
+    # The bot recorded no id for this rich message, and someone else sent that one.
+    for m in ({'id': 12, 'from': BOT, 'rich': rich}, {'id': 11, 'from': OWNER, 'rich': rich}):
+        assert known.fold(m) == m
+        assert not known.is_own(m)
+
+
+@pytest.mark.parametrize(
+    ('text', 'answer'),
+    [
+        ('hi', Marked('hi', None, False)),
+        (' [[reply_to:5]] hi', Marked('hi', 5, False)),
+        ('[[markdown]]\n# hi', Marked('# hi', None, True)),
+        ('[[markdown]] [[reply_to:5]]hi', Marked('hi', 5, True)),
+        ('[[reply_to:5]][[markdown]]', Marked('', 5, True)),
+        ('hi [[markdown]]', Marked('hi [[markdown]]', None, False)),
+    ],
+)
+def test_the_marks_that_start_a_text_tell_how_it_goes_out(text: str, answer: Marked):
+    assert marked(text) == answer
 
 
 def test_a_message_that_a_prompt_or_a_tool_result_held_appears_as_its_id(known: Known):

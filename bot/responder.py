@@ -115,9 +115,12 @@ class Responder(Protocol):
         '''Whether a reply can be a rich message.'''
         return False
 
-    def reply_rich(self, text: str, *, html: bool = False) -> Awaitable[EditHandle]:
+    def reply_rich(
+        self, text: str, *, html: bool = False, quote: int | None = None
+    ) -> Awaitable[EditHandle]:
         '''Replies with a rich message of `text`, which is markdown, or HTML when
-        `html` holds. Only a responder that `takes_rich` does.'''
+        `html` holds, where `quote` is as in `reply`. Only a responder that
+        `takes_rich` does.'''
         raise TypeError(f'Cannot reply with a rich message: {self}')
 
     def takes_dice(self) -> bool:

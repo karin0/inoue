@@ -34,7 +34,9 @@ while a message whose text, media or widget has changed since appears in full.
 A prompt likewise leaves out its chat, the bot and the sender of its message
 while they equal the latest ones that the context holds. inoue finds what the
 context holds in every turn by reading the session's transcript through claude-agent-sdk, since
-the CLI decides what a compaction keeps.
+the CLI decides what a compaction keeps. A plain answer comes back with the
+text that the transcript holds. A rich answer comes back as blocks, so the KV
+store records the id of its message by the text that Claude wrote.
 
 ## Answers
 
@@ -42,5 +44,11 @@ A guest message comes from a chat that the bot is no member of, where the bot
 answers with one inline message, so the session of the guest messages of a chat
 has a system prompt of its own, which describes that answer. That message joins the replies and
 carries at most one media with an `InputMedia` type, so it shows a sticker as a
-photo. A rich message of the send tool turns the whole answer into a rich
-message, which carries no media.
+photo.
+
+A text that starts with `[[markdown]]` goes out as a rich message. The send
+tool has no rich message, since Claude rarely called it for a formatted answer
+and wrote a second text after the call that repeated the first. In the answer to a guest
+message it turns the whole inline message into a rich message, which carries no
+media. The bot learns no id of that inline message, so a rich answer to a guest
+message appears in full in a later prompt.

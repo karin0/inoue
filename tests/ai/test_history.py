@@ -833,7 +833,6 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
         None,
         lambda: False,
         deliver=deliver,
-        rich=AsyncMock(),
         dice=AsyncMock(),
         widget=None,
     )

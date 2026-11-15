@@ -175,9 +175,10 @@ class FakeResponder(Responder):
     def takes_rich(self) -> bool:
         return self.rich is not None
 
-    async def reply_rich(self, text: str, *, html: bool = False) -> FakeEditHandle:
+    async def reply_rich(self, text: str, *, html: bool = False, quote=None) -> FakeEditHandle:
         assert self.rich is not None
         self.rich.append(text)
+        self.quotes.append(quote)
         self.handle.rich.append((text, html))
         return self.handle
 
