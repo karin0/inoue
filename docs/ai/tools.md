@@ -2,8 +2,8 @@
 
 This document covers the tools of a session and the commands that it runs, in
 `inoue/ai/shell.py`, `tool_socket.py`, `tool_client.py`, `docs.py`,
-`chat_tools.py`, `send.py`, `widgets.py`, `request.py`, `pages.py`,
-`screenshot.py`, `transcript.py` and `packs.py`.
+`chat_tools.py`, `send.py`, `widgets.py`, `request.py`, `notify.py`,
+`pages.py`, `screenshot.py`, `transcript.py` and `packs.py`.
 
 The session searches and fetches the web and reads and writes files with
 Claude Code's own tools. The tools of inoue run commands through
@@ -60,6 +60,12 @@ with that data, so that inoue gives a page only to `USER_ID`. The `AiPage` table
 keeps the file of each page, the topic whose agent published it and the executable that answers its requests
 like those of a widget, and a page keeps its state in the files of that
 executable.
+
+The turns that the `notify` of an executable starts count against no limit of
+an agent, since most of them follow a request of `USER_ID`. For the requests
+of agents, `inoue/ai/notify.py` keeps one count for each widget and page, since
+a count for each agent would stop the agents whose turns only the requests of
+other agents start.
 
 ## Stickers
 

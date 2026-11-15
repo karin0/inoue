@@ -18,7 +18,7 @@ under `docs/` record the design, each for the code it covers:
 - [docs/ai/tools.md](docs/ai/tools.md): the tools, the commands, widgets, pages
   and stickers, in `inoue/ai/shell.py`, `tool_socket.py`, `tool_client.py`,
   `docs.py`, `chat_tools.py`, `send.py`, `widgets.py`, `request.py`,
-  `pages.py`, `screenshot.py`, `transcript.py` and `packs.py`.
+  `notify.py`, `pages.py`, `screenshot.py`, `transcript.py` and `packs.py`.
 - [docs/ai/history.md](docs/ai/history.md): the record of the private chat,
   `/rewind` and `/forget`, in `inoue/ai/mtproto.py`, `history.py`,
   `chat_tools.py` and `known.py`.

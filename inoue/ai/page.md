@@ -26,10 +26,8 @@ by its anchor in a link such as `themeparams`:
 
 ## Requests
 
-`on_request` is the path of an executable file. The bot runs it in the
-directory of the file for each request of the page, whether or not a turn of
-yours is running, so an edit of the file applies from the next request on. The
-page sends a request like this:
+`on_request` is the path of an executable file, which answers the requests
+that the page sends like this:
 
     const response = await fetch('request', {
       method: 'POST',
@@ -43,19 +41,16 @@ page sends a request like this:
   from the media tool, where `notify` is ignored.
 - It should exit with status 0 within 10 seconds, and print a JSON object of
   optional fields. `result` is a JSON value that becomes the `result` of the
-  response. `notify` is a string that starts a turn of yours with the `event`
-  `page`.
+  response.
 - A page can keep its state in the files that `on_request` reads and writes,
   which your turns can read and write too. The bot runs the requests of every
   page one at a time, so each request reads what the one before it wrote.
-- The request tool sends a request of yours to the file, where `notify` is
-  ignored.
-- With `wait` as true beside `notify`, the response waits until that turn
-  ends, with a timeout of 100 seconds, after which it has the status 504. The
-  first call of the request tool in the turn produces the `result` of the
+- With `wait` as true beside a string `notify`, the response waits until that
+  turn ends, with a timeout of 100 seconds, after which it has the status 504.
+  The first call of the request tool in the turn produces the `result` of the
   response and ends the wait.
-- When the file exits with another status, runs longer or prints anything
-  else, the response has the status 500. Without `on_request`, the response
-  has the status 404.
+- When the file exits with another status, runs longer, prints anything else
+  or gives `notify` a bad agent id, the response has the status 500. Without
+  `on_request`, the response has the status 404.
 - The bot accepts the requests of a page for 3 hours after it opens. A later
   request gets the status 401 until the owner opens the page again.

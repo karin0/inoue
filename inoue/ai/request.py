@@ -1,7 +1,9 @@
+from dataclasses import replace
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
 
+from bot import create_task
 from inoue.log import log
 
 from . import pages, widgets
@@ -10,7 +12,7 @@ from .history import link, recorded
 from .pages import Source
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Coroutine
 
     from claude_agent_sdk import SdkMcpTool
 
@@ -33,10 +35,13 @@ def _target(message_id: int, thread_id: int) -> Source | int | None:
 
 
 def request_tool(
-    thread_id: int, source: Callable[[], Source | int | None]
+    thread_id: int,
+    source: Callable[[], Source | int | None],
+    turn: Callable[[int, str, Source | int], Coroutine[object, object, None]],
 ) -> SdkMcpTool[RequestArgs]:
     '''The request tool of the agent of a topic, where `source` gives the page
-    or the message of the widget that started the turn.'''
+    or the message of the widget that started the turn, and `turn` runs a turn
+    of the agent of another topic about a `notify` text of the request.'''
 
     @tool(
         'request',
@@ -54,11 +59,15 @@ def request_tool(
             return error(f'Message {message_id} has no widget and links no page.')
         match target, args['request']:
             case int(widget), str(text):
-                await widgets.request(widget, text)
+                woken = await widgets.request(widget, text, thread_id)
             case int(), _:
                 return error('The `request` of a widget is a string.')
             case Source() as page, query:
-                await page.request(query)
+                woken = await page.request(query, thread_id)
+                # The response of a page waits only for the turn of this agent.
+                target = replace(page, response=None)
+        for agent, notify in woken.items():
+            create_task(turn(agent, notify, target))
         log.info('request: %s', args)
         return {'content': [{'type': 'text', 'text': 'Sent.'}]}
 

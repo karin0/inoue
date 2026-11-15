@@ -4185,7 +4185,7 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
     widget = {'html': '<p>a</p>', 'chat_data': '{"n":2}'}
     record(
-        m := TgMessage.de_json(
+        TgMessage.de_json(
             {
                 'message_id': 80,
                 'date': 0,
@@ -4205,7 +4205,7 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
 
     monkeypatch.setattr(FakeClient, 'hook', see)
     query = {'id': 'q'}
-    answer = AsyncMock(return_value=(m, 'two'))
+    answer = AsyncMock(return_value=(80, {3: 'two'}))
     monkeypatch.setattr(ai, 'answer', answer)
     await ai.handle_widget_query(query)
     answer.assert_awaited_once_with(query)
@@ -4222,6 +4222,47 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     assert getattr(answered.kwargs.get('reply_parameters'), 'message_id', None) == 80
 
 
+@pytest.mark.usefixtures('agents')
+async def test_a_notify_of_a_widget_for_another_agent_runs_a_turn_in_the_topic_of_that_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+):
+    record(
+        TgMessage.de_json(
+            {
+                'message_id': 80,
+                'date': 0,
+                'chat': {'id': USER_ID, 'type': 'private'},
+                'from': BOT_SENDER,
+                'message_thread_id': 3,
+                'is_topic_message': True,
+                'widget': {'html': '<p>a</p>', 'chat_data': '1'},
+            },
+            None,
+        )
+    )
+    sources: list[object] = []
+
+    async def see(_: str):
+        sources.append(ai.sessions[USER_ID, 5]._current().source)
+
+    monkeypatch.setattr(FakeClient, 'hook', see)
+    monkeypatch.setattr(ai, 'answer', AsyncMock(return_value=(80, {5: 'yours'})))
+    await ai.handle_widget_query({'id': 'q'})
+    await spin()
+    await asyncio.gather(*fired)
+    [prompt] = unattended(clients[0])
+    assert (prompt['event'], prompt['notify']) == ('widget', 'yours')
+    assert sources == [80]
+    assert cast('dict', prompt['message'])['widget'] == {'data': '1'}
+    answered = posts.await_args
+    assert answered is not None
+    assert answered.kwargs['message_thread_id'] == 5
+    assert answered.kwargs.get('reply_parameters') is None
+
+
 @pytest.mark.parametrize('wait', [False, True])
 async def test_a_request_of_a_page_runs_a_turn_of_the_topic_that_published_it(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock, wait: bool
@@ -4235,7 +4276,7 @@ async def test_a_request_of_a_page_runs_a_turn_of_the_topic_that_published_it(
         sources.append(ai.sessions[USER_ID, 3]._current().source)
 
     monkeypatch.setattr(FakeClient, 'hook', see)
-    await ai._page_turn(3, 'two', source)
+    await ai._notified(3, 'two', source)
     assert sources == [source]
     [prompt] = unattended(clients[0])
     assert (prompt['event'], prompt['notify'], prompt['page']) == ('page', 'two', '~/a/page.html')

@@ -1,5 +1,6 @@
-'''Prints the guide to a topic, the file `<topic>.md` beside this one, with the
-sections of the document of Telegram about it, or one of these sections:
+'''Prints the guide to a topic, the file `<topic>.md` beside this one and the
+`requests.md` that the topics share, with the sections of the document of
+Telegram about it, or one of these sections:
 `docs.py <topic> [<section>]`. `tool_client.py` also runs it isolated, so it
 imports only the standard library.'''
 
@@ -121,6 +122,12 @@ def _fetch(path: str) -> str:
     return response.read().decode()
 
 
+def guides(topic: str) -> tuple[Path, Path]:
+    '''The files of the guide to `topic`, whose executable takes requests as
+    the second one tells.'''
+    return Path(__file__).with_name(f'{topic}.md'), Path(__file__).with_name('requests.md')
+
+
 def main(command: str, args: list[str]) -> int:
     '''Runs `command`, the name that the usage shows, with `args`.'''
     parser = argparse.ArgumentParser(
@@ -138,9 +145,10 @@ def main(command: str, args: list[str]) -> int:
     topic = TOPICS[parsed.topic]
     if parsed.section is None:
         # The guide stays readable when Telegram is out of reach.
-        guide = Path(__file__).with_name(f'{parsed.topic}.md')
-        _trace(_tilde(guide))
-        sys.stdout.write(f"{guide.read_text()}\nSections of Telegram's document:\n")
+        for guide in guides(parsed.topic):
+            _trace(_tilde(guide))
+            sys.stdout.write(f'{guide.read_text()}\n')
+        sys.stdout.write("Sections of Telegram's document:\n")
     text = _fetch(PATH.format(topic.document))
     if parsed.section is None:
         sys.stdout.write(f'{listed(sections(text, topic.excluded))}\n')

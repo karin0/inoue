@@ -42,8 +42,8 @@ def linking(id: int, url: str) -> Message:
 def sent(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
     '''The requests that the tool sends to the widgets and to the pages.'''
     monkeypatch.setattr(pages.bot.bot, 'username', 'test_bot')
-    monkeypatch.setattr(widgets, 'request', widget := AsyncMock())
-    monkeypatch.setattr(pages.Source, 'request', page := AsyncMock())
+    monkeypatch.setattr(widgets, 'request', widget := AsyncMock(return_value={}))
+    monkeypatch.setattr(pages.Source, 'request', page := AsyncMock(return_value={}))
     return widget, page
 
 
@@ -52,7 +52,7 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
 ):
     widget, page = sent
     source: pages.Source | int | None = None
-    tool = request.request_tool(THREAD, lambda: source)
+    tool = request.request_tool(THREAD, lambda: source, AsyncMock())
 
     assert text(await tool.handler({'request': 'a'})) == (
         'No page or widget started this turn, so give a `message_id`.',
@@ -61,7 +61,7 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
 
     source = 7
     assert text(await tool.handler({'request': 'b'})) == ('Sent.', False)
-    widget.assert_awaited_once_with(7, 'b')
+    widget.assert_awaited_once_with(7, 'b', THREAD)
     assert text(await tool.handler({'request': {'b': 1}})) == (
         'The `request` of a widget is a string.',
         True,
@@ -69,14 +69,14 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
 
     source = pages.Source('id', '/a.html', asyncio.get_running_loop().create_future())
     assert text(await tool.handler({'request': {'b': 1}})) == ('Sent.', False)
-    page.assert_awaited_once_with({'b': 1})
+    page.assert_awaited_once_with({'b': 1}, THREAD)
 
 
 async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_message(
     sent: tuple[AsyncMock, AsyncMock],
 ):
     widget, page = sent
-    tool = request.request_tool(THREAD, lambda: 7)
+    tool = request.request_tool(THREAD, lambda: 7, AsyncMock())
     message(50, widget={'html': '<p>a</p>'})
     own = db.set_ai_page('own', THREAD, '/own.html', None)
     other = db.set_ai_page('other', THREAD + 1, '/other.html', None)
@@ -86,10 +86,10 @@ async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_mess
     message(54, text='a')
 
     assert text(await tool.handler({'request': 'a', 'message_id': 50})) == ('Sent.', False)
-    widget.assert_awaited_once_with(50, 'a')
+    widget.assert_awaited_once_with(50, 'a', THREAD)
 
     assert text(await tool.handler({'request': [1], 'message_id': 51})) == ('Sent.', False)
-    page.assert_awaited_once_with([1])
+    page.assert_awaited_once_with([1], THREAD)
     assert request._target(51, THREAD) == pages.Source(own, '/own.html', None)
 
     for id in (52, 53, 54, 55):
@@ -98,6 +98,28 @@ async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_mess
             True,
         )
     assert (widget.await_count, page.await_count) == (1, 1)
+
+
+async def test_the_request_tool_starts_the_turns_of_the_notified_agents(
+    sent: tuple[AsyncMock, AsyncMock],
+):
+    widget, page = sent
+    source: pages.Source | int = 7
+    tool = request.request_tool(THREAD, lambda: source, turn := AsyncMock())
+    widget.return_value = {5: 'yours', 6: 'wait'}
+    await tool.handler({'request': 'a'})
+    await asyncio.sleep(0)
+    assert [c.args for c in turn.await_args_list] == [(5, 'yours', 7), (6, 'wait', 7)]
+
+    turn.reset_mock()
+    source = pages.Source('id', '/a.html', asyncio.get_running_loop().create_future())
+    page.return_value = {5: 'yours'}
+    await tool.handler({'request': 1})
+    await asyncio.sleep(0)
+    # The response of the page waits only for the turn of the requester.
+    assert [c.args for c in turn.await_args_list] == [
+        (5, 'yours', pages.Source('id', '/a.html', None))
+    ]
 
 
 def test_the_schema_of_the_request_tool_takes_a_json_value():

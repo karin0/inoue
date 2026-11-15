@@ -10,10 +10,12 @@ from telegram import Message
 from telegram.error import BadRequest
 
 from bot import widget
-from inoue.ai import shell, widgets
+from inoue.ai import notify, shell, widgets
 from inoue.ai.history import entry, record, recorded
 from inoue.db import db
 from inoue.env import USER_ID
+
+from .conftest import EAST, SOUTH
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -71,6 +73,7 @@ def requests(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(shell, 'scope_argv', lambda _unit, _secs, command: ['bash', '-c', command])
     monkeypatch.setattr(shell, 'stop_scope', AsyncMock())
     monkeypatch.setattr(widgets, '_lock', asyncio.Lock())
+    monkeypatch.setattr(notify, '_left', {})
     monkeypatch.setattr(widget.bot, 'do_api_request', request := AsyncMock(return_value=True))
     return request
 
@@ -108,14 +111,12 @@ async def test_requests_write_the_chat_data_one_at_a_time_and_get_their_results(
     assert m is not None
     assert m.api_kwargs['widget'] == {'html': '<p>a</p>', 'chat_data': '2'}
     assert (await entry(m))['widget'] == {'data': '2'}
-    assert notified[0] is None
-    assert notified[1] is not None
-    assert (notified[1][0].api_kwargs['widget'], notified[1][1]) == (m.api_kwargs['widget'], 'two')
+    assert notified == [(WIDGET, {}), (WIDGET, {THREAD: 'two'})]
 
 
 async def test_a_request_that_keeps_the_chat_data_edits_nothing(handler: Path, requests: AsyncMock):
     handler.write_text(f'#!{sys.executable}\nimport sys\nprint(\'{{"data": "", "result": "x"}}\')')
-    assert await widgets.answer(query()) is None
+    assert await widgets.answer(query()) == (WIDGET, {})
     assert calls(requests) == [answered('tap', 'x')]
 
 
@@ -136,6 +137,7 @@ async def test_an_empty_chat_data_clears_it(handler: Path, requests: AsyncMock):
         ('print("nope")', 'JSONDecodeError'),
         ('print(\'{"data": 1}\')', 'Invalid output'),
         ('print(\'{"date": "1"}\')', 'Invalid output'),
+        ('print(\'{"data": "1", "notify": {"west": "a"}}\')', 'Invalid notify'),
     ],
 )
 async def test_a_failed_request_writes_nothing_and_gets_an_answer_without_a_result(
@@ -146,7 +148,7 @@ async def test_a_failed_request_writes_nothing_and_gets_an_answer_without_a_resu
     reason: str,
 ):
     handler.write_text(f'#!{sys.executable}\n{script}')
-    assert await widgets.answer(query()) is None
+    assert await widgets.answer(query()) == (WIDGET, {})
     assert calls(requests) == [answered('tap', None)]
     assert f'widget: {WIDGET}: ' in caplog.text
     assert reason in caplog.text
@@ -191,16 +193,59 @@ async def test_the_edit_tool_replaces_the_chat_data_after_a_running_request(requ
     assert m.api_kwargs['widget'] == {'html': '<p>a</p>', 'chat_data': '9'}
 
 
+# Writes the requester into the chat data, and notifies the agents `east` and
+# `topic-32`.
+TABLE = '''
+import json, sys
+q = json.load(sys.stdin)
+data = f"{q.get('agent')}:{q['request']}"
+print(json.dumps({'data': data, 'notify': {'east': 'yours', 'topic-32': 'wait'}}))
+'''
+
+
+@pytest.mark.usefixtures('players')
+async def test_a_notify_object_is_for_the_agents_of_its_ids(handler: Path, requests: AsyncMock):
+    handler.write_text(f'#!{sys.executable}\n{TABLE}')
+    assert await widgets.answer(query()) == (WIDGET, {EAST: 'yours', SOUTH: 'wait'})
+    assert calls(requests) == [edit('None:tap'), answered('tap', None)]
+
+
+@pytest.mark.usefixtures('players')
+async def test_a_request_of_an_agent_tells_its_id_and_notifies_the_other_agents(
+    handler: Path, requests: AsyncMock
+):
+    handler.write_text(f'#!{sys.executable}\n{TABLE}')
+    assert await widgets.request(WIDGET, 'a', EAST) == {SOUTH: 'wait'}
+    assert await widgets.request(WIDGET, 'b', SOUTH) == {EAST: 'yours'}
+    assert calls(requests) == [edit('east:a'), edit('topic-32:b')]
+
+
 @pytest.mark.usefixtures('handler')
-async def test_a_request_of_the_agent_writes_the_chat_data_and_starts_no_turn(
+async def test_a_request_of_the_owning_agent_writes_the_chat_data_and_starts_no_turn(
     requests: AsyncMock,
 ):
-    await widgets.request(WIDGET, 'a')
+    assert await widgets.request(WIDGET, 'a', THREAD) == {}
     # The second request of the counter notifies.
-    await widgets.request(WIDGET, 'b')
+    assert await widgets.request(WIDGET, 'b', THREAD) == {}
     assert calls(requests) == [edit('1'), edit('2')]
     with pytest.raises(ValueError, match='takes no requests'):
-        await widgets.request(WIDGET + 1, 'a')
+        await widgets.request(WIDGET + 1, 'a', THREAD)
+
+
+@pytest.mark.usefixtures('players')
+async def test_the_requests_of_agents_run_until_they_started_every_turn_that_they_may(
+    handler: Path, requests: AsyncMock, monkeypatch: pytest.MonkeyPatch
+):
+    handler.write_text(f'#!{sys.executable}\n{TABLE}')
+    monkeypatch.setattr(notify, 'WAKES', 2)
+    await widgets.request(WIDGET, 'a', EAST)
+    await widgets.request(WIDGET, 'b', SOUTH)
+    with pytest.raises(ValueError, match='the 2 turns of other agents'):
+        await widgets.request(WIDGET, 'c', EAST)
+    assert calls(requests) == [edit('east:a'), edit('topic-32:b')]
+    # A request of the owner lets them go on.
+    await widgets.answer(query())
+    assert await widgets.request(WIDGET, 'd', EAST) == {SOUTH: 'wait'}
 
 
 async def test_a_failed_request_of_the_agent_keeps_the_chat_data(
@@ -208,7 +253,7 @@ async def test_a_failed_request_of_the_agent_keeps_the_chat_data(
 ):
     handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
     with pytest.raises(ValueError, match='boom'):
-        await widgets.request(WIDGET, 'a')
+        await widgets.request(WIDGET, 'a', THREAD)
     assert calls(requests) == []
 
 

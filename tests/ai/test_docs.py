@@ -1,8 +1,6 @@
 import asyncio
 import re
 
-from pathlib import Path
-
 import pytest
 
 from claude_agent_sdk import create_sdk_mcp_server
@@ -107,5 +105,7 @@ async def test_the_help_of_the_command_tells_of_the_guides():
 
 @pytest.mark.parametrize('topic', sorted(docs.TOPICS))
 def test_a_guide_calls_the_command_with_its_own_topic(topic: str):
-    guide = Path('inoue/ai', f'{topic}.md').read_text()
+    guide = ''.join(g.read_text() for g in docs.guides(topic))
+    # The guide to each topic tells how its executable takes requests.
+    assert 'starts turns with the `event` `widget` or `page`' in ' '.join(guide.split())
     assert set(re.findall(rf'{tool_socket.COMMAND} {tool_socket.DOCS} (\w+)', guide)) == {topic}

@@ -11,8 +11,8 @@ from inoue.db import db
 from inoue.env import USER_ID
 from inoue.log import log
 
-from . import shell
-from .history import record, recorded
+from . import notify, shell
+from .history import record, recorded, thread
 
 if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 # Telegram fails a request unanswered for 15 seconds, and
 # each request waits for the ones before it.
 ON_REQUEST_SECS = 2
-OUTPUT_FIELDS = frozenset(('data', 'result', 'notify'))
 
 # Each request reads the chat data of the edit before it.
 _lock = asyncio.Lock()
@@ -54,10 +53,11 @@ def edit_tool() -> SdkMcpTool[EditArgs]:
     return edit
 
 
-async def answer(query: object) -> tuple[Message, str] | None:
+async def answer(query: object) -> tuple[int, dict[int, str]]:
     '''Answers a request of a widget of the private chat of `USER_ID` through
-    its `on_request` from the send tool, and returns the widget's message with
-    the `notify` text of `on_request`.'''
+    its `on_request` from the send tool, and returns the id of the widget's
+    message with the `notify` texts of `on_request` as `notify.texts` gives
+    them.'''
     match query:
         case {
             'id': str(id),
@@ -72,41 +72,49 @@ async def answer(query: object) -> tuple[Message, str] | None:
             pass
         case _:
             raise ValueError(f'Unknown widget query: {query}')
+    notify.admit(message_id, None)
     async with _lock:
         try:
-            m, output = await _run(message_id, on_request, request)
-            await answer_widget_query(id, output.get('result'))
+            result, woken = await _run(message_id, on_request, request, None)
+            await answer_widget_query(id, result)
         except (ValueError, TelegramError) as e:
             log.warning('widget: %d: %s: %s', message_id, type(e).__name__, e)
             # A widget waits 15 seconds for an unanswered request to fail.
             await answer_widget_query(id, None)
-            return None
-    return None if (text := output.get('notify')) is None else (m, text)
+            return message_id, {}
+    return message_id, woken
 
 
-async def request(message_id: int, text: str):
-    '''Sends the request `text` of its agent to the `on_request` of the widget
-    of a message, whose `data` becomes the chat data.'''
+async def request(message_id: int, text: str, by: int) -> dict[int, str]:
+    '''Sends the request `text` of the agent of the topic `by` to the
+    `on_request` of the widget of a message, whose `data` becomes the chat
+    data, and returns the `notify` texts for the other agents.'''
+    notify.admit(message_id, by)
     async with _lock:
         if (on_request := db.ai_widget(USER_ID, message_id)) is None:
             raise ValueError('This widget takes no requests.')
-        await _run(message_id, on_request, text)
+        _, woken = await _run(message_id, on_request, text, by)
+    return notify.started(message_id, woken, by)
 
 
-async def _run(message_id: int, on_request: str, request: str) -> tuple[Message, dict[str, str]]:
-    '''The widget's message and the output of `on_request` for `request`, whose
-    `data` becomes the chat data.'''
+async def _run(
+    message_id: int, on_request: str, request: str, by: int | None
+) -> tuple[str | None, dict[int, str]]:
+    '''The `result` and the `notify` texts of `on_request` for `request` of
+    `by`, whose `data` becomes the chat data.'''
     m = recorded(message_id)
     # The record of a message keeps the `AiWidget` row of its widget.
     assert m is not None
     data: str | None = m.api_kwargs['widget'].get('chat_data')
-    raw = await shell.ask(on_request, {'request': request, 'data': data}, ON_REQUEST_SECS)
-    if not (raw.keys() <= OUTPUT_FIELDS and all(isinstance(v, str) for v in raw.values())):
+    stdin = {'request': request, 'data': data, **notify.requester(by)}
+    raw = dict(await shell.ask(on_request, stdin, ON_REQUEST_SECS))
+    woken = notify.texts(raw.pop('notify', None), thread(m))
+    if not (raw.keys() <= {'data', 'result'} and all(isinstance(v, str) for v in raw.values())):
         raise ValueError(f'Invalid output: {raw}')
     output = cast('dict[str, str]', raw)
     if (new := output.get('data')) is not None and new != (data or ''):
-        m = await _write(m, new)
-    return m, output
+        await _write(m, new)
+    return output.get('result'), woken
 
 
 async def _write(m: Message, data: str) -> Message:

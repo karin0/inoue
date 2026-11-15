@@ -17,9 +17,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from playwright.async_api import async_playwright
 
 from bot import env
-from inoue.ai import pages, shell
+from inoue.ai import notify, pages, shell
 from inoue.db import db
 from inoue.env import USER_ID
+
+from .conftest import EAST, SOUTH
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -274,8 +276,8 @@ async def test_the_first_request_of_a_turn_answers_the_request_that_waits_for_it
     requested = asyncio.Event()
 
     async def turn(source: pages.Source):
-        await source.request('answer')
-        await source.request('wait')
+        await source.request('answer', THREAD)
+        await source.request('wait', THREAD)
         requested.set()
         await ended.wait()
 
@@ -294,14 +296,14 @@ async def test_a_request_of_a_turn_fails_with_the_stderr_of_the_file(
     id, html, handler = page
     response = asyncio.get_running_loop().create_future()
     source = pages.Source(id, str(html), response)
-    await source.request('a')
+    await source.request('a', THREAD)
     assert response.result() == {'request': 'a', 'count': 1}
     handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
     with pytest.raises(ValueError, match='boom'):
-        await source.request('a')
+        await source.request('a', THREAD)
     db.set_ai_page('other', THREAD, str(html), None)
     with pytest.raises(ValueError, match='takes no requests'):
-        await source.request('a')
+        await source.request('a', THREAD)
 
 
 async def test_a_request_stops_waiting_for_a_long_turn_which_goes_on(
@@ -345,9 +347,11 @@ async def test_a_request_whose_turn_fails_answers_500(
         ('import sys\nprint("boom", file=sys.stderr)\nsys.exit(1)', 'exit status 1\nboom'),
         ('print("[]")', 'Invalid output'),
         ('print(\'{"data": "1"}\')', 'Invalid output'),
-        ('print(\'{"notify": 1}\')', 'Invalid output'),
+        ('print(\'{"notify": 1}\')', 'Invalid notify'),
         ('print(\'{"wait": true}\')', 'Invalid output'),
         ('print(\'{"notify": "a", "wait": 1}\')', 'Invalid output'),
+        ('print(\'{"notify": {"west": "a"}}\')', 'Invalid notify'),
+        ('print(\'{"notify": {}, "wait": true}\')', 'Invalid output'),
     ],
 )
 async def test_a_failed_request_answers_500_and_warns_the_owner(
@@ -365,6 +369,47 @@ async def test_a_failed_request_answers_500_and_warns_the_owner(
         assert notified == []
 
 
+# Answers each request with its requester, and notifies the agents `east` and
+# `topic-32`.
+TABLE = '''
+import json, sys
+q = json.load(sys.stdin)
+print(json.dumps({'result': q.get('agent'), 'notify': {'east': 'yours', 'topic-32': 'wait'}}))
+'''
+
+
+@pytest.mark.usefixtures('players')
+async def test_a_notify_object_starts_a_turn_of_each_agent_of_its_ids(
+    page: tuple[str, Path, Path],
+):
+    id, html, handler = page
+    handler.write_text(f'#!{sys.executable}\n{TABLE}')
+    source = pages.Source(id, str(html), None)
+    async with serving() as (url, started):
+        assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": null}')
+        assert started == [(EAST, 'yours', source), (SOUTH, 'wait', source)]
+
+
+@pytest.mark.usefixtures('players')
+async def test_a_request_of_an_agent_tells_its_id_and_notifies_the_other_agents(
+    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
+):
+    id, html, handler = page
+    handler.write_text(f'#!{sys.executable}\n{TABLE}')
+    monkeypatch.setattr(notify, 'WAKES', 2)
+    response = asyncio.get_running_loop().create_future()
+    source = pages.Source(id, str(html), response)
+    assert await source.request(1, EAST) == {SOUTH: 'wait'}
+    assert response.result() == 'east'
+    assert await source.request(1, SOUTH) == {EAST: 'yours'}
+    with pytest.raises(ValueError, match='the 2 turns of other agents'):
+        await source.request(1, EAST)
+    # A request of the owner lets them go on.
+    async with serving() as (url, _):
+        await post(f'{url}request', init_data(id), 1)
+    assert await source.request(1, EAST) == {SOUTH: 'wait'}
+
+
 # Answers each request with its `preview` and notifies.
 NOTIFYING = '''
 import json, sys
@@ -380,15 +425,15 @@ async def test_a_request_of_a_screenshot_tells_the_file_and_starts_no_turn(
     async with serving() as (url, started):
         assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": false}')
         assert len(started) == 1
-        response = await pages.screenshot_request(str(html), str(handler), '1')
+        response = await pages.screenshot_request((THREAD, str(html), str(handler)), '1')
         assert (response.status, response.text) == (200, '{"result": true}')
         assert len(started) == 1
 
     monkeypatch.setattr(pages.log, 'warning', warning := MagicMock())
-    assert (await pages.screenshot_request(str(html), None, '1')).status == 404
-    assert (await pages.screenshot_request(str(html), str(handler), '{')).status == 400
+    assert (await pages.screenshot_request((THREAD, str(html), None), '1')).status == 404
+    assert (await pages.screenshot_request((THREAD, str(html), str(handler)), '{')).status == 400
     handler.write_text(f'#!{sys.executable}\nraise SystemExit(3)')
-    assert (await pages.screenshot_request(str(html), str(handler), '1')).status == 500
+    assert (await pages.screenshot_request((THREAD, str(html), str(handler)), '1')).status == 500
     warning.assert_called_once()
 
 

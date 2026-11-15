@@ -22,7 +22,7 @@ from inoue.env import USER_ID
 from inoue.log import log
 from inoue.text import tilde
 
-from . import shell
+from . import notify, shell
 from .tool_socket import COMMAND, DOCS
 
 if TYPE_CHECKING:
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from .chat_tools import ToolResult
 
-# Runs a turn of the agent of a topic about the `notify` text that the
+# Runs a turn of the agent of a topic about a `notify` text that the
 # `on_request` of a page returned.
 type Turn = Callable[[int, str, Source], Coroutine[object, object, None]]
 
@@ -158,27 +158,26 @@ async def _html(request: web.Request) -> web.Response:
 
 
 async def _answer(
-    on_request: str, query: object, *, preview: bool
-) -> tuple[object, tuple[str, bool] | None]:
-    '''The `result` of `on_request` for `query`, and the `notify` text that
-    starts a turn with its `wait`.'''
-    stdin = {'request': query, 'preview': preview}
+    on_request: str, stdin: dict[str, object], owner: int
+) -> tuple[object, dict[int, str], bool]:
+    '''The `result` of `on_request` for `stdin`, its `notify` texts as
+    `notify.texts` gives them for the topic `owner` of the page, and its
+    `wait`.'''
     match await shell.ask(on_request, stdin, REQUEST_SECS):
-        case {'notify': str(text), 'wait': bool(wait), **rest}:
-            turn = (text, wait)
-        case {'notify': str(text), **rest}:
-            turn = (text, False)
+        case {'notify': str() as raw, 'wait': bool(wait), **rest}:
+            pass
         case {**rest}:
-            turn = None
+            raw, wait = rest.pop('notify', None), False
     if rest.keys() <= {'result'}:
-        return rest.get('result'), turn
+        return rest.get('result'), notify.texts(raw, owner), wait
     raise ValueError(f'Invalid output: {rest}')
 
 
 async def _respond(
-    path: str, on_request: str | None, body: str, *, preview: bool
-) -> tuple[object, tuple[str, bool] | None]:
-    '''`_answer` for the request with `body` of the page of the file `path`.'''
+    page: tuple[int, str, str | None], body: str, *, preview: bool
+) -> tuple[object, dict[int, str], bool]:
+    '''`_answer` for the request with `body` that `USER_ID` sends from `page`.'''
+    owner, path, on_request = page
     if on_request is None:
         raise web.HTTPNotFound(text='This page takes no requests.')
     try:
@@ -187,17 +186,17 @@ async def _respond(
         raise web.HTTPBadRequest(text='The body is no JSON.') from e
     async with _lock:
         try:
-            return await _answer(on_request, query, preview=preview)
+            return await _answer(on_request, {'request': query, 'preview': preview}, owner)
         except ValueError as e:
             log.warning('page: %s: %s', tilde(path), e)
             raise web.HTTPInternalServerError(text='The request failed.') from e
 
 
-async def screenshot_request(path: str, on_request: str | None, body: str) -> web.Response:
-    '''The response to the request with `body` that the page of the file `path`
-    sends in a screenshot, which starts no turn.'''
+async def screenshot_request(page: tuple[int, str, str | None], body: str) -> web.Response:
+    '''The response to the request with `body` that `page` sends in a
+    screenshot, which starts no turn.'''
     try:
-        result, _ = await _respond(path, on_request, body, preview=True)
+        result, _, _ = await _respond(page, body, preview=True)
     except web.HTTPException as e:
         return e
     return web.json_response({'result': result})
@@ -212,44 +211,50 @@ class Source:
     path: str
     response: asyncio.Future[object] | None
 
-    async def request(self, query: object):
-        '''Sends `query` of the turn to the `on_request` of the page, whose
-        `result` the response that still waits takes.'''
+    async def request(self, query: object, by: int) -> dict[int, str]:
+        '''Sends `query` of the turn of the agent of the topic `by` to the
+        `on_request` of the page, whose `result` the response that still waits
+        takes, and returns the `notify` texts for the other agents.'''
         page = db.ai_page(self.id)
         # The bot keeps the row of every published page.
         assert page is not None
         if (on_request := page[2]) is None:
             raise ValueError('This page takes no requests.')
+        notify.admit(self.id, by)
+        stdin = {'request': query, 'preview': False, **notify.requester(by)}
         async with _lock:
-            result, _ = await _answer(on_request, query, preview=False)
+            result, woken, _ = await _answer(on_request, stdin, page[0])
         if self.response is not None and not self.response.done():
             self.response.set_result(result)
+        return notify.started(self.id, woken, by)
 
 
 async def _request(turn: Turn, request: web.Request) -> web.Response:
-    id, (thread_id, path, on_request) = _page(request)
-    result, started = await _respond(path, on_request, await request.text(), preview=False)
-    if started is not None:
-        text, wait = started
-        response = asyncio.get_running_loop().create_future() if wait else None
-        task = create_task(turn(thread_id, text, Source(id, path, response)))
-        if response is not None:
-            # The turn goes on after the request stops waiting for it.
-            await asyncio.wait(
-                (task, response), timeout=WAIT_SECS, return_when=asyncio.FIRST_COMPLETED
-            )
-            if response.done():
-                result = response.result()
-            elif not task.done():
-                raise web.HTTPGatewayTimeout(text='The turn is still running.')
-            elif task.cancelled() or task.exception() is not None:
-                raise web.HTTPInternalServerError(text='The turn failed.')
+    id, page = _page(request)
+    notify.admit(id, None)
+    result, woken, wait = await _respond(page, await request.text(), preview=False)
+    response = asyncio.get_running_loop().create_future() if wait else None
+    tasks = [
+        create_task(turn(thread_id, text, Source(id, page[1], response)))
+        for thread_id, text in woken.items()
+    ]
+    if response is not None:
+        # A `wait` comes with the one turn of a string `notify`, which goes on
+        # after the request stops waiting for it.
+        [task] = tasks
+        await asyncio.wait((task, response), timeout=WAIT_SECS, return_when=asyncio.FIRST_COMPLETED)
+        if response.done():
+            result = response.result()
+        elif not task.done():
+            raise web.HTTPGatewayTimeout(text='The turn is still running.')
+        elif task.cancelled() or task.exception() is not None:
+            raise web.HTTPInternalServerError(text='The turn failed.')
     return web.json_response({'result': result})
 
 
 class Server:
-    '''Serves the pages at an address, and runs `turn` about the `notify` of
-    each request.'''
+    '''Serves the pages at an address, and runs `turn` about each `notify`
+    text of a request.'''
 
     __slots__ = ('_address', '_runner')
 

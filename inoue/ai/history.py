@@ -449,7 +449,7 @@ class Record:
                 if url is None:
                     return error('The message has no media.')
                 if (page := pages.linked(url)) is not None:
-                    thread_id, path, on_request = page
+                    thread_id, path, _ = page
                     if args.get('frames') is not None:
                         return error('A page has no frames.')
                     try:
@@ -458,7 +458,7 @@ class Record:
                         return error('The file of this page is gone.')
                     # The `on_request` of a page runs only for its own agent.
                     if (self.chat_id, self.thread_id) == (USER_ID, thread_id):
-                        request = partial(pages.screenshot_request, path, on_request)
+                        request = partial(pages.screenshot_request, page)
                         text = PAGE_SCREENSHOT
                     else:
                         request = None

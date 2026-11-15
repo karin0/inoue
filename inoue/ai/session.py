@@ -1056,7 +1056,7 @@ class Session:
                 tell_tool(self),
                 name_tool(key[1]),
                 edit_tool(),
-                request_tool(key[1], lambda: self._current().source),
+                request_tool(key[1], lambda: self._current().source, _notified),
             )
             if _pages is not None:
                 private.append(page_tool(cwd, key[1], self._allows_shell))
@@ -1281,8 +1281,9 @@ class Session:
         )
 
     async def notify(self, message_id: int, text: str):
-        '''Runs a turn about the `notify` text that the `on_request` of the widget
-        of the message `message_id` returned, which replies to the widget.'''
+        '''Runs a turn about a `notify` text that the `on_request` of the widget
+        of the message `message_id` returned, which replies to a widget of this
+        topic.'''
         await self._use(lambda client: self._notify(client, message_id, text))
 
     async def _notify(self, client: ClaudeSDKClient, message_id: int, text: str):
@@ -1294,12 +1295,11 @@ class Session:
             if m is None
             else (await self.known()).fold(await entry(m)),
         }
-        await self._unattended(
-            client, fields, message_id if m is not None else None, source=message_id
-        )
+        answers = message_id if m is not None and thread(m) == self._key[1] else None
+        await self._unattended(client, fields, answers, source=message_id)
 
     async def page_turn(self, text: str, source: pages.Source):
-        '''Runs a turn about the `notify` text that the `on_request` of the page
+        '''Runs a turn about a `notify` text that the `on_request` of the page
         `source` returned.'''
         fields: Fields = {'event': 'page', 'notify': text, 'page': tilde(source.path)}
         if source.response is not None:
@@ -1979,18 +1979,22 @@ async def handle_remote(msg: Message, bot_id: int):
 
 
 async def handle_widget_query(query: object):
-    '''Answers a request of a widget, and passes the `notify` text that its
-    `on_request` returns to the agent of its topic.'''
-    if (notified := await answer(query)) is not None:
-        m, text = notified
-        create_task(_load((USER_ID, thread(m)), guest=False).notify(m.message_id, text))
+    '''Answers a request of a widget, and passes the `notify` texts that its
+    `on_request` returns to their agents.'''
+    message_id, woken = await answer(query)
+    for thread_id, text in woken.items():
+        create_task(_notified(thread_id, text, message_id))
 
 
-def _page_turn(thread_id: int, text: str, source: pages.Source):
-    return _load((USER_ID, thread_id), guest=False).page_turn(text, source)
+def _notified(thread_id: int, text: str, source: pages.Source | int):
+    '''Runs a turn of the agent of the topic about a `notify` text that the
+    `on_request` of the page or of the widget of the message `source`
+    returned.'''
+    s = _load((USER_ID, thread_id), guest=False)
+    return s.page_turn(text, source) if isinstance(source, pages.Source) else s.notify(source, text)
 
 
-_pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _page_turn)
+_pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _notified)
 
 
 def _is_agent(thread_id: int | None) -> bool:
