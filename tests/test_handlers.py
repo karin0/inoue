@@ -7,7 +7,6 @@ from telegram.constants import ChatType
 
 from inoue import handlers, sticker, voice, ytdlp
 from inoue.ai import session as ai
-from inoue.ai.session import remember_answer
 from inoue.ctx import use_context
 from inoue.db import db
 from inoue.env import USER_ID
@@ -32,6 +31,13 @@ def _host():
     update.edited_message = None
     with use_context(update, None, HOST):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _answers() -> Generator[None]:
+    yield
+    with db.conn:
+        db.conn.execute('DELETE FROM AiAnswer;')
 
 
 @pytest.fixture
@@ -228,6 +234,8 @@ def host_guest(text: str, replied: MagicMock | None = None) -> FakeResponder:
     rs = _private(text)
     msg = rs.get_message()
     msg.guest_query_id = 'guest'
+    if replied is not None:
+        replied.chat_id, replied.message_id = 42, 8
     msg.reply_to_message = replied
     return rs
 
@@ -299,8 +307,9 @@ def reply_to_answer(text: str, *, caption: bool = False) -> FakeResponder:
         answer.text = 'an answer'
     answer.from_user.id = handlers.bot.bot.id
     answer.chat_id = 42
-    remember_answer(42, 'an answer')
-    return host_guest(text, answer)
+    rs = host_guest(text, answer)
+    db.add_ai_answer(42, answer.message_id, 'msg')
+    return rs
 
 
 @pytest.mark.parametrize('media', ['voice', 'sticker'])

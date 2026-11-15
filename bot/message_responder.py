@@ -1,3 +1,6 @@
+import struct
+
+from base64 import urlsafe_b64decode
 from typing import TYPE_CHECKING, Literal, cast
 
 from telegram import InlineKeyboardMarkup, Message, ReplyParameters
@@ -161,9 +164,19 @@ class MessageEditHandle(BotEditHandle[Message | Literal[False]]):
     def get_message(self) -> Message | None:
         return self._msg
 
+    def get_message_id(self) -> int:
+        return self.message_id
+
     def as_responder(self) -> MessageResponder | None:
         if self._msg is not None:
             return MessageResponder(self._msg)
+
+
+# An `inline_message_id` is base64url of little-endian fields. Its form of 20
+# bytes holds the data center, the message id, a 32-bit owner and an access hash,
+# and its form of 24 bytes the data center, a 64-bit owner, the message id and an
+# access hash. Each form is here with the index of its message id.
+_INLINE_IDS = {20: (struct.Struct('<iiiq'), 1), 24: (struct.Struct('<iqiq'), 2)}
 
 
 class InlineMessageEditHandle(BotEditHandle[bool]):
@@ -182,6 +195,15 @@ class InlineMessageEditHandle(BotEditHandle[bool]):
 
     def get_message_key(self) -> str:
         return self.inline_message_id
+
+    def get_message_id(self) -> int | None:
+        id = self.inline_message_id
+        data = urlsafe_b64decode(id + '=' * (-len(id) % 4))
+        if (form := _INLINE_IDS.get(len(data))) is None:
+            log.warning('InlineMessageEditHandle: inline_message_id of %d bytes', len(data))
+            return None
+        fields, index = form
+        return fields.unpack(data)[index]
 
     def __repr__(self) -> str:
         return f'InlineMessageEditHandle({self.inline_message_id!r})'

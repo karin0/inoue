@@ -8,6 +8,7 @@ from inoue.ai.known import Known, Marked, Rewind, marked, read, rewind_point
 from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 SESSION = '9b2f7c4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f'
@@ -31,6 +32,14 @@ def answer(text: str) -> list[dict[str, object]]:
     return [{'type': 'text', 'text': text}]
 
 
+def said(api_id: str, *content: Mapping[str, object]) -> dict[str, object]:
+    '''The fields of the message of Claude that the API gave `api_id`.'''
+    return {'id': api_id, 'content': list(content)}
+
+
+THOUGHT = {'type': 'thinking', 'thinking': 'T', 'signature': 's'}
+
+
 @pytest.fixture
 def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
@@ -39,10 +48,11 @@ def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
         str(tmp_path),
         SESSION,
         ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'old'})),
-        ('assistant', answer('old answer')),
+        ('assistant', said('old', *answer('old answer'))),
         COMPACT,
+        ('assistant', said('m', *answer('M'))),
         ('user', prompt(message={'text': 'from an earlier version'})),
-        ('assistant', answer('B')),
+        ('assistant', said('b', *answer('B'))),
         (
             'user',
             prompt(
@@ -60,39 +70,24 @@ def known(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
                 ]
             ),
         ),
-        ('assistant', [{'type': 'thinking', 'thinking': 'T', 'signature': 's'}, *answer('A')]),
+        ('assistant', said('a', THOUGHT, *answer('A'))),
     )
     return Known.read(SESSION, str(tmp_path))
 
 
 def test_an_answer_of_the_bot_refers_to_the_message_it_answered(known: Known):
-    assert known.fold({'id': 11, 'from': BOT, 'text': 'A'}) == {'id': 11, 'answer_to': 10}
-    assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12, 'answer_to': 10}
-
-
-def test_a_rich_answer_of_the_bot_refers_to_the_message_it_answered(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
-    transcript(
-        tmp_path,
-        str(tmp_path),
-        SESSION,
-        ('user', prompt(message={'id': 10, 'from': OWNER, 'text': 'q'})),
-        ('assistant', answer('[[markdown]]# A')),
-        ('assistant', answer('[[markdown]]# lost')),
-        ('assistant', answer('plain')),
-    )
-    ids = {'[[markdown]]# A': 11, 'plain': 13}
-    known = Known.read(SESSION, str(tmp_path)).sent(ids.get)
+    # The thinking and the text of one message of Claude went out as two
+    # messages.
+    known = known.posted([(11, 'a'), (12, 'a')])
     rich = {'blocks': [{'type': 'heading', 'text': 'A', 'size': 1}]}
-    assert known.rich == {11: 10}
     assert known.fold({'id': 11, 'from': BOT, 'rich': rich}) == {'id': 11, 'answer_to': 10}
+    assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12, 'answer_to': 10}
     assert known.is_own({'id': 11, 'from': BOT, 'rich': rich})
-    # The bot recorded no id for this rich message, and someone else sent that one.
-    for m in ({'id': 12, 'from': BOT, 'rich': rich}, {'id': 11, 'from': OWNER, 'rich': rich}):
-        assert known.fold(m) == m
-        assert not known.is_own(m)
+    assert known.answers == {'m': None, 'b': None, 'a': 10}
+    # Another message of the bot with the text of an answer is no answer.
+    m = {'id': 13, 'from': BOT, 'text': 'A'}
+    assert known.fold(m) == m
+    assert not known.is_own(m)
 
 
 @pytest.mark.parametrize(
@@ -167,9 +162,9 @@ def context(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
         ('user', prompt(chat=CHAT, bot=ME, message={'id': 20, 'from': OWNER, 'text': 'x'})),
         ('assistant', answer('X')),
         ('user', prompt(message={'id': 21, 'text': 'y'})),
-        ('assistant', answer('Y')),
+        ('assistant', said('y', *answer('Y'))),
     )
-    return Known.read(SESSION, str(tmp_path))
+    return Known.read(SESSION, str(tmp_path)).posted([(22, 'y')])
 
 
 def test_a_prompt_leaves_out_the_chat_bot_and_sender_that_the_context_holds(context: Known):
@@ -207,6 +202,13 @@ def test_a_compaction_drops_the_chat_bot_and_sender_it_summarized(
     assert Known.read(SESSION, str(tmp_path)).trim(p) == p
 
 
+def test_an_answer_after_a_compaction_in_the_middle_of_its_turn_is_held(known: Known):
+    # The compaction removed the prompt of the turn and the answers before it.
+    known = known.posted([(4, 'm')])
+    assert known.fold({'id': 4, 'from': BOT, 'text': 'M'}) == {'id': 4}
+    assert 'old' not in known.answers
+
+
 def test_an_answer_of_a_turn_without_a_message_refers_to_no_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
@@ -216,15 +218,14 @@ def test_an_answer_of_a_turn_without_a_message_refers_to_no_message(
         str(tmp_path),
         SESSION,
         ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'q'})),
-        ('assistant', answer('A')),
+        ('assistant', said('a', *answer('A'))),
         ('user', prompt(event='wake', date='d', turns_left=9)),
-        ('assistant', answer('W')),
+        ('assistant', said('w', *answer('W'))),
     )
-    known = Known.read(SESSION, str(tmp_path))
+    known = Known.read(SESSION, str(tmp_path)).posted([(2, 'a'), (3, 'w')])
     assert known.fold({'id': 2, 'from': BOT, 'text': 'A'}) == {'id': 2, 'answer_to': 1}
     assert known.fold({'id': 3, 'from': BOT, 'text': 'W'}) == {'id': 3}
-    assert known.is_answer({'id': 3, 'from': BOT, 'text': 'W'})
-    assert not known.is_answer({'id': 4, 'from': OWNER, 'text': 'W'})
+    assert known.is_own({'id': 3, 'from': BOT, 'text': 'W'})
 
 
 def test_a_message_that_joined_a_turn_is_held_while_the_turn_answers_its_own(
@@ -238,9 +239,9 @@ def test_a_message_that_joined_a_turn_is_held_while_the_turn_answers_its_own(
         ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
         ('user', tool_result([])),
         ('added', prompt(joined=[{'message': {'id': 2, 'text': 'b'}}])),
-        ('assistant', answer('A')),
+        ('assistant', said('a', *answer('A'))),
     )
-    known = Known.read(SESSION, str(tmp_path))
+    known = Known.read(SESSION, str(tmp_path)).posted([(3, 'a')])
     assert known.fold({'id': 2, 'from': OWNER, 'text': 'b'}) == {'id': 2}
     assert known.fold({'id': 3, 'from': BOT, 'text': 'A'}) == {'id': 3, 'answer_to': 1}
 
@@ -260,10 +261,7 @@ def turns(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         ('assistant', answer('A')),
         ('user', prompt(event='wake', date='d', turns_left=9)),
         ('user', tool_result([{'id': 5, 'from': ALICE, 'text': 'hi'}])),
-        (
-            'assistant',
-            [{'type': 'thinking', 'thinking': 'T', 'signature': 's'}, *answer('[[reply_to:5]] W')],
-        ),
+        ('assistant', said('w', THOUGHT, *answer('[[reply_to:5]] W'))),
         ('user', prompt(message={'id': 7, 'text': 'b'})),
         ('assistant', answer('B')),
     )
@@ -274,8 +272,7 @@ def test_a_rewind_drops_the_turn_of_a_prompt_from_the_first_message_on(turns: li
 
 
 def test_a_rewind_drops_the_turn_that_wrote_an_answer_it_removes(turns: list):
-    assert rewind_point(turns, 6, {6: 'W'}, {'W'}, 7) == Rewind(turns[1].uuid, 1)
-    assert rewind_point(turns, 6, {6: 'T'}, {'T'}, 7) == Rewind(turns[1].uuid, 1)
+    assert rewind_point(turns, 6, {6: 'W'}, {'w'}, 7) == Rewind(turns[1].uuid, 1)
 
 
 def test_a_rewind_drops_the_turn_whose_tool_result_held_a_message_it_removes(turns: list):
@@ -338,8 +335,8 @@ def test_a_rewind_past_the_messages_that_a_summary_may_hold_fails(
         ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
         COMPACT,
         ('user', prompt(event='wake', date='d', turns_left=9)),
-        ('assistant', answer('W')),
+        ('assistant', said('w', *answer('W'))),
     )
     with pytest.raises(ValueError, match='before its last compaction'):
         rewind_point(ms, 3, {}, (), 3)
-    assert rewind_point(ms, 4, {4: 'W'}, {'W'}, 3) == Rewind(ms[0].uuid, 3)
+    assert rewind_point(ms, 4, {4: 'W'}, {'w'}, 3) == Rewind(ms[0].uuid, 3)

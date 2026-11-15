@@ -136,6 +136,17 @@ class DataStore:
                     PRIMARY KEY (chat_id, message_id)
                 );
 
+                -- `api_id` is the id that the API gave the message of Claude
+                -- that the chat message is an answer of.
+                CREATE TABLE IF NOT EXISTS AiAnswer (
+                    chat_id    INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    api_id     TEXT    NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS AiAnswer_api ON AiAnswer (chat_id, api_id);
+
                 CREATE TABLE IF NOT EXISTS AiPage (
                     id         TEXT    PRIMARY KEY NOT NULL,
                     thread_id  INTEGER NOT NULL,
@@ -694,6 +705,34 @@ class DataStore:
             (chat_id, message_id),
         )
         return row[0] if (row := cursor.fetchone()) else None
+
+    def add_ai_answer(self, chat_id: int, message_id: int, api_id: str):
+        '''Records the chat message that holds a text of the message `api_id`
+        of Claude, where the message of a guest answer holds every text of its
+        turn and keeps the latest one.'''
+        with self.conn:
+            self.conn.execute(
+                '''INSERT INTO AiAnswer (chat_id, message_id, api_id) VALUES (?, ?, ?)
+                   ON CONFLICT(chat_id, message_id) DO UPDATE SET api_id = excluded.api_id;''',
+                (chat_id, message_id, api_id),
+            )
+
+    def ai_answer(self, chat_id: int, message_id: int) -> str | None:
+        '''The message of Claude that a chat message is an answer of.'''
+        cursor = self.conn.execute(
+            'SELECT api_id FROM AiAnswer WHERE chat_id = ? AND message_id = ?;',
+            (chat_id, message_id),
+        )
+        return row[0] if (row := cursor.fetchone()) else None
+
+    def ai_answers(self, chat_id: int, api_ids: Iterable[str]) -> list[tuple[int, str]]:
+        '''The id of each chat message that is an answer of one of the messages
+        `api_ids` of Claude, with that message.'''
+        return self.conn.execute(
+            '''SELECT message_id, api_id FROM AiAnswer
+               WHERE chat_id = ? AND api_id IN (SELECT value FROM json_each(?));''',
+            (chat_id, json.dumps(list(api_ids))),
+        ).fetchall()
 
     def set_ai_page(self, id: str, thread_id: int, path: str, on_request: str | None) -> str:
         '''Gives the page of the file `path` to the agent of the topic

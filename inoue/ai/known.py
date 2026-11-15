@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, cast
 from claude_agent_sdk import SessionMessage, get_session_messages, project_key_for_directory
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
     from .mtproto import Fields
 
@@ -39,13 +39,6 @@ def marked(text: str) -> Marked:
             quote = int(m[1])
         text = text[m.end() :]
     return Marked(text, quote, rich)
-
-
-def head(text: str) -> str:
-    '''The start of the message that the answer `text` goes out as. Telegram
-    strips the text of a message, and the handle cuts a long answer to the limit
-    of its message, which keeps the start of the answer.'''
-    return marked(text).text.strip()[:256]
 
 
 def _said(block: Mapping[str, object]) -> str | None:
@@ -107,8 +100,9 @@ class Known:
     prompt or a tool result gives again by reference, and the fields of the
     prompts that a prompt leaves out while they stay the same.'''
 
-    # The text of each answer, and the id of the message it answered, or None
-    # for an answer of a turn without a message.
+    # The id that the API gave each message of Claude with a text, and the id
+    # of the message that its turn answered, or None for a turn without a
+    # message and for one whose prompt a compaction removed.
     answers: Mapping[str, int | None]
     # The text, the media and the widget of each message by its id.
     messages: Mapping[int, tuple[object, object, object]]
@@ -116,9 +110,9 @@ class Known:
     context: Mapping[str, object]
     # The latest sender of a prompt's message.
     sender: object
-    # The id of each rich message that an answer went out as, and the id of the
+    # The id of each chat message that an answer went out as, and the id of the
     # message it answered.
-    rich: Mapping[int, int | None] = field(default_factory=dict)
+    sent: Mapping[int, int | None] = field(default_factory=dict)
 
     @classmethod
     def read(cls, session_id: str, cwd: str) -> Known:
@@ -126,9 +120,6 @@ class Known:
         messages: dict[int, tuple[object, object, object]] = {}
         context: dict[str, object] = {}
         sender: object = None
-        # Whether the texts of the latest turn are answers, which the turns of
-        # earlier versions, whose prompts name no id, leave unknown.
-        answering = False
         # The message that the latest turn answered, if any.
         answered: int | None = None
 
@@ -148,17 +139,16 @@ class Known:
         for m in read(session_id, cwd):
             content = m.message['content']
             if m.type == 'assistant':
-                if answering:
-                    answers.update((text, answered) for b in content if (text := _said(b)))
+                if any(_said(b) for b in content):
+                    answers[m.message['id']] = answered
                 continue
             for o in _objects(content):
                 if not isinstance(o, dict):
                     pass
                 elif isinstance(prompt := o.get('message'), dict):
                     answered = hold(o, prompt)
-                    answering = answered is not None
                 elif 'event' in o:
-                    answering, answered = True, None
+                    answered = None
                 else:
                     # The texts of the turn reply to its own message.
                     for j in _joined(o):
@@ -175,46 +165,28 @@ class Known:
             fields['message'] = {k: v for k, v in message.items() if k != 'from'}
         return fields
 
-    def sent(self, id_of: Callable[[str], int | None]) -> Known:
-        '''`self` with the rich messages that its answers went out as, where
-        `id_of` gives the id of the message of an answer.'''
-        return replace(
-            self,
-            rich={
-                id: answered
-                for text, answered in self.answers.items()
-                if marked(text).rich and (id := id_of(text)) is not None
-            },
-        )
+    def posted(self, posts: Iterable[tuple[int, str]]) -> Known:
+        '''`self` with the chat messages that its answers went out as, where
+        `posts` gives the id of each with the id that the API gave the message
+        of Claude that it holds.'''
+        return replace(self, sent={id: self.answers[api_id] for id, api_id in posts})
 
     def fold(self, m: Fields) -> Fields:
         '''`m` by reference when the context holds it, or else `m` itself.'''
-        if self.is_answer(m):
-            answered = (
-                self.rich[cast('int', m['id'])]
-                if 'rich' in m
-                else self.answers[cast('str', m['text'])]
-            )
-            if answered is None:
-                return {'id': m['id']}
-            return {'id': m['id'], 'answer_to': answered}
-        if self.messages.get(cast('int', m['id'])) == _content(m):
-            return {'id': m['id']}
+        id = cast('int', m['id'])
+        if id in self.sent:
+            if (answered := self.sent[id]) is None:
+                return {'id': id}
+            return {'id': id, 'answer_to': answered}
+        if self.messages.get(id) == _content(m):
+            return {'id': id}
         return m
-
-    def is_answer(self, m: Fields) -> bool:
-        held = (
-            m['id'] in self.rich
-            if 'rich' in m
-            else isinstance(text := m.get('text'), str) and text in self.answers
-        )
-        return held and cast('Fields', m['from']).get('role') == 'bot'
 
     def is_own(self, m: Fields) -> bool:
         '''Whether `m` is an answer of the session or a message that it sent,
         which the context holds since the send tool described it. A text of
         another agent that the bot posted has an `agent`.'''
-        if self.is_answer(m):
+        if m['id'] in self.sent:
             return True
         if m['id'] not in self.messages:
             return False
@@ -291,7 +263,8 @@ def rewind_point(
     '''The point right before the earliest turn of `entries` that holds one of
     the messages from `first` on, or None when no turn holds one. A turn holds a
     message as its prompt, as one that joined it, as one of `gone` that it gives
-    in full with the text there, or as an answer whose `head` is in `answers`.
+    in full with the text there, or as an answer of a message of Claude whose
+    id from the API is in `answers`.
     `answered` is the latest message that the session answered.
 
     The transcript keeps no turn from before the last compaction, whose summary
@@ -304,7 +277,7 @@ def rewind_point(
     for i, m in enumerate(entries):
         content = m.message['content']
         if m.type == 'assistant':
-            if any((text := _said(b)) and head(text) in answers for b in content):
+            if m.message['id'] in answers:
                 hit = i
         else:
             for o in _objects(content):

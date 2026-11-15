@@ -77,7 +77,6 @@ from inoue.ai.session import (
     handle_session,
     handle_usage,
     is_answer,
-    remember_answer,
 )
 from inoue.db import db
 from inoue.driver import DriverImpl
@@ -113,11 +112,15 @@ SUMMARY = '<analysis>\nA\n</analysis>\n\n<summary>\nS\n</summary>'
 DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
 
 
+API_ID = 'msg_1'
+
+
 class FakeClient:
-    '''Answers each turn after `gate` opens and `hook` has run with its text,
-    and fails a turn whose text is "fail". Each turn calls a tool, unless its
-    text is "think", and `added` records the context that the PostToolUse hooks
-    of `options` add after the call. `texts` records the text of each turn,
+    '''Answers each turn after `gate` opens and `hook` has run with its text
+    in a message that the API gave `API_ID`, and fails a turn whose text is
+    "fail". Each turn calls a tool, unless its text is "think", and `added`
+    records the context that the PostToolUse hooks of `options` add after the
+    call. `texts` records the text of each turn,
     which is the note of a task or the event of another turn without a message,
     or the prompt itself when it is a command. `/compact` compacts when
     `compacts` is set, and a turn whose text is "full" compacts as the CLI does
@@ -210,7 +213,7 @@ class FakeClient:
             await self._after_tool()
         failed = text == 'fail'
         if not failed:
-            yield AssistantMessage([TextBlock(f'answer to {text}')], 'model')
+            yield AssistantMessage([TextBlock(f'answer to {text}')], 'model', message_id=API_ID)
         yield ResultMessage(
             'error_during_execution' if failed else 'success',
             0,
@@ -294,7 +297,7 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
         db.conn.execute('DELETE FROM AiChat;')
         db.conn.execute('DELETE FROM Message;')
         db.conn.execute('DELETE FROM AiWidget;')
-        db.conn.execute("DELETE FROM KV WHERE key GLOB 'ai-*';")
+        db.conn.execute('DELETE FROM AiAnswer;')
 
 
 def guest(text: str) -> tuple[FakeResponder, MagicMock]:
@@ -835,8 +838,11 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_none_of_its_ow
         ('user', first),
         result([missed]),
         result(sticker),
-        ('assistant', [{'type': 'text', 'text': 'answer to a'}]),
+        ('assistant', {'id': API_ID, 'content': [{'type': 'text', 'text': 'answer to a'}]}),
     )
+    # The texts of one message of Claude went out as two messages.
+    for id in (a.message_id + 2, a.message_id + 3):
+        db.add_ai_answer(CHAT_ID, id, API_ID)
     answer = {'id': a.message_id + 3, 'from': me, 'text': 'answer to a'}
     # The notes of a sticker may change after the send tool described it.
     noted = sticker | {'media': {'kind': 'sticker', 'notes': ['x', 'y']}}
@@ -1238,13 +1244,12 @@ async def test_a_text_that_starts_with_the_markdown_mark_goes_out_as_a_rich_mess
     rs, msg = guest('a')
     rs.handle.message = MagicMock(name='message', message_id=31)
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
-    await reply.see(AssistantMessage([TextBlock('[[markdown]]\n# a')], 'model'))
+    await reply.see(AssistantMessage([TextBlock('[[markdown]]\n# a')], 'model', message_id='a'))
+    assert db.ai_answer(CHAT_ID, 31) == 'a'
     await reply.see(AssistantMessage([TextBlock('[[reply_to:5]][[markdown]] b')], 'model'))
     assert rs.rich == ['# a', 'b']
     assert rs.quotes == [None, 5]
     assert rs.replies == []
-    assert ai.rich_answer(CHAT_ID, '[[markdown]]\n# a') == 31
-    assert ai.rich_answer(CHAT_ID, '# a') is None
 
 
 async def test_a_marked_text_that_a_reply_cannot_take_as_a_rich_message_goes_out_plain():
@@ -1272,7 +1277,7 @@ async def test_a_rich_message_of_a_turn_without_a_message_goes_to_its_topic(
     request = AsyncMock(return_value=MagicMock(name='sent', message_id=32))
     monkeypatch.setattr(ai.bot, 'do_api_request', request)
     reply = ai.Reply(CHAT_ID, 5, None)
-    await reply.see(AssistantMessage([TextBlock('[[markdown]]# a')], 'model'))
+    await reply.see(AssistantMessage([TextBlock('[[markdown]]# a')], 'model', message_id='a'))
     request.assert_awaited_once_with(
         'sendRichMessage',
         {
@@ -1283,7 +1288,7 @@ async def test_a_rich_message_of_a_turn_without_a_message_goes_to_its_topic(
         },
         TgMessage,
     )
-    assert ai.rich_answer(CHAT_ID, '[[markdown]]# a') == 32
+    assert db.ai_answers(CHAT_ID, ['a', 'b']) == [(32, 'a')]
 
 
 async def test_a_widget_follows_the_texts_before_it_and_replies_through_the_responder():
@@ -1369,60 +1374,30 @@ async def test_a_send_returns_the_message_that_it_sent():
     assert (rs.replies, rs.output) == ([('c', None, None)], [media])
 
 
-def sent(text: str | None, caption: str | None = None, chat_id: int = CHAT_ID) -> MagicMock:
-    m = MagicMock(name='sent', text=text, caption=caption, chat_id=chat_id)
-    m.from_user.id = ai.bot.bot.id
-    return m
+def sent(message_id: int, chat_id: int = CHAT_ID) -> MagicMock:
+    return MagicMock(name='sent', message_id=message_id, chat_id=chat_id)
 
 
-async def ask_guest(text: str):
-    rs, msg = guest(text)
+async def test_the_bot_knows_its_answer_to_a_guest_message_by_the_id_of_its_message():
+    rs, msg = guest('a')
     msg.guest_query_id = 'guest'
-    await handle_ai(rs, msg, text)
-
-
-async def test_the_bot_knows_its_answers_to_guest_messages_by_their_text():
-    await ask_guest('a')
-    assert is_answer(sent(' answer to a\n'))
-    assert not is_answer(sent('answer to b'))
-    assert not is_answer(sent('answer to a', chat_id=CHAT_ID + 1))
-    (other := sent('answer to a')).from_user.id += 1
-    assert not is_answer(other)
-    assert not is_answer(sent(None))
+    rs.handle.message = sent(31)
+    await handle_ai(rs, msg, 'a')
+    assert db.ai_answer(CHAT_ID, 31) == API_ID
+    assert is_answer(sent(31))
+    assert not is_answer(sent(32))
+    assert not is_answer(sent(31, CHAT_ID + 1))
     assert not is_answer(None)
 
 
-async def test_the_bot_knows_an_answer_to_a_guest_message_by_its_texts_joined(
+async def test_an_answer_records_the_message_that_a_plain_text_went_out_as(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    answering(monkeypatch, 'one', 'two')
-    await ask_guest('a')
-    assert is_answer(sent(None, 'one\n\ntwo'))
-    assert not is_answer(sent('one'))
-
-
-async def test_the_bot_records_no_answer_to_a_message_whose_id_it_learns():
-    await ask('a')
-    assert not is_answer(sent('answer to a'))
-
-
-def test_the_bot_knows_a_rich_answer_to_a_guest_message_by_its_form():
-    rich = {'rich_message': {'blocks': []}}
-    (m := sent(None)).api_kwargs = rich
-    assert is_answer(m)
-    (in_chat := sent(None)).api_kwargs = rich
-    in_chat.guest_bot_caller_user = None
-    assert not is_answer(in_chat)
-    (other := sent(None)).api_kwargs = rich
-    other.from_user.id += 1
-    assert not is_answer(other)
-    (plain := sent(None)).api_kwargs = {}
-    assert not is_answer(plain)
-
-
-def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
-    remember_answer(CHAT_ID, 'x' * 2000)
-    assert is_answer(sent(None, 'x' * 1023 + '…'))
+    monkeypatch.setattr(ai.bot, 'send_message', AsyncMock(return_value=sent(33)))
+    reply = ai.Reply(CHAT_ID, 5, None)
+    # Telegram strips the text and the mark stays out of it.
+    await reply.see(AssistantMessage([TextBlock(' [[reply_to:5]] hi\n')], 'model', message_id='a'))
+    assert db.ai_answer(CHAT_ID, 33) == 'a'
 
 
 def test_claude_code_gets_the_ai_env(monkeypatch: pytest.MonkeyPatch):
@@ -3738,6 +3713,9 @@ def topic(monkeypatch: pytest.MonkeyPatch) -> list[TgMessage]:
     ]
     for m in msgs:
         record(m)
+    # Each answer holds the message of Claude that the API gave its text as id.
+    db.add_ai_answer(USER_ID, 2, 'A')
+    db.add_ai_answer(USER_ID, 4, 'B')
     return msgs
 
 
@@ -3759,9 +3737,9 @@ def entry_texts(sid: str) -> list[object]:
 
 TURNS = (
     ('user', prompt_of(1, 'a')),
-    ('assistant', [{'type': 'text', 'text': 'A'}]),
+    ('assistant', {'id': 'A', 'content': [{'type': 'text', 'text': 'A'}]}),
     ('user', prompt_of(3, 'b')),
-    ('assistant', [{'type': 'text', 'text': 'B'}]),
+    ('assistant', {'id': 'B', 'content': [{'type': 'text', 'text': 'B'}]}),
 )
 
 
@@ -3815,7 +3793,7 @@ async def test_rewind_leaves_the_context_of_the_latest_call_that_remains(
         ('user', prompt_of(1, 'a')),
         ('assistant', {**a, 'content': [{'type': 'text', 'text': 'A'}]}),
         ('user', prompt_of(3, 'b')),
-        ('assistant', {**b, 'content': [{'type': 'text', 'text': 'B'}]}),
+        ('assistant', {**b, 'id': 'B', 'content': [{'type': 'text', 'text': 'B'}]}),
     )
     rs, msg = rewind_to(topic[3], 5)
     await handle_rewind(rs, msg)

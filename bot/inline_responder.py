@@ -469,5 +469,9 @@ class InlineFragmentHandle(EditHandle):
     def get_message_key(self) -> str:
         return self._rs.get_message_key()
 
+    def get_message_id(self) -> int | None:
+        # A guest message has no answer yet while its reply is deferred.
+        return None if (h := self._rs.as_edit_handle()) is None else h.get_message_id()
+
     def as_responder(self) -> InlineResponder:
         return self._rs

@@ -110,7 +110,7 @@ with. `/ai` turns the answering on or off for the current chat or topic.
 
 | Chat | Messages that start a turn |
 | --- | --- |
-| A chat that the bot is no member of | a guest message, which mentions the bot or replies to a recent answer |
+| A chat that the bot is no member of | a guest message, which mentions the bot or replies to an answer |
 | The private chat with the bot, after `/ai` | every message with text or content, such as media, a location or a poll |
 | A supergroup or its topic, after `/ai` | a message that mentions the bot or replies to it |
 

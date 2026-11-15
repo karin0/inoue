@@ -93,6 +93,15 @@ async def test_a_deleted_fragment_leaves_the_others(answer: AsyncMock, edit: Asy
     assert edit.call_args.args[0] == 'a'
 
 
+async def test_a_reply_to_a_guest_message_gives_the_id_of_the_answer_in_the_chat(
+    answer: AsyncMock,
+):
+    # 20 bytes whose second 32-bit field is 7.
+    answer.return_value.inline_message_id = 'BQAAAAcAAAAqAAAA-f________8'
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    assert (await rs.reply('a')).get_message_id() == 7
+
+
 async def test_the_only_fragment_with_text_stays(answer: AsyncMock, edit: AsyncMock):
     rs = InlineResponder(MagicMock(guest_query_id='guest'))
     status = await rs.reply('…')

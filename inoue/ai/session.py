@@ -1,7 +1,6 @@
 import asyncio
 import dataclasses
 import functools
-import hashlib
 import html
 import json
 import math
@@ -103,7 +102,7 @@ from .history import (
     text_of,
     thread,
 )
-from .known import MARKDOWN, Known, Marked, Rewind, head, marked, read, rewind_point
+from .known import MARKDOWN, Known, Marked, Rewind, marked, read, rewind_point
 from .mtproto import mtproto, page
 from .notify import Agent
 from .packs import stickers_tool
@@ -561,7 +560,6 @@ class Reply:
         '_thread_id',
         '_origin',
         '_answers',
-        '_texts',
         '_sent',
         '_sends',
         '_shells',
@@ -583,7 +581,6 @@ class Reply:
         self._thread_id = thread_id
         self._origin = answers if isinstance(answers, Origin) else None
         self._answers = answers.message_id if isinstance(answers, Origin) else answers
-        self._texts: list[str] = []
         self._sent = False
         # The arguments of each send call that `see` reached, after it sent every
         # text before the call.
@@ -638,10 +635,10 @@ class Reply:
             # so a kind of block that goes out here is added to `known._said`.
             match b:
                 case TextBlock(text=text) if text.strip():
-                    await self._say(text)
+                    await self._say(text, event.message_id)
                 # Thinking may hold what the other chats must not show.
                 case ThinkingBlock(thinking=text) if text.strip() and self._chat_id == USER_ID:
-                    await self._say(text)
+                    await self._say(text, event.message_id)
                 case ToolUseBlock(name=name, input=args):
                     if (
                         calls := {SEND_TOOL: self._sends, SHELL_TOOL: self._shells}.get(name)
@@ -651,34 +648,36 @@ class Reply:
                             self._seen.notify_all()
                     await self._tool(name, args)
 
-    async def _say(self, text: str):
+    async def _say(self, text: str, api_id: str | None):
+        '''Sends `text` of the message of Claude that the API gave `api_id`.'''
         if text.strip() == SILENT:
             self._sent = True
             return
         answer = marked(text)
         if not answer.text:
             return
-        if await self._post(answer, text):
-            self._texts.append(answer.text)
+        if await self._post(answer, api_id):
             self._sent = True
         self._draft = ''
         await self._show()
 
-    async def _post(self, answer: Marked, source: str) -> bool:
-        '''Sends `answer`, which Claude wrote as `source`, as a reply to the
-        message that it quotes or to the one this reply answers, and returns
-        whether Telegram took it. A flood wait and a network error send it
-        again, where an error after Telegram took the text posts it twice. A
-        rich message that Telegram refuses goes out as plain text, and the turn
-        goes on without a plain text that Telegram refuses.'''
+    async def _post(self, answer: Marked, api_id: str | None) -> bool:
+        '''Sends `answer` as a reply to the message that it quotes or to the one
+        this reply answers, and returns whether Telegram took it. The database
+        records the message that it went out as with `api_id`, the id that the
+        API gave the message of Claude that holds it. A flood wait and a network
+        error send it again, where an error after Telegram took the text posts
+        it twice. A rich message that Telegram refuses goes out as plain text,
+        and the turn goes on without a plain text that Telegram refuses.'''
         backoffs = iter(SEND_BACKOFF_SECS)
-        rich = answer.rich
+        # A reply that already carries a media takes no rich message.
+        rich = answer.rich and ((o := self._origin) is None or o.rs.takes_rich())
         while True:
             try:
                 if rich:
-                    rich = await self._post_rich(answer, source)
-                if not rich:
-                    await self._post_plain(
+                    id = await self._post_rich(answer.text, answer.quote)
+                else:
+                    id = await self._post_plain(
                         truncate_text(answer.text, MAX_TEXT_LENGTH), answer.quote
                     )
             except TelegramError as e:
@@ -702,14 +701,17 @@ class Reply:
                 log.info('ai: %d: sending the text again in %.0fs: %s', self._chat_id, wait, e)
                 await asyncio.sleep(wait)
             else:
+                if id is not None and api_id is not None:
+                    db.add_ai_answer(self._chat_id, id, api_id)
                 return True
 
-    async def _post_plain(self, text: str, quote: int | None):
+    async def _post_plain(self, text: str, quote: int | None) -> int | None:
+        '''Sends `text`, and returns the id of its message.'''
         if (o := self._origin) is not None:
-            await o.rs.reply(text, quote=quote, allow_not_modified=True)
-            return
+            handle = await o.rs.reply(text, quote=quote, allow_not_modified=True)
+            return handle.get_message_id()
         to = self._answers if quote is None else quote
-        await bot.send_message(
+        sent = await bot.send_message(
             self._chat_id,
             text,
             message_thread_id=self._thread_id or None,
@@ -717,25 +719,19 @@ class Reply:
                 None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
             ),
         )
+        return sent.message_id
 
-    async def _post_rich(self, answer: Marked, source: str) -> bool:
-        '''Sends `answer` as a rich message, and returns whether the reply
-        takes one. `remember_rich` records the message whose id the bot
-        learns.'''
-        if (o := self._origin) is None:
-            sent = await send_rich(
-                self._chat_id,
-                answer.text,
-                message_thread_id=self._thread_id or None,
-                reply_to=self._answers if answer.quote is None else answer.quote,
-            )
-        elif o.rs.takes_rich():
-            sent = (await o.rs.reply_rich(answer.text, quote=answer.quote)).get_message()
-        else:
-            return False
-        if sent is not None:
-            remember_rich(self._chat_id, source, sent.message_id)
-        return True
+    async def _post_rich(self, text: str, quote: int | None) -> int | None:
+        '''Sends `text` as a rich message, and returns the id of its message.'''
+        if (o := self._origin) is not None:
+            return (await o.rs.reply_rich(text, quote=quote)).get_message_id()
+        sent = await send_rich(
+            self._chat_id,
+            text,
+            message_thread_id=self._thread_id or None,
+            reply_to=self._answers if quote is None else quote,
+        )
+        return sent.message_id
 
     async def send(
         self, args: Mapping[str, object], media: MediaPayload, caption: str | None
@@ -869,10 +865,7 @@ class Reply:
             log.warning('ai: reaction: %s', e)
 
     async def finish(self):
-        # The answer to a guest message joins every text into one message.
-        if (o := self._origin) is not None and o.guest and self._texts:
-            remember_answer(self._chat_id, '\n\n'.join(self._texts))
-        if o is None:
+        if (o := self._origin) is None:
             return
         try:
             if not (self._sent and await o.status.delete()):
@@ -1266,9 +1259,7 @@ class Session:
     async def _rewind_point(self, first: int, gone: Sequence[Message]) -> Rewind | None:
         texts = {m.message_id: text_of(m) for m in gone}
         answers = {
-            head(t)
-            for m in gone
-            if (u := m.from_user) is not None and u.id == bot.bot.id and (t := m.text or m.caption)
+            api_id for m in gone if (api_id := db.ai_answer(self._key[0], m.message_id)) is not None
         }
         last = row[2] if (row := db.get_ai_session(*self._key)) is not None else None
         entries = await asyncio.to_thread(read, self._id, self._cwd)
@@ -1651,7 +1642,7 @@ class Session:
 
     async def known(self) -> Known:
         known = await asyncio.to_thread(Known.read, self._id, self._cwd)
-        return known.sent(functools.partial(rich_answer, self._key[0]))
+        return known.posted(db.ai_answers(self._key[0], known.answers))
 
     async def compact(self, reply: Reply) -> tuple[int, int]:
         '''Returns the tokens of the context before and after compacting it, and
@@ -2100,42 +2091,9 @@ def _post(task: Task, head: str) -> Awaitable[Message]:
     return bot.send_message(USER_ID, text, message_thread_id=task.thread_id or None)
 
 
-def _answer_key(chat_id: int, text: str) -> str:
-    return f'ai-{chat_id}-{hashlib.sha256(head(text).encode()).hexdigest()}'
-
-
-def remember_answer(chat_id: int, text: str):
-    '''Records the answer to a guest message by its text, since the bot never
-    learns its id. The KV store keeps only its latest keys. A rich answer comes
-    back as blocks in place of its text, and `is_answer` knows it by its form.'''
-    db[_answer_key(chat_id, text)] = ''
-
-
-def _rich_key(chat_id: int, text: str) -> str:
-    return f'ai-rich-{chat_id}-{hashlib.sha256(text.encode()).hexdigest()}'
-
-
-def remember_rich(chat_id: int, text: str, message_id: int):
-    '''Records the rich message that the answer `text` went out as, which comes
-    back as blocks in place of its text. The KV store keeps only its latest
-    keys.'''
-    db[_rich_key(chat_id, text)] = str(message_id)
-
-
-def rich_answer(chat_id: int, text: str) -> int | None:
-    '''The id of the rich message that `remember_rich` recorded for `text`.'''
-    return None if (id := db.get(_rich_key(chat_id, text))) is None else int(id)
-
-
 def is_answer(m: Message | None) -> bool:
-    '''Whether `m` is an answer that `remember_answer` recorded, or a rich
-    answer to a guest message, which only a text of Claude makes.'''
-    if m is None or (u := m.from_user) is None or u.id != bot.bot.id:
-        return False
-    if (text := m.text or m.caption) is not None:
-        return db.get(_answer_key(m.chat_id, text)) is not None
-    # python-telegram-bot lacks `rich_message` of Bot API 10.1.
-    return m.guest_bot_caller_user is not None and 'rich_message' in m.api_kwargs
+    '''Whether `m` is an answer of Claude.'''
+    return m is not None and db.ai_answer(m.chat_id, m.message_id) is not None
 
 
 def _chat(msg: Message) -> Fields:

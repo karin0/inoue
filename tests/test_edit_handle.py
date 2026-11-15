@@ -1,3 +1,6 @@
+import struct
+
+from base64 import urlsafe_b64encode
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -60,6 +63,23 @@ def test_a_handle_returns_the_message_that_it_sent():
     sent = MagicMock(spec=Message, text='hi')
     assert MessageEditHandle.from_message(sent).get_message() is sent
     assert InlineMessageEditHandle('abc').get_message() is None
+
+
+@pytest.mark.parametrize(
+    ('form', 'fields'),
+    [('<iiiq', (5, 7, 42, -9)), ('<iqiq', (5, -1234567890, 7, -9))],
+)
+def test_a_handle_gives_the_id_of_its_message_in_the_chat(form: str, fields: tuple[int, ...]):
+    id = urlsafe_b64encode(struct.pack(form, *fields)).decode().rstrip('=')
+    assert InlineMessageEditHandle(id).get_message_id() == 7
+    assert MessageEditHandle(1, 2).get_message_id() == 2
+
+
+def test_an_inline_message_id_of_another_length_gives_no_message_id(
+    caplog: pytest.LogCaptureFixture,
+):
+    assert InlineMessageEditHandle('abcd').get_message_id() is None
+    assert 'inline_message_id of 3 bytes' in caplog.text
 
 
 def test_a_private_chat_takes_edits_faster_than_a_group_or_an_inline_message():

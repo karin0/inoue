@@ -359,6 +359,11 @@ class EditHandle(Protocol):
         '''The message that this handle sent, as the Bot API returned it.'''
         return None
 
+    def get_message_id(self) -> int | None:
+        '''The id of the message of this reply in its chat, when the handle
+        learns it.'''
+        return None
+
     def as_responder(self) -> Responder | None:
         return None
 
