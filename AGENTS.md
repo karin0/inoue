@@ -87,7 +87,8 @@ the tool descriptions and schemas, the tool results and the error messages. A
 path in a prompt goes through `tilde` of `inoue/text.py`, which writes the home
 directory as `~`.
 Check every change to them against this section repeatedly, and report its diff
-to the user.
+to the user. `uv run python -m tools.prompts <rev> <rev>` prints the diff of
+these texts between two commits, and with one `<rev>` up to the working tree.
 
 ## Tests
 
