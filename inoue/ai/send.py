@@ -1,7 +1,6 @@
 import json
 import mimetypes
 
-from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
@@ -18,14 +17,15 @@ from bot import (
     VideoPayload,
 )
 from inoue.log import log
-from inoue.text import tilde
 
 from . import packs, shell
 from .chat_tools import ToolResult, error
 from .history import describe, packs_of
+from .tool_socket import COMMAND, DOCS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
+    from pathlib import Path
 
     from claude_agent_sdk import SdkMcpTool
     from telegram import Message
@@ -56,8 +56,6 @@ class WidgetArgs(TypedDict):
 class WidgetSendArgs(SendArgs):
     widget: NotRequired[WidgetArgs]
 
-
-WIDGET_GUIDE = Path('inoue/ai/widget.md').resolve()
 
 # Sends the media of a send call with its caption.
 type Deliver = Callable[[Mapping[str, object], MediaPayload, str | None], Awaitable[Message | None]]
@@ -117,10 +115,12 @@ def send_tool(
     )
     forms = '`path`, `message_id`, `sticker`, `dice` and `markdown`'
     if widget is not None:
+        # `docs.py` prints `widget.md` beside this file.
         description += (
             ' Or send a widget embedded inside the message, by `widget`: the HTML file at '
             '`path` with the optional `data` and `on_request`, and an optional `text` beside '
-            f'`widget` as its caption. Read {tilde(WIDGET_GUIDE)} for how to write one.'
+            f'`widget` as its caption. `{COMMAND} {DOCS} widget` in a shell command prints '
+            'the guide to writing one.'
         )
         forms = '`path`, `message_id`, `sticker`, `dice`, `markdown` and `widget`'
 

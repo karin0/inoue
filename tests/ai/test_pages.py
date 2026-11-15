@@ -5,6 +5,7 @@ import json
 import sys
 import time
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlencode
@@ -22,7 +23,6 @@ from inoue.env import USER_ID
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
-    from pathlib import Path
 
 BOT = 7
 THREAD = 3
@@ -140,7 +140,7 @@ async def post(
 
 
 def test_the_guide_states_the_limits_of_a_request():
-    guide = pages.GUIDE.read_text()
+    guide = Path('inoue/ai/page.md').read_text()
     assert f'for {pages.AUTH_SECS // 3600} hours after it opens' in guide
     assert f'within {pages.REQUEST_SECS} seconds' in guide
     assert f'a timeout of {pages.WAIT_SECS} seconds' in guide

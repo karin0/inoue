@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 
 COMMAND = 'inoue'
 CLIENT = Path('inoue/ai/tool_client.py').resolve()
+# `COMMAND DOCS` prints the guides to pages and widgets, which the client does
+# without a tool of the session.
+DOCS = 'docs'
 # A request holds the arguments of one call, such as the text of a message.
 REQUEST_LIMIT = 1 << 24
 # The characters of the arguments and of the result that the line of a call shows.

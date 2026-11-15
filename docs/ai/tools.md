@@ -1,9 +1,9 @@
 # Tools
 
 This document covers the tools of a session and the commands that it runs, in
-`inoue/ai/shell.py`, `tool_socket.py`, `tool_client.py`, `chat_tools.py`,
-`send.py`, `widgets.py`, `request.py`, `pages.py`, `screenshot.py`,
-`transcript.py` and `packs.py`.
+`inoue/ai/shell.py`, `tool_socket.py`, `tool_client.py`, `docs.py`,
+`chat_tools.py`, `send.py`, `widgets.py`, `request.py`, `pages.py`,
+`screenshot.py`, `transcript.py` and `packs.py`.
 
 The session searches and fetches the web and reads and writes files with
 Claude Code's own tools. The tools of inoue run commands through
@@ -30,6 +30,19 @@ call a tool. `inoue/ai/tool_socket.py` reaches each tool through the session's
 MCP server like Claude Code, so a call checks its arguments and counts against
 the turn in the same way. Claude Code's own tools, such as the web search, run
 inside the CLI, where a command cannot call them.
+
+`inoue docs <topic>` prints the guide to pages or to widgets,
+`inoue/ai/<topic>.md`, so that the description of a tool gives Claude a command
+that is the same in every installation. After the guide it lists the sections
+of the document of Telegram about the topic, and prints one section by its
+title or by its anchor in a link, so that Claude reads only the sections that
+it needs. It fetches the document on each call, and `inoue/ai/docs.py` keeps
+for each topic the sections that it cannot use, which leave the list. Before
+the guide and the document it writes their path and address on stderr, which
+tell Claude the source of each and where the files that a guide refers to lie.
+It is a part of the client and no tool, since a tool would add its description
+to the context of every session. `python inoue/ai/docs.py <topic>` runs it
+outside a session.
 
 ## Widgets and pages
 

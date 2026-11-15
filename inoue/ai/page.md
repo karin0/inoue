@@ -4,9 +4,11 @@ A page is an HTML file that opens in the Telegram app as the Mini App of the
 bot. It runs in a webview, where it reaches the network, takes text input and
 may fill the screen. With
 `<script src="https://telegram.org/js/telegram-web-app.js"></script>` it gets
-`Telegram.WebApp`, which Telegram documents:
+`Telegram.WebApp`. The sections of Telegram's document about it are listed
+after this guide, and this shell command prints one section by its title, or
+by its anchor in a link such as `themeparams`:
 
-    curl -s https://core.telegram.org/bots/webapps.md
+    inoue docs page 'Initializing Mini Apps'
 
 ## The bot's side
 

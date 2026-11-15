@@ -17,8 +17,8 @@ under `docs/` record the design, each for the code it covers:
   period and the compactions of a session, in `inoue/ai/session.py`.
 - [docs/ai/tools.md](docs/ai/tools.md): the tools, the commands, widgets, pages
   and stickers, in `inoue/ai/shell.py`, `tool_socket.py`, `tool_client.py`,
-  `chat_tools.py`, `send.py`, `widgets.py`, `request.py`, `pages.py`,
-  `screenshot.py`, `transcript.py` and `packs.py`.
+  `docs.py`, `chat_tools.py`, `send.py`, `widgets.py`, `request.py`,
+  `pages.py`, `screenshot.py`, `transcript.py` and `packs.py`.
 - [docs/ai/history.md](docs/ai/history.md): the record of the private chat,
   `/rewind` and `/forget`, in `inoue/ai/mtproto.py`, `history.py`,
   `chat_tools.py` and `known.py`.
@@ -83,7 +83,9 @@ behind it, such as the buttons that `USER_ID` presses, the forms of an id and th
 branches of the code.
 
 Everything that Claude reads from the bot counts as a prompt here, including
-the tool descriptions and schemas, the tool results and the error messages.
+the tool descriptions and schemas, the tool results and the error messages. A
+path in a prompt goes through `tilde` of `inoue/text.py`, which writes the home
+directory as `~`.
 Check every change to them against this section repeatedly, and report its diff
 to the user.
 

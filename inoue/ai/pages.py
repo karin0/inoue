@@ -23,6 +23,7 @@ from inoue.log import log
 from inoue.text import tilde
 
 from . import shell
+from .tool_socket import COMMAND, DOCS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -43,7 +44,6 @@ def _address(listen: str) -> tuple[str, int]:
 
 # The address that serves the main Mini App of the bot, as `<host>:<port>`.
 LISTEN = None if (a := os.environ.get('AI_PAGE_LISTEN')) is None else _address(a)
-GUIDE = Path('inoue/ai/page.md').resolve()
 # Telegram opens this document, which fetches the page with the init data.
 LOADER = Path('inoue/ai/page.html').read_bytes()
 # Telegram signs the init data of every bot with this key, so a holder of the
@@ -70,10 +70,12 @@ class PageArgs(TypedDict):
 def page_tool(cwd: str, thread_id: int, allowed: Callable[[], bool]) -> SdkMcpTool[PageArgs]:
     who = f'page: {thread_id}'
 
+    # `docs.py` prints `page.md` beside this file.
     @tool(
         'page',
         "Publish the HTML file at `path` as a page of the bot's Mini App, with the optional "
-        f'`on_request`, and return its link. Read {tilde(GUIDE)} for how to write one.',
+        f'`on_request`, and return its link. `{COMMAND} {DOCS} page` in a shell command prints '
+        'the guide to writing one.',
         PageArgs,
     )
     async def page(args: PageArgs) -> ToolResult:

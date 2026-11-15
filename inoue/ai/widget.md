@@ -1,11 +1,15 @@
 # Writing a widget
 
-A widget is an HTML page embedded inside a message. Telegram provides
-guides for writing one:
+A widget is an HTML page embedded inside a message. The Telegram apps run
+only a limited part of HTML, CSS and JavaScript in it, and silently remove the
+rest. One section of Telegram's document sums up what a widget can use and
+its limits, and this shell command prints it:
 
-    curl -s https://core.telegram.org/bots/widgets.md | sed -n '/^### Writing widgets with an LLM/,/^Then give the model/p'
+    inoue docs widget 'Writing widgets with an LLM'
 
-The rest of the page explains each rule at length.
+The other sections are listed after this guide, and the same command prints
+each of them by its title, or by its anchor in a link such as
+`designing-widgets`.
 
 ## The bot's side
 
