@@ -4,12 +4,21 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from telegram import Chat, Message, MessageEntity, PhotoSize, Sticker
+from telegram import (
+    Chat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    MessageEntity,
+    PhotoSize,
+    Sticker,
+)
 from telegram.constants import MessageLimit
 from telegram.error import TimedOut
 
 from bot import PhotoPayload, StickerPayload, VoicePayload, env, inline_responder, payload
 from bot.inline_responder import InlineResponder
+from bot.text import rich_escape
 
 BOLD = (MessageEntity(MessageEntity.BOLD, 0, 4),)
 
@@ -140,3 +149,83 @@ async def test_an_inline_message_shows_a_sticker_as_a_photo(
     (photo,) = stage_media.call_args.args
     assert (type(photo), photo.content) == (PhotoPayload, b'webp')
     assert edit.call_args.args[0].media == 'file'
+
+
+@pytest.fixture
+def edit_rich(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    edit_rich = AsyncMock()
+    monkeypatch.setattr(inline_responder, 'edit_rich', edit_rich)
+    return edit_rich
+
+
+def test_plain_text_escaped_for_a_rich_message_keeps_its_characters_lines_and_spaces():
+    assert rich_escape('# a_b *c* <d> & $e$\n1. f') == (
+        '\\# a\\_b \\*c\\* &lt;d\\> &amp; \\$e\\$  \n1\\. f'
+    )
+    assert rich_escape('    a   b\n  c') == '\xa0\xa0\xa0\xa0a \xa0\xa0b  \n\xa0\xa0c'
+
+
+async def test_a_rich_reply_makes_the_whole_message_rich_with_the_other_texts_escaped(
+    answer: AsyncMock, edit: AsyncMock, edit_rich: AsyncMock
+):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    markup = InlineKeyboardMarkup.from_button(InlineKeyboardButton('b', callback_data='b'))
+    status = await rs.reply('…')
+    await rs.reply('1. a', reply_markup=markup)
+    assert rs.takes_rich()
+    await rs.reply_rich('# b')
+    edit_rich.assert_awaited_with(
+        None, None, 'inline', '…\n\n1\\. a\n\n# b', html=False, reply_markup=markup
+    )
+    await rs.reply('c*')
+    assert edit_rich.call_args.args[3] == '…\n\n1\\. a\n\n# b\n\nc\\*'
+    assert await status.delete()
+    assert edit_rich.call_args.args[3] == '1\\. a\n\n# b\n\nc\\*'
+    assert len(edit.await_args_list) == 1
+
+
+async def test_a_rich_reply_answers_a_guest_message_with_a_rich_result(answer: AsyncMock):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply_rich('# a')
+    result = answer.call_args.args[1].to_dict()
+    assert result['input_message_content'] == {'rich_message': {'markdown': '# a'}}
+
+
+async def test_a_rich_message_and_a_media_exclude_each_other(
+    monkeypatch: pytest.MonkeyPatch, answer: AsyncMock, edit_rich: AsyncMock
+):
+    monkeypatch.setattr(inline_responder.bot, 'edit_message_media', AsyncMock())
+    photo = PhotoPayload(Path('a.png'))
+    staged = Message(1, datetime.now(UTC), CHAT, photo=(PhotoSize('file', 'unique', 1, 1),))
+    monkeypatch.setattr(
+        type(env.driver), 'stage_media', staticmethod(AsyncMock(return_value=staged))
+    )
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply('…')
+    await rs.reply(media=photo)
+    assert not rs.takes_rich()
+    with pytest.raises(TypeError, match='rich'):
+        await rs.reply_rich('# a')
+
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply_rich('# a')
+    assert not rs.takes_media(photo)
+    with pytest.raises(TypeError, match='rich'):
+        await rs.reply(media=photo)
+
+
+async def test_a_rich_message_and_a_text_with_a_parse_mode_exclude_each_other(
+    answer: AsyncMock, edit: AsyncMock, edit_rich: AsyncMock
+):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply('<b>a</b>', 'HTML')
+    assert not rs.takes_rich()
+
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    handle = await rs.reply('…')
+    await rs.reply_rich('# a')
+    with pytest.raises(TypeError, match='rich'):
+        await rs.reply('<b>a</b>', 'HTML')
+    with pytest.raises(TypeError, match='rich'):
+        await handle.edit_text('<b>a</b>', 'HTML')
+    assert edit_rich.call_args.args[3] == '…\n\n# a'

@@ -245,9 +245,10 @@ _REPLIES = f'''Each text that you write, before or after a tool call, and each m
 the send tool sends reach the chat at once as a message of their own. Each of them \
 replies to the message of the turn, and a text that starts with `[[reply_to:<id>]]` \
 replies to the message with that id instead. `{SILENT}` as an answer sends no message.'''
-_INLINE_REPLY = '''Your answer is one inline message under the owner's message, which \
-joins every text that you write as plain text and carries at most one media, where a \
-sticker appears as a photo.'''
+_INLINE_REPLY = f'''Your answer is one inline message, which joins every text that you \
+write and everything that you send. It can carry one media, but no voice message, video \
+note or dice. `markdown` can be sent more than once, but not in the same answer as a \
+media. To add no caption after a media or `markdown`, write only `{SILENT}`.'''
 
 _UNATTENDED = '''A turn may also come without a message of the owner, with the `message` of \
 another agent or with one of these as its `event`:
@@ -714,7 +715,10 @@ class Reply:
                 reply_to=self._answers,
             )
         elif not o.rs.takes_media(media):
-            raise ValueError('This answer is one inline message, which carries at most one media.')
+            raise ValueError(
+                'This answer is one inline message. It cannot carry a voice message, a video '
+                'note, a second media, or a media together with `markdown`.'
+            )
         else:
             sent = (await o.rs.reply(caption, media=media)).get_message()
         self._sent = True
@@ -751,7 +755,10 @@ class Reply:
                 reply_to=self._answers,
             )
         elif not o.rs.takes_rich():
-            raise ValueError('This answer is one inline message of plain text.')
+            raise ValueError(
+                'This answer is one inline message and already carries a media, so it '
+                'cannot take `markdown`.'
+            )
         else:
             sent = (await o.rs.reply_rich(markdown)).get_message()
         self._sent = True
@@ -2087,19 +2094,20 @@ def _answer_key(chat_id: int, text: str) -> str:
 
 def remember_answer(chat_id: int, text: str):
     '''Records the answer to a guest message by its text, since the bot never
-    learns its id. The KV store keeps only its latest keys.'''
+    learns its id. The KV store keeps only its latest keys. A rich answer comes
+    back as blocks in place of its text, and `is_answer` knows it by its form.'''
     db[_answer_key(chat_id, text)] = ''
 
 
 def is_answer(m: Message | None) -> bool:
-    '''Whether `m` is an answer that `remember_answer` recorded.'''
-    return (
-        m is not None
-        and (u := m.from_user) is not None
-        and u.id == bot.bot.id
-        and (text := m.text or m.caption) is not None
-        and db.get(_answer_key(m.chat_id, text)) is not None
-    )
+    '''Whether `m` is an answer that `remember_answer` recorded, or a rich
+    answer to a guest message, which only the send tool makes.'''
+    if m is None or (u := m.from_user) is None or u.id != bot.bot.id:
+        return False
+    if (text := m.text or m.caption) is not None:
+        return db.get(_answer_key(m.chat_id, text)) is not None
+    # python-telegram-bot lacks `rich_message` of Bot API 10.1.
+    return m.guest_bot_caller_user is not None and 'rich_message' in m.api_kwargs
 
 
 def _chat(msg: Message) -> Fields:

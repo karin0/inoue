@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Protocol
 from telegram import (
     InlineKeyboardMarkup,
     InlineQueryResultArticle,
+    InputMessageContent,
     InputTextMessageContent,
     Message,
 )
@@ -22,10 +23,16 @@ from .payload import (
     payload_has_input,
 )
 from .responder import EditHandle, ReplyMarkup, Responder
-from .text import escape, html_escape, shorten, truncate_text
+from .rich import edit_rich, rich_content
+from .text import escape, html_escape, rich_escape, shorten, truncate_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
+
+
+# The mode of a fragment that is the markdown of a rich message, and of the
+# message that holds one. Every other mode is a parse mode.
+RICH = 'rich'
 
 
 class Emitter(Protocol):
@@ -105,6 +112,7 @@ class InlineResponder(Responder):
     ) -> InlineFragmentHandle:
         if quote is not None:
             log.debug('InlineResponder: ignored quote: %d', quote)
+        self._check_rich(text, parse_mode, media)
         if self._try_capture(text, parse_mode):
             cached = False
 
@@ -131,18 +139,38 @@ class InlineResponder(Responder):
             else:
                 self._media = await self._emitter.extract_media(media)
 
-        frag = (text or '', parse_mode if text else None)
-        if cached and (idx := self._cached_idx) is not None:
-            previous = self._fragments[idx]
-            log.debug('InlineResponder: editing fragment %d: %s -> %s', idx, previous, frag)
-            self._fragments[idx] = frag
-        else:
+        idx = await self._put(
+            (text or '', parse_mode if text else None),
+            self._cached_idx if cached else None,
+            emits=bool(text) or media is not None or reply_markup is not None,
+            allow_not_modified=allow_not_modified,
+        )
+        if cached:
+            self._cached_idx = idx
+
+        return InlineFragmentHandle(self, idx)
+
+    async def _put(
+        self,
+        frag: tuple[str, str | None],
+        idx: int | None,
+        *,
+        emits: bool = True,
+        allow_not_modified: bool = False,
+    ) -> int:
+        '''Writes `frag` at `idx`, or after the other fragments without one, emits
+        the message when `emits` holds, and returns the index of `frag`.'''
+        if idx is None:
             previous = None
             idx = len(self._fragments)
             log.debug('InlineResponder: new fragment %d: %s', idx, frag)
             self._fragments.append(frag)
+        else:
+            previous = self._fragments[idx]
+            log.debug('InlineResponder: editing fragment %d: %s -> %s', idx, previous, frag)
+            self._fragments[idx] = frag
 
-        if text or media is not None or reply_markup is not None:
+        if emits:
             try:
                 await self.emit(allow_not_modified=allow_not_modified)
             except TelegramError:
@@ -152,11 +180,23 @@ class InlineResponder(Responder):
                 else:
                     self._fragments[idx] = previous
                 raise
+        return idx
 
-        if cached:
-            self._cached_idx = idx
+    def _is_rich(self) -> bool:
+        return any(m == RICH for _, m in self._fragments)
 
-        return InlineFragmentHandle(self, idx)
+    def _check_rich(self, text: str | None, parse_mode: str | None, media: MediaPayload | None):
+        if self._is_rich() and (media is not None or text and parse_mode is not None):
+            raise TypeError(f'A rich message takes neither a media nor a parse mode: {self}')
+
+    def takes_rich(self) -> bool:
+        return self._media is None and all(m in (None, RICH) for _, m in self._fragments)
+
+    async def reply_rich(self, text: str, *, html: bool = False) -> InlineFragmentHandle:
+        # The message joins its fragments as markdown.
+        if html or not self.takes_rich():
+            raise TypeError(f'Cannot reply with a rich message: {self}')
+        return InlineFragmentHandle(self, await self._put((text, RICH), None))
 
     def _collapse(self) -> tuple[str, str | None]:
         return _collapse_fragments(self._fragments, self._media is None)
@@ -194,10 +234,14 @@ class InlineResponder(Responder):
     def takes_media(self, media: MediaPayload) -> bool:
         # Only the answer to a guest message carries media without `InputMedia`,
         # and an edit shows a sticker as a photo.
-        return self._media is None and (
-            isinstance(self._emitter, GuestEmitter)
-            or payload_has_input(media)
-            or isinstance(media, StickerPayload)
+        return (
+            self._media is None
+            and not self._is_rich()
+            and (
+                isinstance(self._emitter, GuestEmitter)
+                or payload_has_input(media)
+                or isinstance(media, StickerPayload)
+            )
         )
 
     def can_defer(self) -> bool:
@@ -255,6 +299,9 @@ class InlineEmitter(Emitter):
         log.info('InlineEmitter: editing inline message: %s', mid)
         handle = InlineMessageEditHandle(mid)
         text, parse_mode = rs._collapse()
+        if parse_mode == RICH:
+            await edit_rich(None, None, mid, text, html=False, reply_markup=rs._reply_markup)
+            return True
         if (media := rs._media) is not None and not payload_has_input(media):
             # The first answer to a guest message carried this media, which no
             # edit can carry again.
@@ -300,14 +347,19 @@ class GuestEmitter(Emitter):
         if (media := rs._media) is not None and (media := await media.as_cached()) is not None:
             result = media.as_inline_result(text or None, parse_mode, rs._reply_markup)
         else:
-            result = InlineQueryResultArticle(
-                id='noop',
-                title=shorten(text) or 'Text',
-                input_message_content=InputTextMessageContent(
+            content: InputMessageContent = (
+                rich_content(text)
+                if parse_mode == RICH
+                else InputTextMessageContent(
                     text,
                     parse_mode=parse_mode,
                     disable_web_page_preview=rs._disable_web_page_preview,
-                ),
+                )
+            )
+            result = InlineQueryResultArticle(
+                id='noop',
+                title=shorten(text) or 'Text',
+                input_message_content=content,
                 reply_markup=rs._reply_markup,
             )
         log.debug('GuestEmitter: emitting inline result: %s', result)
@@ -325,6 +377,9 @@ def _collapse_fragments(
     fragments: list[tuple[str, str | None]], is_text_only: bool
 ) -> tuple[str, str | None]:
     modes = {p for _, p in fragments}
+    if RICH in modes:
+        # Telegram cuts an overlong rich message itself.
+        return '\n\n'.join(t if m == RICH else rich_escape(t) for t, m in fragments if t), RICH
     marked = modes - {None}
     if len(marked) == 1 and None in modes:
         parse_mode = marked.pop()
@@ -356,6 +411,7 @@ class InlineFragmentHandle(EditHandle):
         allow_not_modified: bool = False,
     ) -> Message | bool:
         r = self._rs
+        r._check_rich(text, parse_mode, media)
         if text:
             r._fragments[self._idx] = (text, parse_mode)
         if reply_markup is not None:
@@ -376,6 +432,7 @@ class InlineFragmentHandle(EditHandle):
         disable_web_page_preview: bool | None = None,
     ) -> Awaitable[Message | bool]:
         r = self._rs
+        r._check_rich(text, parse_mode, None)
         r._fragments[self._idx] = (text, parse_mode)
         if reply_markup is not None:
             r._reply_markup = reply_markup

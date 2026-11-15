@@ -1,10 +1,17 @@
-from telegram import Message, ReplyParameters
+from telegram import InlineKeyboardMarkup, InputMessageContent, Message, ReplyParameters
 
 from .app import bot
 
 
 def _body(text: str, html: bool) -> dict[str, str]:
     return {'html' if html else 'markdown': text}
+
+
+def rich_content(text: str) -> InputMessageContent:
+    '''The content of an inline result that is a rich message of the markdown
+    `text`.'''
+    # python-telegram-bot lacks `InputRichMessageContent` of Bot API 10.1.
+    return InputMessageContent(api_kwargs={'rich_message': _body(text, html=False)})
 
 
 async def send_rich(
@@ -39,8 +46,10 @@ async def edit_rich(
     text: str,
     *,
     html: bool,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ):
-    '''Replaces the content of a message with a rich message of `text`.'''
+    '''Replaces the content of a message with a rich message of `text`, and its
+    buttons with those of `reply_markup`.'''
     # python-telegram-bot lacks `rich_message` of Bot API 10.1.
     await bot.do_api_request(
         'editMessageText',
@@ -49,5 +58,6 @@ async def edit_rich(
             'message_id': message_id,
             'inline_message_id': inline_message_id,
             'rich_message': _body(text, html),
+            'reply_markup': reply_markup,
         },
     )

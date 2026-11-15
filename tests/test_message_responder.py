@@ -134,6 +134,7 @@ async def test_a_rich_reply_and_its_edit_take_html(monkeypatch: pytest.MonkeyPat
             'message_id': 11,
             'inline_message_id': None,
             'rich_message': {'html': '<p>b</p>'},
+            'reply_markup': None,
         },
     )
     # A refresh may change nothing.

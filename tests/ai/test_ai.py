@@ -1398,6 +1398,20 @@ async def test_the_bot_records_no_answer_to_a_message_whose_id_it_learns():
     assert not is_answer(sent('answer to a'))
 
 
+def test_the_bot_knows_a_rich_answer_to_a_guest_message_by_its_form():
+    rich = {'rich_message': {'blocks': []}}
+    (m := sent(None)).api_kwargs = rich
+    assert is_answer(m)
+    (in_chat := sent(None)).api_kwargs = rich
+    in_chat.guest_bot_caller_user = None
+    assert not is_answer(in_chat)
+    (other := sent(None)).api_kwargs = rich
+    other.from_user.id += 1
+    assert not is_answer(other)
+    (plain := sent(None)).api_kwargs = {}
+    assert not is_answer(plain)
+
+
 def test_the_bot_knows_an_answer_cut_to_the_limit_of_its_message():
     remember_answer(CHAT_ID, 'x' * 2000)
     assert is_answer(sent(None, 'x' * 1023 + '…'))

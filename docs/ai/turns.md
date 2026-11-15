@@ -42,4 +42,5 @@ A guest message comes from a chat that the bot is no member of, where the bot
 answers with one inline message, so the session of the guest messages of a chat
 has a system prompt of its own, which describes that answer. That message joins the replies and
 carries at most one media with an `InputMedia` type, so it shows a sticker as a
-photo.
+photo. A rich message of the send tool turns the whole answer into a rich
+message, which carries no media.

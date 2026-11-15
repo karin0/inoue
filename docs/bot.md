@@ -95,6 +95,12 @@ which after the first answer must have an `InputMedia` type and a `file_id`,
 so `InlineEmitter` takes the form of the media that `with_input` gives, a photo
 for a sticker, and stages a local file before the edit.
 
+A message is rich or plain as a whole, so one reply through `reply_rich` makes
+the inline message a rich message, in which `rich_escape` writes each plain
+fragment as markdown that shows the same text. A rich message carries no media
+and joins no fragment with a parse mode, so `takes_rich` and `takes_media`
+answer by what the message already holds.
+
 The split between `MediaPayload` and `MediaPayloadWithInput` follows which kinds
 have an `InputMedia` class in python-telegram-bot. Photos, documents, videos and
 audio have one. The six kinds are written out one by one in `payload.py`, since
