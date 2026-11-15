@@ -811,7 +811,7 @@ async def test_missed_leaves_out_the_message_that_reply_to_holds(
     assert 'missed' not in prompt
 
 
-async def test_a_turn_refers_to_what_the_context_holds_and_misses_no_answer(
+async def test_a_turn_refers_to_what_the_context_holds_and_misses_none_of_its_own_messages(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
 ):
     monkeypatch.setattr(ai, 'mtproto', FakeMtproto())
@@ -821,19 +821,28 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_no_answer(
     assert sid is not None
     first = clients[0].prompts[0]
     missed = {'id': a.message_id + 1, 'from': {'name': 'Alice'}, 'text': 'hi'}
+    me = {'name': 'Bot', 'role': 'bot'}
+    sticker = {'id': a.message_id + 4, 'from': me, 'media': {'kind': 'sticker', 'notes': ['x']}}
+
+    def result(o: object) -> tuple[str, list[dict]]:
+        text = {'type': 'text', 'text': json.dumps(o)}
+        return 'user', [{'type': 'tool_result', 'content': [text]}]
+
     transcript(
         tmp_path,
         first_cwd(),
         sid,
         ('user', first),
-        (
-            'user',
-            [{'type': 'tool_result', 'content': [{'type': 'text', 'text': json.dumps([missed])}]}],
-        ),
+        result([missed]),
+        result(sticker),
         ('assistant', [{'type': 'text', 'text': 'answer to a'}]),
     )
-    answer = {'id': a.message_id + 3, 'from': {'name': 'Bot', 'role': 'bot'}, 'text': 'answer to a'}
-    monkeypatch.setattr(FakeMtproto, 'missed', AsyncMock(return_value=([missed, answer], False)))
+    answer = {'id': a.message_id + 3, 'from': me, 'text': 'answer to a'}
+    # The notes of a sticker may change after the send tool described it.
+    noted = sticker | {'media': {'kind': 'sticker', 'notes': ['x', 'y']}}
+    monkeypatch.setattr(
+        FakeMtproto, 'missed', AsyncMock(return_value=([missed, answer, noted], False))
+    )
     rs, msg = guest('b')
     _, msg.reply_to_message = guest('answer to a')
     msg.reply_to_message.message_id = a.message_id + 2

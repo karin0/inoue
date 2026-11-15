@@ -1152,7 +1152,7 @@ class Session:
                 for m in missed
                 if m['id'] not in shown
                 and (r is None or m['id'] != r['id'])
-                and not known.is_answer(m)
+                and not known.is_own(m)
             ]:
                 fields['missed'] = missed
             if more:

@@ -168,6 +168,17 @@ class Known:
             and text in self.answers
         )
 
+    def is_own(self, m: Fields) -> bool:
+        '''Whether `m` is an answer of the session or a message that it sent,
+        which the context holds since the send tool described it. A text of
+        another agent that the bot posted has an `agent`.'''
+        if self.is_answer(m):
+            return True
+        if m['id'] not in self.messages:
+            return False
+        sender = cast('Fields', m['from'])
+        return sender.get('role') == 'bot' and 'agent' not in sender
+
 
 def _objects(content: str | list[dict]) -> Iterator[object]:
     '''The JSON values of the prompts and the tool results that inoue wrote in
