@@ -44,10 +44,9 @@ stroke cap in SVG draws a dot for an arc of length zero.
 
 ## Requests
 
-`widget.on_request` is the path of an executable file, which the bot runs in
-its directory for each request of the widget, while no turn needs to run. The
-bot runs the file again for every request, so an edit of the file changes how
-the later requests are answered.
+`widget.on_request` is the path of an executable file. The bot runs it in the
+directory of the file for each request of the widget, whether or not a turn of
+yours is running, so an edit of the file applies from the next request on.
 
 - Its stdin is a JSON object: `request` is the text passed to
   `TelegramWidget.request`, and `data` is the current chat state, or null.
@@ -61,5 +60,4 @@ the later requests are answered.
   reads the previous chat state.
 - When the file exits with another status, runs longer, prints anything else,
   or Telegram refuses its `data` or its `result`, the request resolves with a
-  null `result`, the chat state stays, and the owner sees a warning with its
-  stderr.
+  null `result`, and the chat state stays.
