@@ -184,7 +184,7 @@ async def test_reply_to_photo_that_chats_leaves_it_alone(
         ('BV1GJ411x7h7', 'https://www.bilibili.com/video/BV1GJ411x7h7'),
         (' dQw4w9WgXcQ ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
         (URL, URL),
-        ('av117465963037923 q', 'https://www.bilibili.com/video/av117465963037923'),
+        ('av80433022 q', 'https://www.bilibili.com/video/av80433022'),
     ],
 )
 async def test_video_alone_or_with_q_downloads_it(run_ytdlp: AsyncMock, text: str, url: str):
@@ -257,7 +257,7 @@ async def test_host_caption_in_a_guest_chat_goes_to_claude(convert: AsyncMock, c
 
 @pytest.mark.parametrize(
     ('text', 'url'),
-    [(URL, URL), ('av117465963037923 q', 'https://www.bilibili.com/video/av117465963037923')],
+    [(URL, URL), ('av80433022 q', 'https://www.bilibili.com/video/av80433022')],
 )
 async def test_host_video_in_a_guest_chat_downloads_it(
     run_ytdlp: AsyncMock, claude: AsyncMock, text: str, url: str
