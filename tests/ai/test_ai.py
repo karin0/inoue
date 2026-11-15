@@ -4282,8 +4282,7 @@ async def test_a_request_of_a_page_runs_a_turn_of_the_topic_that_published_it(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock, wait: bool
 ):
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
-    response = asyncio.get_running_loop().create_future() if wait else None
-    source = ai.pages.Source('id', str(Path.home() / 'a' / 'page.html'), response)
+    source = ai.pages.Source('id', str(Path.home() / 'a' / 'page.html'), wait)
     sources: list[object] = []
 
     async def see(_: str):
@@ -4685,7 +4684,7 @@ async def test_a_notify_for_an_agent_of_another_bot_goes_to_that_bot(
     await ai.handle_widget_query({'id': 'q'})
     await asyncio.gather(*fired)
     page = db.set_ai_page('shared', 5, '/a/page.html', None)
-    await ai._notified(FAR, 'wait', ai.pages.Source(page, '/a/page.html', None))
+    await ai._notified(FAR, 'wait', ai.pages.Source(page, '/a/page.html'))
     await asyncio.gather(*fired)
     assert [(c.args[0], opened(c.args[1])) for c in posts.await_args_list] == [
         (900, NOTIFIED),
@@ -4801,7 +4800,7 @@ async def test_a_request_of_an_agent_of_another_bot_goes_to_the_widget_or_page_t
 
     assert [c.args for c in send.await_args_list] == [
         (80, 'tile', FAR, ai._notified),
-        (ai.pages.Source(page, '/b/page.html', None), [1], FAR, ai._notified),
+        (ai.pages.Source(page, '/b/page.html'), [1], FAR, ai._notified),
         (80, 'tile', FAR, ai._notified),
         (80, 'tile', FAR, ai._notified),
     ]

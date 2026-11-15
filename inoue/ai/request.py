@@ -53,8 +53,8 @@ async def send(target: Source | int, query: object, by: Agent, turn: Turn):
             raise ValueError('The `request` of a widget is a string.')
         case Source(), _:
             woken = await target.request(query, by)
-            # The response of a page waits only for the turn of `by`.
-            target = replace(target, response=None)
+            # The request of `by` ended the wait of the page.
+            target = replace(target, wait=False)
     for agent, notify in woken.items():
         create_task(turn(agent, notify, target))
 

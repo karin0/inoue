@@ -55,11 +55,15 @@ TELEGRAM_KEY = Ed25519PublicKey.from_public_bytes(
 AUTH_SECS = 3 * 3600
 REQUEST_SECS = 10
 REQUEST_BYTES = 1 << 20
-# A request waits this long for the turn of its `wait`.
+# A request waits this long for the request of an agent that its `wait` asks
+# for.
 WAIT_SECS = 100
 
 # The `on_request` of a page reads the files that the request before it wrote.
 _lock = asyncio.Lock()
+# The responses of each page that wait for the `result` of a request of an
+# agent.
+_waiting: dict[str, set[asyncio.Future[object]]] = {}
 
 
 class PageArgs(TypedDict):
@@ -105,7 +109,7 @@ def source(url: str, thread_id: int) -> Source | None:
     '''The page that `url` links, which the agent of the topic published.'''
     if (page := linked(url)) is None or page[0] != thread_id:
         return None
-    return Source(url.removeprefix(_link()), page[1], None)
+    return Source(url.removeprefix(_link()), page[1])
 
 
 def opened(init_data: str) -> str:
@@ -164,10 +168,11 @@ async def _answer(
     `notify.texts` gives them for the topic `owner` of the page, and its
     `wait`.'''
     match await shell.ask(on_request, stdin, REQUEST_SECS):
-        case {'notify': str() as raw, 'wait': bool(wait), **rest}:
+        case {'wait': bool(wait), **rest}:
             pass
         case {**rest}:
-            raw, wait = rest.pop('notify', None), False
+            wait = False
+    raw = rest.pop('notify', None)
     if rest.keys() <= {'result'}:
         return rest.get('result'), notify.texts(raw, owner), wait
     raise ValueError(f'Invalid output: {rest}')
@@ -204,17 +209,17 @@ async def screenshot_request(page: tuple[int, str, str | None], body: str) -> we
 
 @dataclass(frozen=True, slots=True)
 class Source:
-    '''The page whose `on_request` started a turn, with the response that
-    waits for the turn.'''
+    '''The page whose `on_request` started a turn, and whether the response
+    to the request that started the turn waits for a request of an agent.'''
 
     id: str
     path: str
-    response: asyncio.Future[object] | None
+    wait: bool = False
 
     async def request(self, query: object, by: notify.Agent) -> dict[notify.Agent, str]:
         '''Sends `query` of the turn of the agent `by` to the `on_request` of
-        the page, whose `result` the response that still waits takes, and
-        returns the `notify` texts for the other agents.'''
+        the page, whose `result` the responses that wait take, and returns
+        the `notify` texts for the other agents.'''
         page = db.ai_page(self.id)
         # The bot keeps the row of every published page.
         assert page is not None
@@ -224,8 +229,8 @@ class Source:
         stdin = {'request': query, 'preview': False, **notify.requester(by)}
         async with _lock:
             result, woken, _ = await _answer(on_request, stdin, page[0])
-        if self.response is not None and not self.response.done():
-            self.response.set_result(result)
+        for response in _waiting.pop(self.id, ()):
+            response.set_result(result)
         return notify.started(self.id, woken, by)
 
 
@@ -233,23 +238,39 @@ async def _request(turn: Turn, request: web.Request) -> web.Response:
     id, page = _page(request)
     notify.admit(id, None)
     result, woken, wait = await _respond(page, await request.text(), preview=False)
-    response = asyncio.get_running_loop().create_future() if wait else None
     tasks = [
-        create_task(turn(agent, text, Source(id, page[1], response)))
-        for agent, text in woken.items()
+        create_task(turn(agent, text, Source(id, page[1], wait))) for agent, text in woken.items()
     ]
-    if response is not None:
-        # A `wait` comes with the one turn of a string `notify`, which goes on
-        # after the request stops waiting for it.
-        [task] = tasks
-        await asyncio.wait((task, response), timeout=WAIT_SECS, return_when=asyncio.FIRST_COMPLETED)
-        if response.done():
-            result = response.result()
-        elif not task.done():
-            raise web.HTTPGatewayTimeout(text='The turn is still running.')
-        elif task.cancelled() or task.exception() is not None:
-            raise web.HTTPInternalServerError(text='The turn failed.')
+    if wait:
+        result = await _wait(id, result, tasks)
     return web.json_response({'result': result})
+
+
+async def _wait(id: str, result: object, turns: list[asyncio.Task[None]]) -> object:
+    '''The `result` of the next request of an agent to the page `id`, or
+    `result` once the `turns` that the waiting request started have ended
+    without one.'''
+    response = asyncio.get_running_loop().create_future()
+    _waiting.setdefault(id, set()).add(response)
+    # The turns go on after the request stops waiting for them.
+    ended = [asyncio.gather(*turns, return_exceptions=True)] if turns else []
+    try:
+        await asyncio.wait(
+            (response, *ended), timeout=WAIT_SECS, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        # A request of an agent takes the responses of the page with it.
+        if response in (waiting := _waiting.get(id, set())):
+            waiting.remove(response)
+            if not waiting:
+                del _waiting[id]
+    if response.done():
+        return response.result()
+    if not (turns and all(turn.done() for turn in turns)):
+        raise web.HTTPGatewayTimeout(text='No agent sent a request in time.')
+    if any(turn.cancelled() or turn.exception() is not None for turn in turns):
+        raise web.HTTPInternalServerError(text='The turn failed.')
+    return result
 
 
 class Server:

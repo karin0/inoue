@@ -65,7 +65,7 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
     with pytest.raises(ValueError, match='The `request` of a widget is a string'):
         await tool.handler({'request': {'b': 1}})
 
-    source = pages.Source('id', '/a.html', asyncio.get_running_loop().create_future())
+    source = pages.Source('id', '/a.html', wait=True)
     assert text(await tool.handler({'request': {'b': 1}})) == ('Sent.', False)
     page.assert_awaited_once_with({'b': 1}, THREAD)
 
@@ -88,7 +88,7 @@ async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_mess
 
     assert text(await tool.handler({'request': [1], 'message_id': 51})) == ('Sent.', False)
     page.assert_awaited_once_with([1], THREAD)
-    assert request._target(51, THREAD) == pages.Source(own, '/own.html', None)
+    assert request._target(51, THREAD) == pages.Source(own, '/own.html')
 
     for id in (52, 53, 54, 55):
         assert text(await tool.handler({'request': 'a', 'message_id': id})) == (
@@ -110,14 +110,12 @@ async def test_the_request_tool_starts_the_turns_of_the_notified_agents(
     assert [c.args for c in turn.await_args_list] == [(5, 'yours', 7), (6, 'wait', 7)]
 
     turn.reset_mock()
-    source = pages.Source('id', '/a.html', asyncio.get_running_loop().create_future())
+    source = pages.Source('id', '/a.html', wait=True)
     page.return_value = {5: 'yours'}
     await tool.handler({'request': 1})
     await asyncio.sleep(0)
-    # The response of the page waits only for the turn of the requester.
-    assert [c.args for c in turn.await_args_list] == [
-        (5, 'yours', pages.Source('id', '/a.html', None))
-    ]
+    # The request of the requester ended the wait of the page.
+    assert [c.args for c in turn.await_args_list] == [(5, 'yours', pages.Source('id', '/a.html'))]
 
 
 def test_the_schema_of_the_request_tool_takes_a_json_value():

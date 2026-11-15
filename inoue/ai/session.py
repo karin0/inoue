@@ -1313,7 +1313,7 @@ class Session:
         '''Runs a turn about a `notify` text that the `on_request` of the page
         `source` returned.'''
         fields: Fields = {'event': 'page', 'notify': text, 'page': tilde(source.path)}
-        if source.response is not None:
+        if source.wait:
             fields['wait'] = True
         await self._use(lambda client: self._unattended(client, fields, source=source))
 
@@ -2028,7 +2028,7 @@ async def _requested(msg: Message, by: Remote, query: object, id: str):
             page = db.ai_page(target)
             # The bot keeps the row of every published page.
             assert page is not None
-            target = pages.Source(target, page[1], None)
+            target = pages.Source(target, page[1])
         await send(target, query, by, _notified)
     except (ValueError, TelegramError) as e:
         error = str(e)

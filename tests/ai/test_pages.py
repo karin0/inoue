@@ -91,6 +91,7 @@ def _signer(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(pages.bot.bot, 'id', BOT)
     monkeypatch.setattr(pages.bot.bot, 'username', 'test_bot')
     monkeypatch.setattr(pages, '_lock', asyncio.Lock())
+    monkeypatch.setattr(pages, '_waiting', {})
     # CI has no systemd user instance, so the handler runs without a scope.
     monkeypatch.setattr(shell, 'scope_argv', lambda _unit, _secs, command: ['bash', '-c', command])
     monkeypatch.setattr(shell, 'stop_scope', AsyncMock())
@@ -242,7 +243,7 @@ async def test_requests_run_on_request_one_at_a_time_and_notify_the_agent(
         assert [status for status, _ in answers] == [200, 200]
         assert [r['count'] for r in results] == [1, 2]
         assert sorted((r['request'] for r in results), key=str) == ['b', {'a': [1, '二']}]
-        assert notified == [(THREAD, 'two', pages.Source(id, str(html), None))]
+        assert notified == [(THREAD, 'two', pages.Source(id, str(html)))]
 
 
 WAITER = '''
@@ -261,7 +262,7 @@ async def test_a_request_with_a_wait_waits_for_its_turn_to_end(page: tuple[str, 
         await asyncio.sleep(0.5)
         [(thread_id, text, source)] = started
         assert (thread_id, text, source.id, source.path) == (THREAD, 'why', id, str(html))
-        assert source.response is not None
+        assert source.wait
         assert not request.done()
         ended.set()
         assert await request == (200, '{"result": 1}')
@@ -294,10 +295,8 @@ async def test_a_request_of_a_turn_fails_with_the_stderr_of_the_file(
     page: tuple[str, Path, Path],
 ):
     id, html, handler = page
-    response = asyncio.get_running_loop().create_future()
-    source = pages.Source(id, str(html), response)
+    source = pages.Source(id, str(html))
     await source.request('a', THREAD)
-    assert response.result() == {'request': 'a', 'count': 1}
     handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
     with pytest.raises(ValueError, match='boom'):
         await source.request('a', THREAD)
@@ -326,6 +325,65 @@ async def test_a_request_stops_waiting_for_a_long_turn_which_goes_on(
             await went_on.wait()
 
 
+# Waits on the request `wait`, with the `notify` object of the request if any.
+HOLDER = '''
+import json, sys
+q = json.load(sys.stdin)
+if q['request'] == 'wait':
+    print(json.dumps({'result': 'own', 'wait': True}))
+elif isinstance(q['request'], dict):
+    print(json.dumps({'result': 'own', 'wait': True, 'notify': q['request']}))
+else:
+    print(json.dumps({'result': [q['request'], q.get('agent')]}))
+'''
+
+
+@pytest.mark.usefixtures('players')
+async def test_the_request_of_any_agent_answers_every_request_that_waits(
+    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
+):
+    id, html, handler = page
+    handler.write_text(f'#!{sys.executable}\n{HOLDER}')
+    async with serving() as (url, started):
+        waits = [
+            asyncio.create_task(post(f'{url}request', init_data(id), 'wait')) for _ in range(2)
+        ]
+        await asyncio.sleep(0.5)
+        assert not any(wait.done() for wait in waits)
+        assert started == []
+        await pages.Source(id, str(html)).request('a', EAST)
+        assert await asyncio.gather(*waits) == [(200, '{"result": ["a", "east"]}')] * 2
+        assert pages._waiting == {}
+
+        monkeypatch.setattr(pages, 'WAIT_SECS', 0.2)
+        assert await post(f'{url}request', init_data(id), 'wait') == (
+            504,
+            'No agent sent a request in time.',
+        )
+        assert pages._waiting == {}
+
+
+@pytest.mark.usefixtures('players')
+async def test_a_request_that_waits_ends_with_the_last_of_its_turns(
+    page: tuple[str, Path, Path],
+):
+    id, _, handler = page
+    handler.write_text(f'#!{sys.executable}\n{HOLDER}')
+    ended = {EAST: asyncio.Event(), SOUTH: asyncio.Event()}
+    agents = iter(ended)
+    async with serving(lambda _: ended[next(agents)].wait()) as (url, started):
+        request = asyncio.create_task(
+            post(f'{url}request', init_data(id), {'east': 'a', 'topic-32': 'b'})
+        )
+        await asyncio.sleep(0.5)
+        assert [source.wait for _, _, source in started] == [True, True]
+        ended[EAST].set()
+        await asyncio.sleep(0.1)
+        assert not request.done()
+        ended[SOUTH].set()
+        assert await request == (200, '{"result": "own"}')
+
+
 async def test_a_request_whose_turn_fails_answers_500(
     page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
 ):
@@ -348,10 +406,8 @@ async def test_a_request_whose_turn_fails_answers_500(
         ('print("[]")', 'Invalid output'),
         ('print(\'{"data": "1"}\')', 'Invalid output'),
         ('print(\'{"notify": 1}\')', 'Invalid notify'),
-        ('print(\'{"wait": true}\')', 'Invalid output'),
         ('print(\'{"notify": "a", "wait": 1}\')', 'Invalid output'),
         ('print(\'{"notify": {"west": "a"}}\')', 'Invalid notify'),
-        ('print(\'{"notify": {}, "wait": true}\')', 'Invalid output'),
     ],
 )
 async def test_a_failed_request_answers_500_and_warns_the_owner(
@@ -384,7 +440,7 @@ async def test_a_notify_object_starts_a_turn_of_each_agent_of_its_ids(
 ):
     id, html, handler = page
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
-    source = pages.Source(id, str(html), None)
+    source = pages.Source(id, str(html))
     async with serving() as (url, started):
         assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": null}')
         assert started == [(EAST, 'yours', source), (SOUTH, 'wait', source)]
@@ -397,10 +453,8 @@ async def test_a_request_of_an_agent_tells_its_id_and_notifies_the_other_agents(
     id, html, handler = page
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
     monkeypatch.setattr(notify, 'WAKES', 2)
-    response = asyncio.get_running_loop().create_future()
-    source = pages.Source(id, str(html), response)
+    source = pages.Source(id, str(html))
     assert await source.request(1, EAST) == {SOUTH: 'wait'}
-    assert response.result() == 'east'
     assert await source.request(1, SOUTH) == {EAST: 'yours'}
     with pytest.raises(ValueError, match='the 2 turns of other agents'):
         await source.request(1, EAST)

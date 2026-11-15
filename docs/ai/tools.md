@@ -67,6 +67,14 @@ of agents, `inoue/ai/notify.py` keeps one count for each widget and page, since
 a count for each agent would stop the agents whose turns only the requests of
 other agents start.
 
+A page learns of the request of an agent from the response to a request of its
+own, which the `wait` of the executable holds until an agent sends one. A
+WebSocket or an event stream would tell the page no more, since inoue learns
+of a change behind a page only from a request. It would need a heartbeat
+under a proxy that closes idle connections, a handshake for the init data,
+which such a connection cannot send in a header, and the code of the
+connection in every page.
+
 The request tool tells an agent only that its request was sent, and the
 `result` of the executable goes to the widget or the page alone. The executable
 writes `result` for a reader that keeps only the latest one, so it often puts

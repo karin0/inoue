@@ -45,10 +45,11 @@ that the page sends like this:
 - A page can keep its state in the files that `on_request` reads and writes,
   which your turns can read and write too. The bot runs the requests of every
   page one at a time, so each request reads what the one before it wrote.
-- With `wait` as true beside a string `notify`, the response waits until that
-  turn ends, with a timeout of 100 seconds, after which it has the status 504.
-  The first call of the request tool in the turn produces the `result` of the
-  response and ends the wait.
+- With `wait` as true, the response waits until an agent sends the page a
+  request with the request tool, and has the `result` of that request. An
+  output with `notify` starts turns, and when all of them end while the
+  response still waits, it has the `result` of that output. The wait has
+  a timeout of 100 seconds, after which the response has the status 504.
 - When the file exits with another status, runs longer, prints anything else
   or gives `notify` a bad agent id, the response has the status 500. Without
   `on_request`, the response has the status 404.
