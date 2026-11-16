@@ -13,9 +13,9 @@ that a turn without the shell reaches only the files of its own chat.
 `/fork` copies the session into a new topic.
 
 `/btw`, the `pre-compact` turn and a task that Claude sets with `ephemeral` each
-run a turn in a fork that writes no transcript, so what the turn reads stays out
-of the context of the session. The turn of such a task hands its result over in
-files, in the chat, or in another task.
+run a turn in a fork that writes a transcript of its own, so what the turn reads
+stays out of the context of the session. The turn of such a task hands its
+result over in files, in the chat, or in another task.
 
 ## Idle sessions
 

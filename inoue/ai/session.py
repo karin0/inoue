@@ -1413,6 +1413,8 @@ class Session:
                 async for m in client.receive_response():
                     if client is self._client:
                         self._measure(m)
+                    elif isinstance(m, ResultMessage):
+                        log.info('ai: %s: copied to %s', self._id, m.session_id)
                     match m:
                         case SystemMessage(subtype='compact_boundary'):
                             _log_compaction(m, cause)
@@ -1520,15 +1522,14 @@ class Session:
 
     @asynccontextmanager
     async def _copy(self) -> AsyncGenerator[ClaudeSDKClient]:
-        '''A client of a copy of the session, which writes no transcript and
-        never compacts.'''
+        '''A client of a copy of the session, which writes a transcript of its
+        own and never compacts.'''
         client = ClaudeSDKClient(
             dataclasses.replace(
                 self._options,
                 resume=self._id,
                 fork_session=True,
                 env={**self._options.env, 'DISABLE_AUTO_COMPACT': '1'},
-                extra_args={**self._options.extra_args, 'no-session-persistence': None},
             )
         )
         async with asyncio.timeout(CONNECT_SECS):

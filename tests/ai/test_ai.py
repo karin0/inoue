@@ -2919,7 +2919,7 @@ async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     assert fork.options.resume == client.options.session_id
     assert fork.options.fork_session
     assert fork.options.env['DISABLE_AUTO_COMPACT'] == '1'
-    assert 'no-session-persistence' in fork.options.extra_args
+    assert fork.options.extra_args == client.options.extra_args
     assert fork.disconnected
     assert [
         (o['event'], o['turns_left'], o.get('instructions'), o['ephemeral'])
@@ -3001,8 +3001,9 @@ def btw(text: str, id: int) -> tuple[FakeResponder, MagicMock]:
 
 
 async def test_btw_answers_in_a_copy_that_leaves_the_session_as_it_was(
-    clients: list[FakeClient],
+    clients: list[FakeClient], caplog: pytest.LogCaptureFixture
 ):
+    caplog.set_level('INFO')
     rs, msg = owner_chat('a', 3)
     msg.message_id = 1
     await handle_ai(rs, msg, 'a')
@@ -3012,8 +3013,9 @@ async def test_btw_answers_in_a_copy_that_leaves_the_session_as_it_was(
     client, copy = clients
     assert (copy.options.resume, copy.options.fork_session) == (client.options.session_id, True)
     assert copy.options.env['DISABLE_AUTO_COMPACT'] == '1'
-    assert 'no-session-persistence' in copy.options.extra_args
+    assert copy.options.extra_args == client.options.extra_args
     assert copy.disconnected
+    assert f'ai: {client.options.session_id}: copied to id' in caplog.messages
     assert [json.loads(p)['ephemeral'] for p in copy.prompts] == [True]
     assert answer(rs) == 'answer to b'
     assert db.get_ai_session(USER_ID, 3) == row
@@ -3559,7 +3561,7 @@ async def test_an_ephemeral_task_runs_its_turn_in_a_copy_of_the_session(
     await asyncio.gather(*fired)
     client, copy = clients
     assert (copy.options.resume, copy.options.fork_session) == (client.options.session_id, True)
-    assert 'no-session-persistence' in copy.options.extra_args
+    assert copy.options.extra_args == client.options.extra_args
     assert copy.disconnected
     [prompt] = unattended(copy)
     assert (prompt['event'], prompt['ephemeral']) == ('task', True)
