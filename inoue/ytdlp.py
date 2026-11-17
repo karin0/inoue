@@ -117,7 +117,11 @@ def restore_url(s: str) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class VideoRequest:
+    '''A request for the video of `url`, whose download shows no status when
+    `silent` holds.'''
+
     url: str
+    silent: bool = False
 
 
 def extract_url(text: str) -> tuple[str, str] | None:
@@ -150,8 +154,8 @@ MAX_MERGE_SIZE = MAX_FILE_SIZE * 97 // 100
 ASSETS_DIR = 'assets/yt'
 OUTTMPL = os.path.join(ASSETS_DIR, '%(title).120B [%(id)s].%(ext)s')
 COOKIE_FILE = os.environ.get('YT_DLP_COOKIE_FILE')
-# The word of a command that turns the status of its download off.
-QUIET = 's'
+# The word after a URL that turns the status of its download off.
+SILENT = 's'
 
 # Bilibili assigns each stream to one of its hosts, some of which can be slow from
 # a given network, and every such host accepts the URL signed for another.
@@ -582,7 +586,7 @@ async def _handle_yt(
 ):
     arg = rs.get_effective_arg()
     if not arg or (url := find_url(arg)) is None:
-        await rs.reply_cached(f'Usage: {cmd} <url> [{QUIET}]')
+        await rs.reply_cached(f'Usage: {cmd} <url> [{SILENT}]')
         return
     # The words of the command alone, since a replied message is free text.
     own = rs.get_arg()
@@ -593,7 +597,7 @@ async def _handle_yt(
         action,
         audio_only=audio_only,
         video_note_to=video_note_to,
-        quiet=QUIET in words.split(),
+        quiet=SILENT in words.split(),
     )
 
 

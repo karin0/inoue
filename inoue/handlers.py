@@ -153,7 +153,7 @@ async def handle_msg(rs: Responder, direct: bool = True):
         return await rs.reply(media=VoicePayload(Path('out.ogg')))
 
     if isinstance(request, VideoRequest):
-        return await download(rs, request.url)
+        return await download(rs, request.url, quiet=request.silent)
 
     if remarks_on_media(msg):
         return None

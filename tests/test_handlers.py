@@ -11,9 +11,11 @@ from inoue.ctx import use_context
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.handlers import SKIP_MARK, handle_msg
+from inoue.request import classify_link
 from inoue.sticker import StickerRequest
 from inoue.voice import VoiceRequest
 from inoue.voice_args import VoiceArgs, parse_voice_args
+from inoue.ytdlp import VideoRequest
 
 from .fakes import HOST, VISITOR, FakeResponder, blank
 
@@ -531,3 +533,24 @@ async def test_host_edit_in_ai_mode_starts_no_turn(claude: AsyncMock, rg: AsyncM
         await handle_msg(_private('what is this'))
     claude.assert_not_called()
     rg.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [
+        (URL, VideoRequest(URL)),
+        (f'{URL} q', VideoRequest(URL)),
+        (f'{URL} s', VideoRequest(URL, silent=True)),
+        (f'{URL} s q', VideoRequest(URL, silent=True)),
+        (f'{URL} voice s', VoiceRequest(URL, VoiceArgs(flags='s'))),
+        (f'{URL} 64ks', VoiceRequest(URL, VoiceArgs(bitrate_k=64, flags='s'))),
+    ],
+)
+def test_the_silent_word_alone_after_a_link_asks_for_its_video(text: str, expected: object):
+    assert classify_link(text) == expected
+
+
+async def test_a_silent_link_downloads_without_a_status(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(handlers, 'download', download := AsyncMock())
+    await handle_msg(rs := _private(f'{URL} s'))
+    download.assert_awaited_once_with(rs, URL, quiet=True)

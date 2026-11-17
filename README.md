@@ -115,7 +115,7 @@ with. `/ai` turns the answering on or off for the current chat or topic.
 | A supergroup or its topic, after `/ai` | a message that mentions the bot or replies to it |
 
 Commands keep their usual handling, and so does a guest message that asks for a
-conversion with a bare mention, a URL alone or followed by `q` or `voice`, the
+conversion with a bare mention, a URL alone or followed by `q`, `s` or `voice`, the
 parameters of a voice conversion, or `rembg`. An edit of a message starts no
 turn.
 

@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 from .sticker import REMBG, StickerRequest, sticker_media
 from .voice import VoiceRequest, voice_media
 from .voice_args import VoiceArgs, parse_voice_args
-from .ytdlp import VideoRequest, extract_url
+from .ytdlp import SILENT, VideoRequest, extract_url
 
 if TYPE_CHECKING:
     from telegram import Message
@@ -17,13 +17,13 @@ type Request = VideoRequest | VoiceRequest | StickerRequest
 
 def classify_link(text: str) -> VideoRequest | VoiceRequest | None:
     '''The request of a URL in `text`, which is its video when the URL stands alone
-    or with `q` alone, and its voice for `voice` or the parameters of a voice
-    conversion.'''
+    or with only `q` and `s`, and its voice for `voice` or the parameters of a
+    voice conversion.'''
     if (parsed := extract_url(text)) is None:
         return None
     url, rest = parsed
-    if rest.split() in ([], [QUIET]):
-        return VideoRequest(url)
+    if (words := set(rest.split())) <= {QUIET, SILENT}:
+        return VideoRequest(url, silent=SILENT in words)
     if (args := parse_voice_args(rest)) is None:
         return None
     return VoiceRequest(url, args)
