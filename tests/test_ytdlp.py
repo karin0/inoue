@@ -3,14 +3,15 @@ import threading
 
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
 from yt_dlp.utils import DownloadCancelled
 
-from bot import AudioPayload
+from bot import AudioPayload, inline_responder
+from bot.inline_responder import InlineResponder
 from inoue import ytdlp
 from inoue.ytdlp import MAX_FILE_SIZE, get_ytdlp
 
@@ -322,3 +323,20 @@ async def test_a_failed_download_puts_the_error_in_place_of_the_status(
 
     assert rs.output == ['Extracting']
     assert rs.handle.edits == [('Download failed: ValueError: No file downloaded', None, None)]
+
+
+async def test_a_guest_message_is_told_at_once_that_it_takes_no_video_note(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    answer = AsyncMock(return_value=MagicMock(inline_message_id='inline'))
+    monkeypatch.setattr(inline_responder.bot, 'answer_guest_query', answer)
+    monkeypatch.setattr(ytdlp, 'run_ytdlp', run := AsyncMock())
+    msg = MagicMock(name='guest message', guest_query_id='guest')
+    msg.text = '/ytn https://youtu.be/dQw4w9WgXcQ'
+
+    await ytdlp.handle_ytn(InlineResponder(msg), msg)
+
+    run.assert_not_called()
+    assert answer.await_args is not None
+    text = answer.await_args.args[1].input_message_content.message_text
+    assert text == 'A video note cannot be sent in guest mode. Use /yt for the video.'

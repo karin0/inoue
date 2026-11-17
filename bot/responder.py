@@ -111,6 +111,11 @@ class Responder(Protocol):
         '''Whether a reply can carry `media`.'''
         return True
 
+    def takes_video_note(self) -> bool:
+        '''Whether the chat of the wrapped message takes a video note, which
+        only a message of its own carries.'''
+        return True
+
     def takes_rich(self) -> bool:
         '''Whether a reply can be a rich message.'''
         return False

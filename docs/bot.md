@@ -97,8 +97,9 @@ defers the answer as above.
 ## Media kinds
 
 Where implementations differ in capability, the caller asks before acting, as
-with `can_defer()` above, `payload_has_input` for media and `takes_media` for
-whether a reply can still carry a media. An inline message holds one media,
+with `can_defer()` above, `payload_has_input` for media, `takes_media` for
+whether a reply can still carry a media and `takes_video_note` for whether the
+chat takes a video note. An inline message holds one media,
 which after the first answer must have an `InputMedia` type and a `file_id`,
 so `InlineEmitter` takes the form of the media that `with_input` gives, a photo
 for a sticker, and stages a local file before the edit.

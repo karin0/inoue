@@ -638,6 +638,8 @@ def handle_yta(rs: Responder):
 @command(public=True)
 def handle_ytn(rs: Responder, msg: Message):
     '''Downloads a video from a link as a video note'''
+    if not rs.takes_video_note():
+        return rs.reply_cached('A video note cannot be sent in guest mode. Use /yt for the video.')
     return _handle_yt(rs, '/ytn', ChatAction.RECORD_VIDEO_NOTE, video_note_to=msg)
 
 

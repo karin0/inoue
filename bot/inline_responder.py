@@ -248,6 +248,9 @@ class InlineResponder(Responder):
             )
         )
 
+    def takes_video_note(self) -> bool:
+        return False
+
     def can_defer(self) -> bool:
         return isinstance(self._emitter, GuestEmitter) and not self._emitter._deferred
 
