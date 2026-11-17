@@ -36,6 +36,7 @@ from bot import (
     Responder,
     VideoPayload,
     VoicePayload,
+    app,
     command,
     create_task,
     disabled_button,
@@ -341,7 +342,17 @@ class Output:
             )
 
 
+# yt-dlp calls this after every block of a download, and `_backoff` before every
+# retry, so a download ends within two socket timeouts of the bot stopping.
+def _stop_with_app(_: object = None) -> None:
+    from yt_dlp.utils import DownloadCancelled
+
+    if not app.running:
+        raise DownloadCancelled('the bot is stopping')
+
+
 def _backoff(n: int) -> float:
+    _stop_with_app()
     return min(2**n, 30)
 
 
@@ -411,6 +422,7 @@ def get_ytdlp(audio_only: bool) -> YoutubeDL:
         'retries': 10,
         'fragment_retries': 10,
         'retry_sleep_functions': {'http': _backoff, 'fragment': _backoff},
+        'progress_hooks': (_stop_with_app,),
         # Bilibili's CDN answers a request without a Range header with HTTP 567.
         'http_chunk_size': 10 << 20,
         # Disable the extractors that accept any host to prevent SSRF.

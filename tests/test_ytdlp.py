@@ -1,7 +1,10 @@
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
+
+from yt_dlp.utils import DownloadCancelled
 
 from inoue import ytdlp
 from inoue.ytdlp import MAX_FILE_SIZE, get_ytdlp
@@ -112,3 +115,21 @@ def test_no_extractor_accepts_an_internal_host():
 )
 def test_a_bare_id_is_told_apart_from_a_word(word: str, url: str | None):
     assert ytdlp.restore_url(word) == url
+
+
+@pytest.mark.parametrize('audio_only', [False, True])
+def test_download_ends_at_the_next_block_or_retry_once_the_bot_stops(
+    monkeypatch: pytest.MonkeyPatch, audio_only: bool
+):
+    ydl = get_ytdlp(audio_only)
+    (hook,) = ydl._progress_hooks  # pyright: ignore[reportAttributeAccessIssue]
+
+    monkeypatch.setattr(ytdlp, 'app', SimpleNamespace(running=True))
+    hook({'status': 'downloading'})
+    assert ytdlp._backoff(0) == 1
+
+    monkeypatch.setattr(ytdlp, 'app', SimpleNamespace(running=False))
+    with pytest.raises(DownloadCancelled):
+        hook({'status': 'downloading'})
+    with pytest.raises(DownloadCancelled):
+        ytdlp._backoff(0)
