@@ -129,6 +129,10 @@ async def convert_voice(
             speed=speed,
             drum=drum,
         )
+        # The lines of the probe, the tempo and the passes describe the encoding
+        # while it runs.
+        for idx in (0, 1, 2):
+            lines.pop(idx, None)
         report(4, f'Encoded into {len(r.data)} bytes at {r.bitrate_k} kbps in {r.iterations} iters')
     finally:
         await progress.close()

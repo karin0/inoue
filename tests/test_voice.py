@@ -89,4 +89,4 @@ async def test_the_status_of_a_link_follows_the_download_and_then_the_encoding(
     assert rs.output[1] is audio
     assert isinstance(rs.output[2], VoicePayload)
     assert texts[0] == info + '\nPass 1'
-    assert texts[-1] == info + '\nPass 1\nEncoded into 5 bytes at 32 kbps in 1 iters'
+    assert texts[-1] == info + '\nEncoded into 5 bytes at 32 kbps in 1 iters'
