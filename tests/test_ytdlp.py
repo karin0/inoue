@@ -114,7 +114,9 @@ def test_no_extractor_accepts_an_internal_host():
     [
         ('dQw4w9WgXcQ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
         ('av12345', 'https://www.bilibili.com/video/av12345'),
+        ('AV12345', 'https://www.bilibili.com/video/av12345'),
         ('BV1GJ411x7h7', 'https://www.bilibili.com/video/BV1GJ411x7h7'),
+        ('bv1GJ411x7h7', 'https://www.bilibili.com/video/BV1GJ411x7h7'),
         ('information', None),
         ('PROGRAMMING', None),
         ('av1', None),

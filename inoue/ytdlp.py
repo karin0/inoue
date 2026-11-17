@@ -99,11 +99,12 @@ def restore_url(s: str) -> str | None:
     '''The URL of a bare video ID. A YouTube ID must mix cases and an av number must
     have five digits, so a word such as `information` or a codec such as `av1` is
     no ID.'''
-    if len(s) > 6 and s.startswith('av') and s[2] != '0' and s[2:].isdigit():
-        return 'https://www.bilibili.com/video/' + s
+    # Bilibili tells the cases apart only after the prefix of an ID.
+    if len(s) > 6 and s[:2].lower() == 'av' and s[2] != '0' and s[2:].isdigit():
+        return 'https://www.bilibili.com/video/av' + s[2:]
 
-    if len(s) == 12 and s.startswith('BV1') and all(c in BASE58_CHARS for c in s[3:]):
-        return 'https://www.bilibili.com/video/' + s
+    if len(s) == 12 and s[:3].upper() == 'BV1' and all(c in BASE58_CHARS for c in s[3:]):
+        return 'https://www.bilibili.com/video/BV' + s[2:]
 
     if (
         len(s := s.rstrip('=')) == 11
