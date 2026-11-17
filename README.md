@@ -223,7 +223,7 @@ for the screenshots of widgets. A command of `/run` or `/update` that prints a l
 ## Running
 
 inoue needs Python 3.14 and uv. `uv run python -m inoue` starts the bot, which polls for
-updates and holds `<me>.pid` in the working directory. It drops the updates that
+updates and holds a lock on `<me>.pid` in the working directory. It drops the updates that
 arrived while it was stopped, since running them at once would answer requests
 that have gone stale.
 

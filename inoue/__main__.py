@@ -1,8 +1,10 @@
 import asyncio
 import atexit
-import contextlib
+import fcntl
 import os
 import time
+
+from typing import TYPE_CHECKING
 
 from telegram import MessageOriginChannel, Update, User
 from telegram.constants import ChatID
@@ -40,6 +42,9 @@ from .handlers import (
     handle_post,
 )
 from .log import log, notify
+
+if TYPE_CHECKING:
+    from typing import TextIO
 
 
 async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
@@ -193,16 +198,22 @@ def init_app():
 
 
 def get_lock():
-    fd = os.open(LOCK_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-    with os.fdopen(fd, 'w') as fp:
-        fp.write(str(os.getpid()))
-    atexit.register(drop_lock)
+    # The kernel drops the lock when the process dies, so the lock is never stale,
+    # and the file keeps the pid of a process that was killed.
+    fp = open(LOCK_FILE, 'a+')  # noqa: SIM115
+    fcntl.flock(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fp.seek(0)
+    if pid := fp.read():
+        log.warning('%s was killed as pid %s', ME, pid)
+    fp.truncate(0)
+    fp.write(str(os.getpid()))
+    fp.flush()
+    atexit.register(drop_lock, fp)
 
 
-def drop_lock():
-    with contextlib.suppress(OSError):
-        os.remove(LOCK_FILE)
-    atexit.unregister(drop_lock)
+def drop_lock(fp: TextIO):
+    fp.truncate(0)
+    fp.close()
 
 
 def main():
@@ -213,7 +224,6 @@ def main():
     init_app()
     app.run_polling(allowed_updates=UPDATES)
     log.info('%s is exiting.', ME)
-    drop_lock()
 
 
 if __name__ == '__main__':

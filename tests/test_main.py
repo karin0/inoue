@@ -1,3 +1,6 @@
+import atexit
+
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -6,7 +9,10 @@ from telegram import Update
 
 from inoue import __main__ as main
 from inoue.ai import remote
-from inoue.env import CHAN_ID, GROUP_ID, USER_ID
+from inoue.env import CHAN_ID, GROUP_ID, LOCK_FILE, USER_ID
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def widget_query(sender: int) -> Update:
@@ -133,3 +139,36 @@ async def test_a_post_of_the_channel_and_its_automatic_forward_are_handled(
         Update.de_json({'update_id': 1, 'message': post(GROUP)}, None), MagicMock()
     )
     handle_msg.assert_awaited_once()
+
+
+@pytest.fixture
+def locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    held = []
+    monkeypatch.setattr(atexit, 'register', lambda _, fp: held.append(fp))
+    yield held
+    for fp in held:
+        fp.close()
+
+
+def test_a_second_bot_in_the_directory_fails_to_start(locks: list):
+    main.get_lock()
+    with pytest.raises(BlockingIOError):
+        main.get_lock()
+
+
+def test_a_bot_that_exits_leaves_no_trace_for_the_next(
+    locks: list, caplog: pytest.LogCaptureFixture
+):
+    main.get_lock()
+    main.drop_lock(locks.pop())
+    main.get_lock()
+    assert not caplog.messages
+
+
+def test_a_bot_reports_the_one_that_was_killed(
+    tmp_path: Path, locks: list, caplog: pytest.LogCaptureFixture
+):
+    (tmp_path / LOCK_FILE).write_text('123')
+    main.get_lock()
+    assert caplog.messages == [f'{main.ME} was killed as pid 123']
