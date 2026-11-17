@@ -120,7 +120,7 @@ the media API is too irregular to generate one interface over them:
 - `InputMediaVoice` does not exist.
 - `PhotoSize` occurs as a sequence in `Message`.
 - `InlineQueryResultCachedSticker` accepts neither `caption` nor `title`.
-- `InputMediaSticker` is added in API 10.0 and unsupported by PTB yet.
+- `InputMediaSticker` is media of a poll option only, and an edit refuses it.
 - `VideoNote` has neither `InputMedia` nor `InlineQueryResult` type.
 
 An inline result carries media by `file_id` only, so `stage()` sends locally
