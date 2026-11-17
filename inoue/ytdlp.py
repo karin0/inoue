@@ -4,6 +4,7 @@ import math
 import os
 import re
 import string
+import time
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from bot import (
     DocumentPayload,
     EditHandle,
     MediaPayload,
+    Progress,
     Responder,
     VideoPayload,
     VoicePayload,
@@ -55,7 +57,7 @@ from .render_context import LRUDict
 from .voice_args import VOICE, VoiceArgs
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from yt_dlp import YoutubeDL
     from yt_dlp.postprocessor.common import PostProcessor
@@ -147,6 +149,8 @@ MAX_MERGE_SIZE = MAX_FILE_SIZE * 97 // 100
 ASSETS_DIR = 'assets/yt'
 OUTTMPL = os.path.join(ASSETS_DIR, '%(title).120B [%(id)s].%(ext)s')
 COOKIE_FILE = os.environ.get('YT_DLP_COOKIE_FILE')
+# The word of a command that turns the status of its download off.
+QUIET = 's'
 
 # Bilibili assigns each stream to one of its hosts, some of which can be slow from
 # a given network, and every such host accepts the URL signed for another.
@@ -162,6 +166,8 @@ THUMB_SCALE_STEPS = (1.0, 0.85, 0.7, 0.55, 0.4)
 
 # max_workers=1 to serialize yt-dlp invocations.
 _executor = ThreadPoolExecutor(max_workers=1)
+# The downloads that run or wait, counted on the event loop.
+_pending = 0
 _instances: list[YoutubeDL | None] = [None, None]
 
 # For passing inline query results.
@@ -169,6 +175,7 @@ _media_cache: LRUDict[str, CachedPayload] = LRUDict()
 _voice_cache: LRUDict[tuple[str, VoiceArgs], tuple[CachedPayload, str]] = LRUDict()
 
 type Media = Video | Audio | Document
+type Report = Callable[[str], None]
 MEDIA_TYPES = (Video, Audio, Document)
 
 
@@ -284,7 +291,7 @@ class Output:
             return title
         return os.path.basename(self.path)
 
-    def _payload(self, audio_only: bool) -> MediaPayload[Path]:
+    def payload(self, audio_only: bool) -> MediaPayload[Path]:
         path = Path(self.path)
         title = self.title
         performer = self.performer
@@ -324,7 +331,7 @@ class Output:
     async def finish(
         self, rs: Responder, *, audio_only: bool = False, caption: str | None = None
     ) -> EditHandle | None:
-        return await rs.reply(caption, media=self._payload(audio_only))
+        return await rs.reply(caption, media=self.payload(audio_only))
 
     async def finish_video_note(self, msg: Message) -> Message:
         dst = await encode_video_note(self.path, self.duration)
@@ -376,6 +383,63 @@ def _stop_with_app(_: object = None) -> None:
 def _backoff(n: int) -> float:
     _stop_with_app()
     return min(2**n, 30)
+
+
+def megabytes(size: float) -> str:
+    return f'{size / (1 << 20):.1f} MB'
+
+
+POSTPROCESSING = {'Merger': 'Merging', 'ExtractAudio': 'Converting', 'VideoConvertor': 'Converting'}
+
+
+class Steps:
+    '''Posts the step that one download is at, and the progress of a stream at
+    most once a second.'''
+
+    __slots__ = ('_post', '_streams', '_posted')
+
+    def __init__(self, post: Report):
+        self._post = post
+        self._streams = 0
+        self._posted = -math.inf
+
+    def extracting(self) -> None:
+        self._post('Extracting')
+
+    def downloading(self, d: Mapping[str, Any]) -> None:
+        if d['status'] == 'finished':
+            self._streams += 1
+            self._posted = -math.inf
+            return
+        if d['status'] != 'downloading' or (now := time.monotonic()) - self._posted < 1:
+            return
+        self._posted = now
+
+        done = d.get('downloaded_bytes') or 0
+        if total := d.get('total_bytes') or d.get('total_bytes_estimate'):
+            text = f'{done * 100 // total}% of {megabytes(total)}'
+        else:
+            text = megabytes(done)
+        if speed := d.get('speed'):
+            text += f' at {megabytes(speed)}/s'
+        self._post(f'Downloading stream {self._streams + 1}: {text}')
+
+    def postprocessing(self, d: Mapping[str, Any]) -> None:
+        if d['status'] == 'started' and (step := POSTPROCESSING.get(d['postprocessor'])):
+            self._post(step)
+
+
+# The steps of the running download, which the one thread of `_executor` sets.
+_steps = Steps(lambda _: None)
+
+
+def _on_progress(d: Mapping[str, Any]) -> None:
+    _stop_with_app()
+    _steps.downloading(d)
+
+
+def _on_postprocess(d: Mapping[str, Any]) -> None:
+    _steps.postprocessing(d)
 
 
 def _size(f: dict[str, Any]) -> int:
@@ -444,7 +508,8 @@ def get_ytdlp(audio_only: bool) -> YoutubeDL:
         'retries': 10,
         'fragment_retries': 10,
         'retry_sleep_functions': {'http': _backoff, 'fragment': _backoff},
-        'progress_hooks': (_stop_with_app,),
+        'progress_hooks': (_on_progress,),
+        'postprocessor_hooks': (_on_postprocess,),
         # Bilibili's CDN answers a request without a Range header with HTTP 567.
         'http_chunk_size': 10 << 20,
         # Disable the extractors that accept any host to prevent SSRF.
@@ -466,8 +531,11 @@ def get_ytdlp(audio_only: bool) -> YoutubeDL:
 
 # Serialized to avoid conflicts inside ASSETS_DIR and races on _instances,
 # since _executor has max_workers=1.
-def ytdlp_task(url: str, audio_only: bool) -> Output:
+def ytdlp_task(url: str, audio_only: bool, post: Report) -> Output:
+    global _steps
     log.info('yt-dlp: invoking %s (audio_only=%s)', url, audio_only)
+    _steps = Steps(post)
+    _steps.extracting()
     info = get_ytdlp(audio_only).extract_info(url)
 
     if is_debug and info:
@@ -484,9 +552,23 @@ def ytdlp_task(url: str, audio_only: bool) -> Output:
     return Output(cast(dict[str, Any], info))
 
 
-async def run_ytdlp(url: str, *, audio_only: bool = False) -> Output:
+async def run_ytdlp(url: str, *, audio_only: bool = False, report: Report | None = None) -> Output:
+    '''Downloads `url` after the downloads that wait, and passes each step and
+    the progress of each stream to `report` on the event loop.'''
+    global _pending
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_executor, ytdlp_task, url, audio_only)
+
+    def post(text: str) -> None:
+        if report is not None:
+            loop.call_soon_threadsafe(report, text)
+
+    if report is not None:
+        report('Queued' if _pending else 'Extracting')
+    _pending += 1
+    try:
+        return await loop.run_in_executor(_executor, ytdlp_task, url, audio_only, post)
+    finally:
+        _pending -= 1
 
 
 async def _handle_yt(
@@ -499,9 +581,19 @@ async def _handle_yt(
 ):
     arg = rs.get_effective_arg()
     if not arg or (url := find_url(arg)) is None:
-        await rs.reply_cached(f'Usage: {cmd} <url>')
+        await rs.reply_cached(f'Usage: {cmd} <url> [{QUIET}]')
         return
-    await download(rs, url, action, audio_only=audio_only, video_note_to=video_note_to)
+    # The words of the command alone, since a replied message is free text.
+    own = rs.get_arg()
+    words = own if (parsed := extract_url(own)) is None else parsed[1]
+    await download(
+        rs,
+        url,
+        action,
+        audio_only=audio_only,
+        video_note_to=video_note_to,
+        quiet=QUIET in words.split(),
+    )
 
 
 async def download(
@@ -511,18 +603,24 @@ async def download(
     *,
     audio_only: bool = False,
     video_note_to: Message | None = None,
+    quiet: bool = False,
 ):
+    '''Replies with the media of `url`, in place of a status that follows the
+    download unless `quiet` holds or the reply is captured as text.'''
+    progress = Progress(rs, quiet=quiet or rs.is_captured())
     with rs.keep_chat_action(action):
         try:
-            output = await run_ytdlp(url, audio_only=audio_only)
+            output = await run_ytdlp(url, audio_only=audio_only, report=progress.set)
             if video_note_to is not None:
+                progress.set('Encoding')
                 await output.finish_video_note(video_note_to)
+                await progress.delete()
             else:
-                await output.finish(rs, audio_only=audio_only)
+                progress.set(f'Uploading {megabytes(output.size)}')
+                await progress.replace(media=output.payload(audio_only))
         except Exception as e:
             log.exception('ytdlp failed for %s', url)
-            error_msg = truncate(f'Download failed: {type(e).__name__}: {e}', 500)
-            await rs.reply_cached(error_msg)
+            await progress.replace(truncate(f'Download failed: {type(e).__name__}: {e}', 500))
 
 
 @command(public=True)
@@ -677,7 +775,7 @@ async def handle_yt_chosen_result(
 
     # Upload to staging chat to get file_id, then edit inline message.
     stage_caption = f'{url}\n{get_context().sender} {result_id} {args}'.strip()
-    raw_payload = output._payload(audio_only=audio_only)
+    raw_payload = output.payload(audio_only)
 
     if (payload := await raw_payload.stage(stage_caption)) is not None:
         if isinstance(payload.content, MEDIA_TYPES):

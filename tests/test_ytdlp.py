@@ -1,13 +1,20 @@
+import asyncio
+import threading
+
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
 from yt_dlp.utils import DownloadCancelled
 
+from bot import AudioPayload
 from inoue import ytdlp
 from inoue.ytdlp import MAX_FILE_SIZE, get_ytdlp
+
+from .fakes import FakeResponder
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -161,3 +168,157 @@ def test_streams_keep_their_hosts_without_a_configured_one(monkeypatch: pytest.M
     monkeypatch.setattr(ytdlp, 'BILIBILI_HOST', None)
     urls = ['https://upos-hz-mirrorakam.akamaized.net/upgcxcode/1/2.m4s']
     assert _hosted(urls) == urls
+
+
+def _steps() -> tuple[ytdlp.Steps, list[str]]:
+    posted: list[str] = []
+    return ytdlp.Steps(posted.append), posted
+
+
+def test_the_steps_of_a_download_are_posted_with_the_progress_of_each_stream(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    now = 0
+    monkeypatch.setattr(ytdlp.time, 'monotonic', lambda: now)
+    steps, posted = _steps()
+
+    steps.extracting()
+    steps.downloading(
+        {'status': 'downloading', 'downloaded_bytes': 27 << 20, 'total_bytes': 66 << 20}
+    )
+    steps.downloading({'status': 'finished'})
+    steps.downloading(
+        {
+            'status': 'downloading',
+            'downloaded_bytes': 1 << 20,
+            'total_bytes_estimate': 4 << 20,
+            'speed': 3.2 * (1 << 20),
+        }
+    )
+    steps.downloading({'status': 'finished'})
+    steps.postprocessing({'status': 'started', 'postprocessor': 'Rehost'})
+    steps.postprocessing({'status': 'started', 'postprocessor': 'Merger'})
+    steps.postprocessing({'status': 'finished', 'postprocessor': 'Merger'})
+
+    assert posted == [
+        'Extracting',
+        'Downloading stream 1: 40% of 66.0 MB',
+        'Downloading stream 2: 25% of 4.0 MB at 3.2 MB/s',
+        'Merging',
+    ]
+
+
+def test_the_progress_of_a_stream_is_posted_once_a_second(monkeypatch: pytest.MonkeyPatch):
+    now = 0
+    monkeypatch.setattr(ytdlp.time, 'monotonic', lambda: now)
+    steps, posted = _steps()
+
+    for at, size in ((0, 1), (0.5, 2), (1, 3)):
+        now = at
+        steps.downloading({'status': 'downloading', 'downloaded_bytes': size << 20})
+
+    assert posted == ['Downloading stream 1: 1.0 MB', 'Downloading stream 1: 3.0 MB']
+
+
+async def test_a_download_reports_whether_it_waits_and_posts_its_steps_on_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    output = SimpleNamespace()
+    started = threading.Event()
+
+    def task(url: str, audio_only: bool, post: ytdlp.Report):
+        post('Downloading')
+        assert started.wait(5)
+        return output
+
+    monkeypatch.setattr(ytdlp, 'ytdlp_task', task)
+    first: list[str] = []
+    second: list[str] = []
+
+    downloads = asyncio.gather(
+        ytdlp.run_ytdlp('https://example.com/a', report=first.append),
+        ytdlp.run_ytdlp('https://example.com/b', report=second.append),
+    )
+    await asyncio.sleep(0.01)
+    assert (first, second) == (['Extracting', 'Downloading'], ['Queued'])
+    started.set()
+    results = await downloads
+
+    assert results == [output, output]
+    assert first == ['Extracting', 'Downloading']
+    assert second == ['Queued', 'Downloading']
+
+
+@pytest.fixture
+def downloaded(monkeypatch: pytest.MonkeyPatch) -> AudioPayload:
+    '''The media of every download, which reports one step and takes no time.'''
+    media = AudioPayload(b'audio')
+    output = MagicMock(size=3 << 20)
+    output.payload.return_value = media
+
+    async def run(url: str, *, audio_only: bool = False, report: ytdlp.Report | None = None):
+        if report is not None:
+            report('Extracting')
+        await asyncio.sleep(0.01)
+        return output
+
+    monkeypatch.setattr(ytdlp, 'run_ytdlp', run)
+    return media
+
+
+async def test_a_download_shows_its_status_and_puts_the_media_in_its_place(
+    downloaded: AudioPayload,
+):
+    rs = FakeResponder('/yta https://youtu.be/dQw4w9WgXcQ')
+    rs.handle.secs = 60
+    await ytdlp.handle_yta(rs)
+
+    assert rs.output == ['Extracting']
+    assert rs.handle.edits == [('Uploading 3.0 MB', None, None), (None, None, None)]
+    assert rs.handle.media == [downloaded]
+
+
+@pytest.mark.parametrize(
+    'text', ['/yta https://youtu.be/dQw4w9WgXcQ s', '/yta s https://youtu.be/dQw4w9WgXcQ']
+)
+async def test_the_quiet_word_of_a_download_leaves_the_media_alone(
+    downloaded: AudioPayload, text: str
+):
+    rs = FakeResponder(text)
+    await ytdlp.handle_yta(rs)
+
+    assert rs.output == [downloaded]
+    assert rs.handle.edits == []
+
+
+async def test_a_word_of_the_replied_message_does_not_quiet_a_download(downloaded: AudioPayload):
+    rs = FakeResponder('/yta')
+    rs.get_message().reply_to_message = MagicMock(text='s https://youtu.be/dQw4w9WgXcQ')
+    await ytdlp.handle_yta(rs)
+
+    assert rs.output == ['Extracting']
+
+
+async def test_a_captured_download_shows_no_status(downloaded: AudioPayload):
+    rs = FakeResponder('/yta https://youtu.be/dQw4w9WgXcQ')
+    with rs.capture() as buf:
+        await ytdlp.handle_yta(rs)
+
+    assert buf == []
+    assert rs.handle.edits == []
+
+
+async def test_a_failed_download_puts_the_error_in_place_of_the_status(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def run(url: str, *, audio_only: bool = False, report: ytdlp.Report):
+        report('Extracting')
+        await asyncio.sleep(0.01)
+        raise ValueError('No file downloaded')
+
+    monkeypatch.setattr(ytdlp, 'run_ytdlp', run)
+    rs = FakeResponder('/yt https://youtu.be/dQw4w9WgXcQ')
+    await ytdlp.handle_yt(rs)
+
+    assert rs.output == ['Extracting']
+    assert rs.handle.edits == [('Download failed: ValueError: No file downloaded', None, None)]

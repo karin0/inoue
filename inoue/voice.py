@@ -1,4 +1,3 @@
-import asyncio
 import math
 import os
 
@@ -10,8 +9,8 @@ from telegram import Audio, Document, Message, Video, Voice
 from telegram.constants import ChatAction
 
 from bot import (
-    EditHandle,
     MessageArg,
+    Progress,
     Responder,
     VoicePayload,
     command,
@@ -42,7 +41,10 @@ async def convert_voice(
     raw_duration: timedelta | float,
     args: VoiceArgs,
     quality: bool,
+    progress: Progress,
 ) -> None:
+    '''Replies with the voice of `attachment`, and writes each step of the
+    encoding to `progress`.'''
     bitrate_k, start_time, end_time = args.bitrate_k, args.start_time, args.end_time
     speed, drum = args.speed, args.drum
     log.info('Attachment: %s', attachment)
@@ -81,51 +83,13 @@ async def convert_voice(
     else:
         info = rf'Processing: _Untitled_ \({escape(attrs)}\)'
 
-    if args.quiet:
-        queue = None
+    lines = {-1: info}
 
-        def report(idx: int, text: str):
-            log.debug('Status %s: %s', idx, text)
+    def report(idx: int, text: str):
+        lines[idx] = text
+        progress.set('\n'.join(lines[i] for i in sorted(lines)), 'MarkdownV2')
 
-    else:
-        queue = asyncio.Queue()
-        status: EditHandle | None = None
-        settings: list[str | None] = [info]
-
-        async def _refresh():
-            nonlocal status
-
-            text = '\n'.join(s for s in settings if s) if settings else info
-
-            # This needs to be serialized with a queue.
-            if status is None:
-                status = await rs.reply_cached(text, 'MarkdownV2')
-            else:
-                await status.edit_text(text, 'MarkdownV2')
-
-        async def worker():
-            while True:
-                r = await queue.get()
-                if r is None:
-                    return
-
-                log.debug('Refreshing status: %s, %s', queue.qsize(), len(settings))
-                await _refresh()
-
-        def report(idx: int, text: str):
-            idx += 1
-            while len(settings) <= idx:
-                settings.append(None)
-
-            log.debug('Settings %s: %s -> %s', idx, settings[idx], text)
-            settings[idx] = text
-
-            if queue.empty():
-                queue.put_nowait(True)
-
-        # Report initial status before downloading the file.
-        queue.put_nowait(True)
-        create_task(worker())
+    progress.set(info, 'MarkdownV2')
 
     if isinstance(attachment, Output):
         log.debug('Using external file: %s', attachment)
@@ -167,8 +131,7 @@ async def convert_voice(
         )
         report(4, f'Encoded into {len(r.data)} bytes at {r.bitrate_k} kbps in {r.iterations} iters')
     finally:
-        if queue is not None:
-            queue.put_nowait(None)
+        await progress.close()
     await rs.reply(media=VoicePayload(r.data, math.ceil(r.duration) if r.duration >= 0 else None))
 
 
@@ -202,14 +165,18 @@ def convert(rs: Responder, req: VoiceRequest) -> Awaitable[None]:
 
 
 async def _convert(rs: Responder, req: VoiceRequest, *, finish: bool):
+    progress = Progress(rs, quiet=req.args.quiet)
     with rs.keep_chat_action(ChatAction.RECORD_VOICE):
         if isinstance(source := req.source, str):
-            output = await run_ytdlp(source, audio_only=True)
+            # A captured reply keeps the text of the encoding alone.
+            report = None if rs.is_captured() else progress.set
+            output = await run_ytdlp(source, audio_only=True, report=report)
             if finish:
                 create_task(output.finish(rs, audio_only=True))
             source = output, output.duration
 
-        await convert_voice(rs, *source, req.args, req.args.quality(get_context().sender_is_host()))
+        quality = req.args.quality(get_context().sender_is_host())
+        await convert_voice(rs, *source, req.args, quality, progress)
 
 
 @command(public=True)

@@ -21,6 +21,7 @@ from .payload import (
     VoicePayload,
     download,
 )
+from .progress import Progress
 from .request import RICH_SOURCES
 from .responder import EditHandle, Responder
 from .rich import rich_text, send_rich
@@ -37,6 +38,7 @@ __all__ = [
     'UPLOAD_LIMIT',
     'create_task',
     'Responder',
+    'Progress',
     'send_rich',
     'rich_text',
     'RICH_SOURCES',

@@ -86,6 +86,14 @@ rendered, because replying through the original responder would overwrite that
 rendered output when the update is a callback on an inline message. A handle
 that carries no `Message` converts to `None`, and the caller falls back.
 
+`Progress` is the status of a long task such as a download. It replies once,
+edits that reply to the latest status at the pace of `edit_secs`, and at the end
+edits the result of the task into the same reply. A guest exchange so spends its
+one answer on the status as soon as the task starts, and the media arrives as an
+edit. A media without an `InputMedia` type becomes a reply of its own, which a
+guest exchange cannot take after its answer, so the code that produces a voice
+defers the answer as above.
+
 ## Media kinds
 
 Where implementations differ in capability, the caller asks before acting, as

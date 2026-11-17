@@ -416,8 +416,9 @@ class InlineFragmentHandle(EditHandle):
     ) -> Message | bool:
         r = self._rs
         r._check_rich(text, parse_mode, media)
-        if text:
-            r._fragments[self._idx] = (text, parse_mode)
+        # The text of an edit with media is the caption, which may be empty.
+        if text or media is not None:
+            r._fragments[self._idx] = (text or '', parse_mode if text else None)
         if reply_markup is not None:
             r._reply_markup = reply_markup
         if disable_web_page_preview is not None:

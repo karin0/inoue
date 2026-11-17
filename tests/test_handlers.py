@@ -1,5 +1,5 @@
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -189,7 +189,7 @@ async def test_reply_to_photo_that_chats_leaves_it_alone(
 )
 async def test_video_alone_or_with_q_downloads_it(run_ytdlp: AsyncMock, text: str, url: str):
     await handle_msg(_private(text))
-    run_ytdlp.assert_called_once_with(url, audio_only=False)
+    run_ytdlp.assert_called_once_with(url, audio_only=False, report=ANY)
 
 
 @pytest.mark.parametrize('text', ['BV1GJ411x7h7 nice', f'see {URL}', 'information'])
@@ -264,7 +264,7 @@ async def test_host_video_in_a_guest_chat_downloads_it(
 ):
     await handle_msg(host_guest(text), direct=False)
     claude.assert_not_called()
-    run_ytdlp.assert_called_once_with(url, audio_only=False)
+    run_ytdlp.assert_called_once_with(url, audio_only=False, report=ANY)
 
 
 async def test_host_text_without_a_request_in_a_guest_chat_is_only_logged(

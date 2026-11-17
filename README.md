@@ -87,7 +87,7 @@ marks.
 | `/ls`, `/rm` | list the documents that match keywords, and delete documents by name | |
 | `/submit` | publishes a file of `DOC_OVERRIDE_DIR` as a document | |
 | `/def` | defines, deletes or lists custom commands | |
-| `/yt`, `/yta`, `/ytn` | download a video from a link, as a video, as audio or as a video note | yes |
+| `/yt`, `/yta`, `/ytn` | download a video from a link, as a video, as audio or as a video note, and show the status of the download unless `s` follows the link | yes |
 | `/voice` | converts media or a link to a voice message | yes |
 | `/sticker` | converts between images and stickers | yes |
 | `/merge` | merges media messages into an album | yes |
