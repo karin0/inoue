@@ -411,6 +411,8 @@ def get_ytdlp(audio_only: bool) -> YoutubeDL:
         'retries': 10,
         'fragment_retries': 10,
         'retry_sleep_functions': {'http': _backoff, 'fragment': _backoff},
+        # Bilibili's CDN answers a request without a Range header with HTTP 567.
+        'http_chunk_size': 10 << 20,
         # Disable the extractors that accept any host to prevent SSRF.
         'allowed_extractors': ('default', '-generic', '-mediasite.*'),
     }
