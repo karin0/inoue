@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from yt_dlp import YoutubeDL
+    from yt_dlp.postprocessor.common import PostProcessor
 
 REG_URL = re.compile(
     r'(?:(?:https?|voice)://|(www\.))([-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))'
@@ -146,6 +147,11 @@ MAX_MERGE_SIZE = MAX_FILE_SIZE * 97 // 100
 ASSETS_DIR = 'assets/yt'
 OUTTMPL = os.path.join(ASSETS_DIR, '%(title).120B [%(id)s].%(ext)s')
 COOKIE_FILE = os.environ.get('YT_DLP_COOKIE_FILE')
+
+# Bilibili assigns each stream to one of its hosts, some of which can be slow from
+# a given network, and every such host accepts the URL signed for another.
+BILIBILI_HOST = os.environ.get('BILIBILI_CDN_HOST')
+BILIBILI_HOSTS = re.compile(r'upos-[\w-]+\.(?:bilivideo\.com|akamaized\.net)')
 
 # The thumbnail should be in JPEG format and less than 200 kB in size.
 # A thumbnail's width and height should not exceed 320.
@@ -342,6 +348,22 @@ class Output:
             )
 
 
+def _rehosting(host: str) -> PostProcessor:
+    from urllib.parse import urlsplit, urlunsplit
+
+    from yt_dlp.postprocessor.common import PostProcessor
+
+    class Rehost(PostProcessor):
+        def run(self, information):
+            for f in cast(list[dict[str, Any]], information.get('formats') or ()):
+                url = urlsplit(f['url'])
+                if BILIBILI_HOSTS.fullmatch(url.netloc):
+                    f['url'] = urlunsplit(url._replace(netloc=host))
+            return [], information
+
+    return Rehost()
+
+
 # yt-dlp calls this after every block of a download, and `_backoff` before every
 # retry, so a download ends within two socket timeouts of the bot stopping.
 def _stop_with_app(_: object = None) -> None:
@@ -437,6 +459,8 @@ def get_ytdlp(audio_only: bool) -> YoutubeDL:
             log.error('Specified YT_DLP_COOKIE_FILE does not exist: %s', COOKIE_FILE)
 
     _instances[audio_only] = ydl = YoutubeDL(cast(Any, opts))
+    if BILIBILI_HOST:
+        ydl.add_post_processor(_rehosting(BILIBILI_HOST), when='pre_process')
     return ydl
 
 

@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -133,3 +133,31 @@ def test_download_ends_at_the_next_block_or_retry_once_the_bot_stops(
         hook({'status': 'downloading'})
     with pytest.raises(DownloadCancelled):
         ytdlp._backoff(0)
+
+
+def _hosted(urls: list[str]) -> list[str]:
+    # The stubs of yt-dlp require every field of a video here.
+    info: Any = {'formats': [{'url': url} for url in urls]}
+    get_ytdlp(False).pre_process(info)
+    return [f['url'] for f in info['formats']]
+
+
+def test_bilibili_streams_come_from_the_configured_host(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ytdlp, 'BILIBILI_HOST', 'upos-sz-mirror.example.com')
+    urls = [
+        'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/1/2.m4s?os=akam&hdnts=x',
+        'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/1/3.m4s?os=cosovbv',
+        'https://xy1x2x3x4xy.mcdn.bilivideo.cn:8082/v1/resource/4.m4s?os=mcdn',
+        'https://rr1.googlevideo.com/videoplayback?id=5',
+    ]
+    assert _hosted(urls) == [
+        'https://upos-sz-mirror.example.com/upgcxcode/1/2.m4s?os=akam&hdnts=x',
+        'https://upos-sz-mirror.example.com/upgcxcode/1/3.m4s?os=cosovbv',
+        *urls[2:],
+    ]
+
+
+def test_streams_keep_their_hosts_without_a_configured_one(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ytdlp, 'BILIBILI_HOST', None)
+    urls = ['https://upos-hz-mirrorakam.akamaized.net/upgcxcode/1/2.m4s']
+    assert _hosted(urls) == urls
