@@ -142,6 +142,20 @@ async def test_media_without_input_media_reaches_only_the_answer_to_a_guest(
     assert not rs.takes_media(photo)
 
 
+async def test_a_sticker_that_answers_a_guest_takes_no_text(answer: AsyncMock, edit: AsyncMock):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    sticker = StickerPayload(Sticker('s', 'u', 512, 512, False, False, Sticker.REGULAR))
+    handle = await rs.reply(media=sticker)
+    assert answer.call_args.args[1].sticker_file_id == 's'
+    with pytest.raises(TypeError, match='sticker'):
+        await rs.reply('text')
+    with pytest.raises(TypeError, match='sticker'):
+        await handle.edit_text('text')
+    with pytest.raises(TypeError, match='sticker'):
+        await handle.edit('text')
+    edit.assert_not_called()
+
+
 async def test_an_inline_message_shows_a_sticker_as_a_photo(
     monkeypatch: pytest.MonkeyPatch, answer: AsyncMock
 ):

@@ -112,7 +112,7 @@ class InlineResponder(Responder):
     ) -> InlineFragmentHandle:
         if quote is not None:
             log.debug('InlineResponder: ignored quote: %d', quote)
-        self._check_rich(text, parse_mode, media)
+        self._check(text, parse_mode, media)
         if self._try_capture(text, parse_mode):
             cached = False
 
@@ -185,9 +185,12 @@ class InlineResponder(Responder):
     def _is_rich(self) -> bool:
         return any(m == RICH for _, m in self._fragments)
 
-    def _check_rich(self, text: str | None, parse_mode: str | None, media: MediaPayload | None):
+    def _check(self, text: str | None, parse_mode: str | None, media: MediaPayload | None):
         if self._is_rich() and (media is not None or text and parse_mode is not None):
             raise TypeError(f'A rich message takes neither a media nor a parse mode: {self}')
+        # Telegram takes the text of such an edit, and the chat shows the sticker alone.
+        if text and isinstance(self._media, StickerPayload):
+            raise TypeError(f'A sticker takes no text: {self}')
 
     def takes_rich(self) -> bool:
         return self._media is None and all(m in (None, RICH) for _, m in self._fragments)
@@ -418,7 +421,7 @@ class InlineFragmentHandle(EditHandle):
         allow_not_modified: bool = False,
     ) -> Message | bool:
         r = self._rs
-        r._check_rich(text, parse_mode, media)
+        r._check(text, parse_mode, media)
         # The text of an edit with media is the caption, which may be empty.
         if text or media is not None:
             r._fragments[self._idx] = (text or '', parse_mode if text else None)
@@ -440,7 +443,7 @@ class InlineFragmentHandle(EditHandle):
         disable_web_page_preview: bool | None = None,
     ) -> Awaitable[Message | bool]:
         r = self._rs
-        r._check_rich(text, parse_mode, None)
+        r._check(text, parse_mode, None)
         r._fragments[self._idx] = (text, parse_mode)
         if reply_markup is not None:
             r._reply_markup = reply_markup
