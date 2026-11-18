@@ -67,6 +67,26 @@ of agents, `inoue/ai/notify.py` keeps one count for each widget and page, since
 a count for each agent would stop the agents whose turns only the requests of
 other agents start.
 
+The executable calls the tools of the agent that owns its widget or page with
+`inoue <tool>` like a command, whoever sent the request, so the code of one
+agent cannot act with the tools of another. The session of that agent serves
+its own MCP server to the executable, since the limits of the tell, schedule and
+react tools live in the session, where a second server would need a copy of
+them. A turn of the session may run at the same time, so a call of the
+executable reads its caller from a context variable that the session sets while
+the executable runs, and a turn keeps its caller in the session, where a message
+that joins the turn changes it.
+
+The caller of an executable sends to the topic in reply to no message and
+counts as a turn without a message of `USER_ID`, so the count that ends a loop
+of turns also ends a loop that an executable keeps alive. The executable runs
+outside a sandbox with the environment of the bot, so a list of allowed tools
+would protect nothing, and it alone decides what a screenshot may do. The
+widgets share one lock and the pages another, which inoue holds while an
+executable runs, so the edit, request and media tools, which take these locks,
+fail for an executable. A turn that the `notify` of the executable starts can
+call them.
+
 A page learns of the request of an agent from the response to a request of its
 own, which the `wait` of the executable holds until an agent sends one. A
 WebSocket or an event stream would tell the page no more, since inoue learns

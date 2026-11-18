@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 import re
 
@@ -86,14 +87,44 @@ async def test_an_asked_executable_prints_more_than_a_command_shows(
     stopped: list[str], tmp_path: Path
 ):
     size = 3 * shell.KEEP_BYTES
-    assert await shell.ask(printing(tmp_path, size), {}, 5) == {'result': 'a' * size}
+    assert await shell.ask(printing(tmp_path, size), {}, 5, contextlib.nullcontext('/tools')) == {
+        'result': 'a' * size
+    }
 
 
 async def test_an_asked_executable_fails_on_an_output_over_the_limit(
     stopped: list[str], tmp_path: Path
 ):
     with pytest.raises(ValueError, match=f'The output is over {shell.ASK_BYTES} bytes.'):
-        await shell.ask(printing(tmp_path, shell.ASK_BYTES), {}, 5)
+        await shell.ask(
+            printing(tmp_path, shell.ASK_BYTES), {}, 5, contextlib.nullcontext('/tools')
+        )
+
+
+def asking(tmp_path: Path, script: str) -> str:
+    '''An executable that runs the shell `script`.'''
+    file = tmp_path / 'handler'
+    file.write_text(f'#!/bin/sh\n{script}\n')
+    file.chmod(0o755)
+    return str(file)
+
+
+async def test_an_asked_executable_calls_the_tools_that_serve_it(
+    stopped: list[str], tmp_path: Path
+):
+    calls: list[str] = []
+    script = '''printf '{"result": "%s"}' "$(inoue echo '{"text": "a"}')"'''
+    tools = tool_socket.serving(server(echo), calls.append)
+    assert await shell.ask(asking(tmp_path, script), {}, 5, tools) == {'result': 'got a'}
+    assert calls == ['[inoue echo {"text": "a"}: "got a"]']
+
+
+async def test_an_asked_executable_that_fails_raises_its_status_and_stderr(
+    stopped: list[str], tmp_path: Path
+):
+    tools = tool_socket.serving(server(echo), lambda _line: None)
+    with pytest.raises(ValueError, match='exit status 3\nboom'):
+        await shell.ask(asking(tmp_path, 'echo boom >&2; exit 3'), {}, 5, tools)
 
 
 async def test_a_hung_command_times_out_and_is_stopped(

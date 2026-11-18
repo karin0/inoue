@@ -13,6 +13,8 @@ from inoue.ai.history import record
 from inoue.db import db
 from inoue.env import USER_ID
 
+from .conftest import agent_tools
+
 if TYPE_CHECKING:
     from inoue.ai.chat_tools import ToolResult
 
@@ -52,7 +54,7 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
 ):
     widget, page = sent
     source: pages.Source | int | None = None
-    tool = request.request_tool(THREAD, lambda: source, AsyncMock())
+    tool = request.request_tool(THREAD, lambda: source, AsyncMock(), agent_tools)
 
     assert text(await tool.handler({'request': 'a'})) == (
         'No page or widget started this turn, so give a `message_id`.',
@@ -61,20 +63,20 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
 
     source = 7
     assert text(await tool.handler({'request': 'b'})) == ('Sent.', False)
-    widget.assert_awaited_once_with(7, 'b', THREAD)
+    widget.assert_awaited_once_with(7, 'b', THREAD, agent_tools)
     with pytest.raises(ValueError, match='The `request` of a widget is a string'):
         await tool.handler({'request': {'b': 1}})
 
     source = pages.Source('id', '/a.html', wait=True)
     assert text(await tool.handler({'request': {'b': 1}})) == ('Sent.', False)
-    page.assert_awaited_once_with({'b': 1}, THREAD)
+    page.assert_awaited_once_with({'b': 1}, THREAD, agent_tools)
 
 
 async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_message(
     sent: tuple[AsyncMock, AsyncMock],
 ):
     widget, page = sent
-    tool = request.request_tool(THREAD, lambda: 7, AsyncMock())
+    tool = request.request_tool(THREAD, lambda: 7, AsyncMock(), agent_tools)
     message(50, widget={'html': '<p>a</p>'})
     own = db.set_ai_page('own', THREAD, '/own.html', None)
     other = db.set_ai_page('other', THREAD + 1, '/other.html', None)
@@ -84,10 +86,10 @@ async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_mess
     message(54, text='a')
 
     assert text(await tool.handler({'request': 'a', 'message_id': 50})) == ('Sent.', False)
-    widget.assert_awaited_once_with(50, 'a', THREAD)
+    widget.assert_awaited_once_with(50, 'a', THREAD, agent_tools)
 
     assert text(await tool.handler({'request': [1], 'message_id': 51})) == ('Sent.', False)
-    page.assert_awaited_once_with([1], THREAD)
+    page.assert_awaited_once_with([1], THREAD, agent_tools)
     assert request._target(51, THREAD) == pages.Source(own, '/own.html')
 
     for id in (52, 53, 54, 55):
@@ -103,7 +105,7 @@ async def test_the_request_tool_starts_the_turns_of_the_notified_agents(
 ):
     widget, page = sent
     source: pages.Source | int = 7
-    tool = request.request_tool(THREAD, lambda: source, turn := AsyncMock())
+    tool = request.request_tool(THREAD, lambda: source, turn := AsyncMock(), agent_tools)
     widget.return_value = {5: 'yours', 6: 'wait'}
     await tool.handler({'request': 'a'})
     await asyncio.sleep(0)

@@ -11,3 +11,9 @@ applies from the next request on.
   others. The stdin of a request from the request tool also has `agent` as the
   id of that agent. The request tool fails with the stderr of a file that exits
   with another status.
+- The file can call the tools with `inoue <tool>` as you do in a shell
+  command, except the edit, media and request tools. Be aware that a call
+  with no arguments from the command line reads them from stdin, which may
+  hold the incoming request, so use `inoue <tool> '{}'` to pass none. A call
+  that starts a turn takes one of `turns_left` as in a turn without a message
+  of the owner, even for a request triggered by the owner.

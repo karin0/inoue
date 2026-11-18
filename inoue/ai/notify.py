@@ -7,10 +7,15 @@ from .agents import agent_id, thread_of
 from .remote import Remote, remote_of
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
+    from contextlib import AbstractAsyncContextManager
 
 # The topic of an agent of this bot, or an agent of another bot.
 type Agent = int | Remote
+# Serves the tools of the agent of a topic to the `on_request` of its widgets
+# and pages while one of them runs, and yields the directory that
+# `shell.ask` takes.
+type Tools = Callable[[int], AbstractAsyncContextManager[str]]
 
 # The turns of other agents that the requests of agents to one widget or page
 # may start after a request of `USER_ID`, so that agents that keep starting

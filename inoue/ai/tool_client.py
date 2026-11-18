@@ -1,4 +1,4 @@
-'''Calls a tool of the session over the socket of its shell command:
+'''Calls a tool of the session over a socket of `tool_socket.py`:
 `tool_client.py <socket> <command> <tool>`, where `<command>` is the name that
 the usage shows. `docs` in the place of the tool prints a guide with `docs.py`
 beside this file.'''

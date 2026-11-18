@@ -85,6 +85,8 @@ from .chat_tools import (
     Fields,
     History,
     Tool,
+    ToolResult,
+    error,
     named,
     stamp,
     strict,
@@ -127,6 +129,7 @@ if TYPE_CHECKING:
         Mapping,
         Sequence,
     )
+    from contextlib import AbstractAsyncContextManager
     from datetime import timedelta
 
     from claude_agent_sdk import (
@@ -134,6 +137,7 @@ if TYPE_CHECKING:
         HookContext,
         HookInput,
         HookJSONOutput,
+        McpSdkServerConfig,
         McpServerConfig,
     )
     from claude_agent_sdk.types import HookEvent
@@ -449,7 +453,7 @@ def _options(
     chat = create_sdk_mcp_server(
         SERVER,
         tools=[
-            strict(t)
+            _in_turn(strict(t)) if t.name in _WAITING else strict(t)
             for t in (
                 *chat_tools,
                 send_tool(
@@ -954,7 +958,7 @@ def key(msg: Message) -> Key:
 
 def _history(chat_id: int, thread_id: int) -> History | None:
     if chat_id == USER_ID:
-        return Record(chat_id, thread_id, mtproto)
+        return Record(chat_id, thread_id, mtproto, _tools)
     return None if mtproto is None else mtproto.chat(chat_id)
 
 
@@ -971,6 +975,29 @@ class _Call:
     # The page, the message of the widget or the message of another bot that
     # started the caller.
     source: pages.Source | remote.Wake | int | None = None
+
+
+# The caller of the tool calls that an `on_request` makes. A turn keeps its own
+# in `Session._now`, where a message that joins the turn changes it.
+_CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar('_CALL', default=None)
+
+
+# The tools that wait for a running `on_request`: the edits and the requests of
+# the widgets run one at a time, and so do the requests of the pages, which a
+# screenshot of a page sends too.
+_WAITING = frozenset({'edit', 'media', 'request'})
+
+
+def _in_turn(tool: Tool) -> Tool:
+    '''`tool`, which fails for an `on_request`, since it would wait for that
+    `on_request` to end.'''
+
+    async def handler(args: Mapping[str, object]) -> ToolResult:
+        if _CALL.get() is not None:
+            return error(f'The {tool.name} tool runs only in a turn.')
+        return await tool.handler(args)
+
+    return dataclasses.replace(tool, handler=handler)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1061,7 +1088,7 @@ class Session:
                 name_tool(key[1]),
                 agents_tool(),
                 edit_tool(),
-                request_tool(key[1], lambda: self._current().source, _notified),
+                request_tool(key[1], lambda: self._current().source, _notified, _tools),
             )
             if _pages is not None:
                 private.append(page_tool(cwd, key[1], self._allows_shell))
@@ -1527,20 +1554,49 @@ class Session:
         finally:
             await client.disconnect()
 
+    @asynccontextmanager
+    async def serving(self) -> AsyncGenerator[str]:
+        '''Serves the tools of the session to the `on_request` of a widget or a
+        page of its agent like `tool_socket.serving`, also while a turn runs.
+        A call sends to the topic in reply to no message, and counts as one of
+        a turn without a message of `USER_ID`.'''
+        # `_options` gives every session its tools as a server of the SDK.
+        tools = cast('dict[str, McpSdkServerConfig]', self._options.mcp_servers)[SERVER]
+        latest = db.last_message_id(*self._key) or 0
+        call = _Call(Outbox(*self._key, None), latest, allows_shell=True, attended=False)
+        token = _CALL.set(call)
+        try:
+            async with tool_socket.serving(tools['instance'], self._called) as directory:
+                yield directory
+        finally:
+            _CALL.reset(token)
+
+    def _called(self, line: str):
+        log.info('ai: %s: on_request: %s', self._id, line)
+
+    def _caller(self) -> _Call | None:
+        '''The caller of the tool call that runs, which is an `on_request` or
+        the turn of the session.'''
+        if (call := _CALL.get()) is not None:
+            return call
+        return None if self._now is None else self._now.call
+
     def _allows_shell(self) -> bool:
-        return self._now is not None and self._now.call.allows_shell
+        return (call := self._caller()) is not None and call.allows_shell
 
     def _current(self) -> _Call:
-        # The tools run only inside a turn.
-        assert self._now is not None
-        return self._now.call
+        call = self._caller()
+        # The tools run only for an `on_request` or inside a turn.
+        assert call is not None
+        return call
 
     async def _reached(self, tool: str, args: Mapping[str, object]):
         '''Waits until every text that Claude wrote before the call of `tool`
-        with `args` went out. A call of a shell command is no call of the CLI,
-        and the texts before its command went out before the command started.'''
-        assert self._now is not None
+        with `args` went out. A call of a shell command or of an `on_request`
+        is no call of the CLI. The texts before a command went out before the
+        command started, and an `on_request` follows no text.'''
         if not tool_socket.FROM_COMMAND.get():
+            assert self._now is not None
             await self._now.reply.reach(tool, args)
 
     def _shell(self, args: Mapping[str, object]) -> Awaitable[None]:
@@ -2045,7 +2101,7 @@ async def _requested(msg: Message, by: Remote, query: object, id: str):
             # The bot keeps the row of every published page.
             assert page is not None
             target = pages.Source(target, page[1])
-        await send(target, query, by, _notified)
+        await send(target, query, by, _notified, _tools)
     except (ValueError, TelegramError) as e:
         error = str(e)
     else:
@@ -2056,7 +2112,7 @@ async def _requested(msg: Message, by: Remote, query: object, id: str):
 async def handle_widget_query(query: object):
     '''Answers a request of a widget, and passes the `notify` texts that its
     `on_request` returns to their agents.'''
-    message_id, woken = await answer(query)
+    message_id, woken = await answer(query, _tools)
     for agent, text in woken.items():
         create_task(_notified(agent, text, message_id))
 
@@ -2086,7 +2142,13 @@ async def _wake(agent: Remote, text: str, source: pages.Source | int):
     await remote.wake(agent, agent_id(owner), text, target)
 
 
-_pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _notified)
+def _tools(owner: int) -> AbstractAsyncContextManager[str]:
+    '''Serves the tools of the agent of the topic `owner` to the `on_request`
+    of its widgets and pages.'''
+    return _load((USER_ID, owner), guest=False).serving()
+
+
+_pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _notified, _tools)
 
 
 def _is_agent(thread_id: int | None) -> bool:

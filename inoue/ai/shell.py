@@ -19,6 +19,7 @@ from . import tool_socket
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
+    from contextlib import AbstractAsyncContextManager
 
     from claude_agent_sdk import (
         HookContext,
@@ -182,21 +183,31 @@ async def run(command: str, secs: int, cwd: str, env: Mapping[str, str]) -> str:
     return f'{out.text()}\n[{status(code)}, {time.monotonic() - t0:.1f}s]'
 
 
-async def ask(executable: str, query: object, secs: int) -> dict[str, object]:
+def _reaching(env: Mapping[str, str], directory: str) -> dict[str, str]:
+    '''`env` with `directory` at the start of its `PATH`.'''
+    return {**env, 'PATH': f'{directory}{os.pathsep}{env["PATH"]}'}
+
+
+async def ask(
+    executable: str, query: object, secs: int, tools: AbstractAsyncContextManager[str]
+) -> dict[str, object]:
     '''Runs the file `executable` in its directory like `run` with the JSON of
-    `query` as its stdin, and returns the JSON object that it prints.'''
+    `query` as its stdin, and returns the JSON object that it prints. The
+    `PATH` of the file starts with the directory that `tools` yields, which
+    holds `tool_socket.COMMAND`.'''
     # A JSON text with a part cut out cannot be read, so the whole output is
     # kept up to `ASK_BYTES`.
     out, err = Output(ASK_BYTES // 2), Output()
-    code = await _scoped(
-        shlex.quote(executable),
-        secs,
-        os.path.dirname(executable),
-        {**os.environ, **AI_ENV},
-        json.dumps(query, ensure_ascii=False).encode(),
-        out,
-        err,
-    )
+    async with tools as directory:
+        code = await _scoped(
+            shlex.quote(executable),
+            secs,
+            os.path.dirname(executable),
+            _reaching({**os.environ, **AI_ENV}, directory),
+            json.dumps(query, ensure_ascii=False).encode(),
+            out,
+            err,
+        )
     if code != 0:
         raise ValueError(f'{status(code)}\n{err.text()}')
     if out.dropped:
@@ -276,8 +287,7 @@ def shell_tool(
         made: list[str] = []
         await reached(args)
         async with tool_socket.serving(tools, made.append) as directory:
-            path = f'{directory}{os.pathsep}{env["PATH"]}'
-            out = await run(command, secs, cwd, {**env, 'PATH': path})
+            out = await run(command, secs, cwd, _reaching(env, directory))
         calls.extend(made)
         shown = '\n'.join((out, *made))
         log.info('shell: %d: %s\n%s', chat_id, command, shown)

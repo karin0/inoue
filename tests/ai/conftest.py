@@ -1,3 +1,5 @@
+import contextlib
+
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,6 +12,12 @@ if TYPE_CHECKING:
 
 EAST = 31
 SOUTH = 32
+
+
+def agent_tools(owner: int) -> contextlib.AbstractAsyncContextManager[str]:
+    '''The tools of the agent of the topic `owner`, whose directory holds no
+    command and has the name of the topic.'''
+    return contextlib.nullcontext(f'/tools/{owner}')
 
 
 @pytest.fixture

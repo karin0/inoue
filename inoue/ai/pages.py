@@ -162,12 +162,12 @@ async def _html(request: web.Request) -> web.Response:
 
 
 async def _answer(
-    on_request: str, stdin: dict[str, object], owner: int
+    on_request: str, stdin: dict[str, object], owner: int, tools: notify.Tools
 ) -> tuple[object, dict[notify.Agent, str], bool]:
     '''The `result` of `on_request` for `stdin`, its `notify` texts as
     `notify.texts` gives them for the topic `owner` of the page, and its
     `wait`.'''
-    match await shell.ask(on_request, stdin, REQUEST_SECS):
+    match await shell.ask(on_request, stdin, REQUEST_SECS, tools(owner)):
         case {'wait': bool(wait), **rest}:
             pass
         case {**rest}:
@@ -179,7 +179,7 @@ async def _answer(
 
 
 async def _respond(
-    page: tuple[int, str, str | None], body: str, *, preview: bool
+    page: tuple[int, str, str | None], body: str, tools: notify.Tools, *, preview: bool
 ) -> tuple[object, dict[notify.Agent, str], bool]:
     '''`_answer` for the request with `body` that `USER_ID` sends from `page`.'''
     owner, path, on_request = page
@@ -191,17 +191,20 @@ async def _respond(
         raise web.HTTPBadRequest(text='The body is no JSON.') from e
     async with _lock:
         try:
-            return await _answer(on_request, {'request': query, 'preview': preview}, owner)
+            stdin = {'request': query, 'preview': preview}
+            return await _answer(on_request, stdin, owner, tools)
         except ValueError as e:
             log.warning('page: %s: %s', tilde(path), e)
             raise web.HTTPInternalServerError(text='The request failed.') from e
 
 
-async def screenshot_request(page: tuple[int, str, str | None], body: str) -> web.Response:
+async def screenshot_request(
+    page: tuple[int, str, str | None], tools: notify.Tools, body: str
+) -> web.Response:
     '''The response to the request with `body` that `page` sends in a
     screenshot, which starts no turn.'''
     try:
-        result, _, _ = await _respond(page, body, preview=True)
+        result, _, _ = await _respond(page, body, tools, preview=True)
     except web.HTTPException as e:
         return e
     return web.json_response({'result': result})
@@ -216,10 +219,12 @@ class Source:
     path: str
     wait: bool = False
 
-    async def request(self, query: object, by: notify.Agent) -> dict[notify.Agent, str]:
+    async def request(
+        self, query: object, by: notify.Agent, tools: notify.Tools
+    ) -> dict[notify.Agent, str]:
         '''Sends `query` of the turn of the agent `by` to the `on_request` of
-        the page, whose `result` the responses that wait take, and returns
-        the `notify` texts for the other agents.'''
+        the page, which calls `tools` and whose `result` the responses that
+        wait take, and returns the `notify` texts for the other agents.'''
         page = db.ai_page(self.id)
         # The bot keeps the row of every published page.
         assert page is not None
@@ -228,16 +233,16 @@ class Source:
         notify.admit(self.id, by)
         stdin = {'request': query, 'preview': False, **notify.requester(by)}
         async with _lock:
-            result, woken, _ = await _answer(on_request, stdin, page[0])
+            result, woken, _ = await _answer(on_request, stdin, page[0], tools)
         for response in _waiting.pop(self.id, ()):
             response.set_result(result)
         return notify.started(self.id, woken, by)
 
 
-async def _request(turn: Turn, request: web.Request) -> web.Response:
+async def _request(turn: Turn, tools: notify.Tools, request: web.Request) -> web.Response:
     id, page = _page(request)
     notify.admit(id, None)
-    result, woken, wait = await _respond(page, await request.text(), preview=False)
+    result, woken, wait = await _respond(page, await request.text(), tools, preview=False)
     tasks = [
         create_task(turn(agent, text, Source(id, page[1], wait))) for agent, text in woken.items()
     ]
@@ -274,18 +279,18 @@ async def _wait(id: str, result: object, turns: list[asyncio.Task[None]]) -> obj
 
 
 class Server:
-    '''Serves the pages at an address, and runs `turn` about each `notify`
-    text of a request.'''
+    '''Serves the pages at an address, where the `on_request` of a page calls
+    `tools`, and runs `turn` about each `notify` text of a request.'''
 
     __slots__ = ('_address', '_runner')
 
-    def __init__(self, address: tuple[str, int], turn: Turn):
+    def __init__(self, address: tuple[str, int], turn: Turn, tools: notify.Tools):
         app = web.Application(client_max_size=REQUEST_BYTES)
         app.add_routes(
             (
                 web.get('/', _loader),
                 web.post('/page', _html),
-                web.post('/request', functools.partial(_request, turn)),
+                web.post('/request', functools.partial(_request, turn, tools)),
             )
         )
         self._address = address

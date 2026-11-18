@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from claude_agent_sdk import SdkMcpTool
 
-    from .notify import Agent
+    from .notify import Agent, Tools
 
 # Runs a turn of an agent about a `notify` text that the `on_request` of a
 # page or of the widget of a message returned.
@@ -42,17 +42,17 @@ def _target(message_id: int, thread_id: int) -> Source | int | None:
     return None if (url := link(m)) is None else pages.source(url, thread_id)
 
 
-async def send(target: Source | int, query: object, by: Agent, turn: Turn):
+async def send(target: Source | int, query: object, by: Agent, turn: Turn, tools: Tools):
     '''Sends the request `query` of the agent `by` to the `on_request` of the
-    page or of the widget of the message `target`, and runs `turn` about each
-    `notify` text for another agent.'''
+    page or of the widget of the message `target`, which calls `tools`, and
+    runs `turn` about each `notify` text for another agent.'''
     match target, query:
         case int(), str():
-            woken = await widgets.request(target, query, by)
+            woken = await widgets.request(target, query, by, tools)
         case int(), _:
             raise ValueError('The `request` of a widget is a string.')
         case Source(), _:
-            woken = await target.request(query, by)
+            woken = await target.request(query, by, tools)
             # The request of `by` ended the wait of the page.
             target = replace(target, wait=False)
     for agent, notify in woken.items():
@@ -60,11 +60,11 @@ async def send(target: Source | int, query: object, by: Agent, turn: Turn):
 
 
 def request_tool(
-    thread_id: int, source: Callable[[], Source | Wake | int | None], turn: Turn
+    thread_id: int, source: Callable[[], Source | Wake | int | None], turn: Turn, tools: Tools
 ) -> SdkMcpTool[RequestArgs]:
     '''The request tool of the agent of a topic, where `source` gives the page,
     the message of the widget or the message of another bot that started the
-    turn, and `turn` is that of `send`.'''
+    turn, and `turn` and `tools` are those of `send`.'''
 
     @tool(
         'request',
@@ -83,7 +83,7 @@ def request_tool(
         if isinstance(target, Wake):
             await remote.request(target, agent_id(thread_id), args['request'])
         else:
-            await send(target, args['request'], thread_id, turn)
+            await send(target, args['request'], thread_id, turn, tools)
         log.info('request: %s', args)
         return {'content': [{'type': 'text', 'text': 'Sent.'}]}
 

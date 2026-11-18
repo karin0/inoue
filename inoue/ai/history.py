@@ -78,6 +78,7 @@ if TYPE_CHECKING:
 
     from .known import Known
     from .mtproto import Mtproto
+    from .notify import Tools
 
     type Attachment = Animation | Audio | Document | PhotoSize | Sticker | Video | VideoNote | Voice
 
@@ -371,14 +372,16 @@ def _load(data: str) -> Message:
 
 
 class Record:
-    '''The `History` of one topic of the recorded chat.'''
+    '''The `History` of one topic of the recorded chat, where the `on_request`
+    of a page calls `tools` for a screenshot.'''
 
-    __slots__ = ('chat_id', 'thread_id', 'mtproto')
+    __slots__ = ('chat_id', 'thread_id', 'mtproto', 'agent_tools')
 
-    def __init__(self, chat_id: int, thread_id: int, mtproto: Mtproto | None):
+    def __init__(self, chat_id: int, thread_id: int, mtproto: Mtproto | None, tools: Tools):
         self.chat_id = chat_id
         self.thread_id = thread_id
         self.mtproto = mtproto
+        self.agent_tools = tools
 
     async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
         rows = db.find_messages(
@@ -477,7 +480,7 @@ class Record:
                         return error('The file of this page is gone.')
                     # The `on_request` of a page runs only for its own agent.
                     if (self.chat_id, self.thread_id) == (USER_ID, thread_id):
-                        request = partial(pages.screenshot_request, page)
+                        request = partial(pages.screenshot_request, page, self.agent_tools)
                         text = PAGE_SCREENSHOT
                     else:
                         request = None

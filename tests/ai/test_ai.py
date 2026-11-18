@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import re
+import sys
 import time
 import uuid
 import zlib
@@ -35,6 +36,7 @@ from mcp import Client
 from telegram import (
     Animation,
     Chat,
+    Dice,
     Document,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
@@ -80,7 +82,7 @@ from inoue.ai.session import (
 )
 from inoue.db import db
 from inoue.driver import DriverImpl
-from inoue.env import USER_ID
+from inoue.env import ME_LOWER, USER_ID
 from inoue.text import tilde
 from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, settle, transcript
 
@@ -4297,7 +4299,7 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     answer = AsyncMock(return_value=(80, {3: 'two'}))
     monkeypatch.setattr(ai, 'answer', answer)
     await ai.handle_widget_query(query)
-    answer.assert_awaited_once_with(query)
+    answer.assert_awaited_once_with(query, ai._tools)
     await spin()
     await asyncio.gather(*fired)
     [prompt] = unattended(clients[0])
@@ -4309,6 +4311,150 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     assert answered is not None
     assert answered.kwargs['message_thread_id'] == 3
     assert getattr(answered.kwargs.get('reply_parameters'), 'message_id', None) == 80
+
+
+async def command(directory: str, tool: str, args: dict[str, object]) -> tuple[bool, str]:
+    '''Calls `tool` with the command of `directory` as an `on_request` does,
+    and returns whether the call failed with what it printed.'''
+    proc = await asyncio.create_subprocess_exec(
+        f'{directory}/{tool_socket.COMMAND}',
+        tool,
+        json.dumps(args),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    out, _ = await proc.communicate()
+    return proc.returncode != 0, out.decode().strip()
+
+
+@pytest.fixture
+def dice(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    '''The dice that the bot sends to a chat in reply to no responder.'''
+    sent = TgMessage(
+        200,
+        datetime.now(UTC),
+        Chat(USER_ID, ChatType.PRIVATE),
+        from_user=User(7, 'Bot', is_bot=True),
+        dice=Dice(3, '🎲'),
+    )
+    monkeypatch.setattr(ai.bot, 'send_dice', send := AsyncMock(return_value=sent))
+    return send
+
+
+async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
+    monkeypatch: pytest.MonkeyPatch, dice: AsyncMock, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level('INFO', logger=ME_LOWER)
+    monkeypatch.setattr(ai, '_options', OPTIONS)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    monkeypatch.setattr(ai, '_arm', MagicMock())
+    db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
+    told: dict[str, object] = {'agent': 'topic-3', 'text': 'hi'}
+    async with ai._tools(5) as directory:
+        assert not (await command(directory, 'send', {'dice': '🎲'}))[0]
+        assert await command(directory, 'react', {'emoji': '👍'}) == (
+            True,
+            'This turn answers no message, so give a `message_id`.',
+        )
+        assert await command(directory, 'tell', told) == (False, 'Sent to agent topic-3.')
+        # The calls count as those of a turn without a message of the owner.
+        assert await command(directory, 'tell', told) == (
+            True,
+            'No turn without a message of the owner is left.',
+        )
+    dice.assert_awaited_once_with(USER_ID, emoji='🎲', message_thread_id=5, reply_parameters=None)
+    [(_, thread_id, _, note, unattended, source, _, _, _)] = db.ai_tasks()
+    assert (thread_id, note, unattended, source) == (3, 'hi', True, 5)
+    sid = ai.sessions[USER_ID, 5].id
+    assert f'ai: {sid}: on_request: [inoue tell {json.dumps(told)}: "Sent to agent topic-3."]' in (
+        caplog.messages
+    )
+
+
+async def test_an_on_request_calls_no_tool_that_waits_for_an_on_request(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(ai, '_options', OPTIONS)
+    edit: dict[str, object] = {'message_id': 1, 'data': 'x'}
+    calls = {'edit': edit, 'media': {'message_id': 1}, 'request': {'message_id': 1, 'request': 'x'}}
+    async with ai._tools(5) as directory:
+        for tool, args in calls.items():
+            assert await command(directory, tool, args) == (
+                True,
+                f'The {tool} tool runs only in a turn.',
+            )
+    server = cast('dict', ai.sessions[USER_ID, 5]._options.mcp_servers)[ai.SERVER]
+    # A command of a turn calls the same server.
+    async with tool_socket.serving(server['instance'], lambda _: None) as directory:
+        assert await command(directory, 'edit', edit) == (
+            True,
+            'Message 1 is no widget of this chat.',
+        )
+
+
+@pytest.mark.usefixtures('running')
+async def test_a_send_of_an_on_request_replies_to_no_message_while_a_turn_answers_one(
+    monkeypatch: pytest.MonkeyPatch, dice: AsyncMock
+):
+    monkeypatch.setattr(ai, '_options', OPTIONS)
+    rs, turn = waiting('a', 1)
+    await spin()
+    session = ai.sessions[USER_ID, 3]
+    running = session._current()
+    async with ai._tools(3) as directory:
+        assert not (await command(directory, 'send', {'dice': '🎲'}))[0]
+    dice.assert_awaited_once_with(USER_ID, emoji='🎲', message_thread_id=3, reply_parameters=None)
+    # The turn keeps its own caller.
+    assert session._current() is running
+    assert running.out.answers == 1
+    FakeClient.gate.set()
+    await turn
+    assert rs.output == ['…', 'answer to a']
+
+
+async def test_the_on_request_of_a_widget_calls_the_tools_of_the_agent_of_its_topic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(ai, '_options', OPTIONS)
+    monkeypatch.setattr(
+        ai.shell, 'scope_argv', lambda _unit, _secs, command: ['bash', '-c', command]
+    )
+    monkeypatch.setattr(ai.shell, 'stop_scope', AsyncMock())
+    monkeypatch.setattr(ai.bot, 'do_api_request', request := AsyncMock(return_value=True))
+    db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
+    (handler := tmp_path / 'handler').write_text(
+        f'#!{sys.executable}\nimport json, subprocess\n'
+        'called = subprocess.run(["inoue", "agents", "{}"], capture_output=True, check=True)\n'
+        'print(json.dumps({"result": called.stdout.decode()}))'
+    )
+    handler.chmod(0o755)
+    record(
+        TgMessage.de_json(
+            {
+                'message_id': 80,
+                'date': 0,
+                'chat': {'id': USER_ID, 'type': 'private'},
+                'from': BOT_SENDER,
+                'message_thread_id': 3,
+                'is_topic_message': True,
+                'widget': {'html': '<p>a</p>'},
+            },
+            None,
+        )
+    )
+    db.add_ai_widget(USER_ID, 80, str(handler))
+    await ai.handle_widget_query(
+        {
+            'id': 'q',
+            'from': {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'},
+            'chat': {'id': USER_ID, 'type': 'private'},
+            'message_id': 80,
+            'data': 'tap',
+        }
+    )
+    [(method, answer)] = [c.args[:2] for c in request.await_args_list]
+    assert (method, answer['widget_query_id']) == ('answerWidgetQuery', 'q')
+    assert json.loads(answer['data']) == [{'id': 'topic-3', 'name': 'Bot'}]
 
 
 @pytest.mark.usefixtures('agents')
@@ -4874,10 +5020,10 @@ async def test_a_request_of_an_agent_of_another_bot_goes_to_the_widget_or_page_t
     await asyncio.gather(*fired)
 
     assert [c.args for c in send.await_args_list] == [
-        (80, 'tile', FAR, ai._notified),
-        (ai.pages.Source(page, '/b/page.html'), [1], FAR, ai._notified),
-        (80, 'tile', FAR, ai._notified),
-        (80, 'tile', FAR, ai._notified),
+        (80, 'tile', FAR, ai._notified, ai._tools),
+        (ai.pages.Source(page, '/b/page.html'), [1], FAR, ai._notified, ai._tools),
+        (80, 'tile', FAR, ai._notified, ai._tools),
+        (80, 'tile', FAR, ai._notified, ai._tools),
     ]
     assert [(c.args[0], opened(c.args[1])) for c in posts.await_args_list] == [
         (900, {'to': 'far', 'from': 'topic-3', 'requested': 'r1'}),

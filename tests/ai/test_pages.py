@@ -21,7 +21,7 @@ from inoue.ai import notify, pages, shell
 from inoue.db import db
 from inoue.env import USER_ID
 
-from .conftest import EAST, SOUTH
+from .conftest import EAST, SOUTH, agent_tools
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -122,7 +122,7 @@ async def serving(
         if turn is not None:
             await turn(args[2])
 
-    server = pages.Server(('127.0.0.1', 0), run)
+    server = pages.Server(('127.0.0.1', 0), run, agent_tools)
     port = await server.start()
     try:
         yield f'http://127.0.0.1:{port}/', started
@@ -228,6 +228,21 @@ async def test_the_server_gives_the_current_file_only_to_the_owner(
         assert (await post(f'{url}page', init_data(id)))[0] == 404
 
 
+async def test_the_on_request_of_a_page_runs_with_the_tools_of_the_agent_that_published_it(
+    page: tuple[str, Path, Path],
+):
+    id, html, handler = page
+    handler.write_text(
+        f'#!{sys.executable}\nimport json, os\n'
+        'print(json.dumps({"result": os.environ["PATH"].split(os.pathsep)[0]}))'
+    )
+    expected = (200, json.dumps({'result': f'/tools/{THREAD}'}))
+    async with serving() as (url, _):
+        assert await post(f'{url}request', init_data(id), 1) == expected
+    response = await pages.screenshot_request((THREAD, str(html), str(handler)), agent_tools, '1')
+    assert (response.status, response.text) == expected
+
+
 async def test_requests_run_on_request_one_at_a_time_and_notify_the_agent(
     page: tuple[str, Path, Path],
 ):
@@ -277,8 +292,8 @@ async def test_the_first_request_of_a_turn_answers_the_request_that_waits_for_it
     requested = asyncio.Event()
 
     async def turn(source: pages.Source):
-        await source.request('answer', THREAD)
-        await source.request('wait', THREAD)
+        await source.request('answer', THREAD, agent_tools)
+        await source.request('wait', THREAD, agent_tools)
         requested.set()
         await ended.wait()
 
@@ -296,13 +311,13 @@ async def test_a_request_of_a_turn_fails_with_the_stderr_of_the_file(
 ):
     id, html, handler = page
     source = pages.Source(id, str(html))
-    await source.request('a', THREAD)
+    await source.request('a', THREAD, agent_tools)
     handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
     with pytest.raises(ValueError, match='boom'):
-        await source.request('a', THREAD)
+        await source.request('a', THREAD, agent_tools)
     db.set_ai_page('other', THREAD, str(html), None)
     with pytest.raises(ValueError, match='takes no requests'):
-        await source.request('a', THREAD)
+        await source.request('a', THREAD, agent_tools)
 
 
 async def test_a_request_stops_waiting_for_a_long_turn_which_goes_on(
@@ -351,7 +366,7 @@ async def test_the_request_of_any_agent_answers_every_request_that_waits(
         await asyncio.sleep(0.5)
         assert not any(wait.done() for wait in waits)
         assert started == []
-        await pages.Source(id, str(html)).request('a', EAST)
+        await pages.Source(id, str(html)).request('a', EAST, agent_tools)
         assert await asyncio.gather(*waits) == [(200, '{"result": ["a", "east"]}')] * 2
         assert pages._waiting == {}
 
@@ -454,14 +469,14 @@ async def test_a_request_of_an_agent_tells_its_id_and_notifies_the_other_agents(
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
     monkeypatch.setattr(notify, 'WAKES', 2)
     source = pages.Source(id, str(html))
-    assert await source.request(1, EAST) == {SOUTH: 'wait'}
-    assert await source.request(1, SOUTH) == {EAST: 'yours'}
+    assert await source.request(1, EAST, agent_tools) == {SOUTH: 'wait'}
+    assert await source.request(1, SOUTH, agent_tools) == {EAST: 'yours'}
     with pytest.raises(ValueError, match='the 2 turns of other agents'):
-        await source.request(1, EAST)
+        await source.request(1, EAST, agent_tools)
     # A request of the owner lets them go on.
     async with serving() as (url, _):
         await post(f'{url}request', init_data(id), 1)
-    assert await source.request(1, EAST) == {SOUTH: 'wait'}
+    assert await source.request(1, EAST, agent_tools) == {SOUTH: 'wait'}
 
 
 # Answers each request with its `preview` and notifies.
@@ -479,15 +494,23 @@ async def test_a_request_of_a_screenshot_tells_the_file_and_starts_no_turn(
     async with serving() as (url, started):
         assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": false}')
         assert len(started) == 1
-        response = await pages.screenshot_request((THREAD, str(html), str(handler)), '1')
+        response = await pages.screenshot_request(
+            (THREAD, str(html), str(handler)), agent_tools, '1'
+        )
         assert (response.status, response.text) == (200, '{"result": true}')
         assert len(started) == 1
 
     monkeypatch.setattr(pages.log, 'warning', warning := MagicMock())
-    assert (await pages.screenshot_request((THREAD, str(html), None), '1')).status == 404
-    assert (await pages.screenshot_request((THREAD, str(html), str(handler)), '{')).status == 400
+    assert (
+        await pages.screenshot_request((THREAD, str(html), None), agent_tools, '1')
+    ).status == 404
+    assert (
+        await pages.screenshot_request((THREAD, str(html), str(handler)), agent_tools, '{')
+    ).status == 400
     handler.write_text(f'#!{sys.executable}\nraise SystemExit(3)')
-    assert (await pages.screenshot_request((THREAD, str(html), str(handler)), '1')).status == 500
+    assert (
+        await pages.screenshot_request((THREAD, str(html), str(handler)), agent_tools, '1')
+    ).status == 500
     warning.assert_called_once()
 
 

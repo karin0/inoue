@@ -53,11 +53,11 @@ def edit_tool() -> SdkMcpTool[EditArgs]:
     return edit
 
 
-async def answer(query: object) -> tuple[int, dict[notify.Agent, str]]:
+async def answer(query: object, tools: notify.Tools) -> tuple[int, dict[notify.Agent, str]]:
     '''Answers a request of a widget of the private chat of `USER_ID` through
-    its `on_request` from the send tool, and returns the id of the widget's
-    message with the `notify` texts of `on_request` as `notify.texts` gives
-    them.'''
+    its `on_request` from the send tool, which calls `tools`, and returns the
+    id of the widget's message with the `notify` texts of `on_request` as
+    `notify.texts` gives them.'''
     match query:
         case {
             'id': str(id),
@@ -75,7 +75,7 @@ async def answer(query: object) -> tuple[int, dict[notify.Agent, str]]:
     notify.admit(message_id, None)
     async with _lock:
         try:
-            result, woken = await _run(message_id, on_request, request, None)
+            result, woken = await _run(message_id, on_request, request, None, tools)
             await answer_widget_query(id, result)
         except (ValueError, TelegramError) as e:
             log.warning('widget: %d: %s: %s', message_id, type(e).__name__, e)
@@ -85,30 +85,33 @@ async def answer(query: object) -> tuple[int, dict[notify.Agent, str]]:
     return message_id, woken
 
 
-async def request(message_id: int, text: str, by: notify.Agent) -> dict[notify.Agent, str]:
+async def request(
+    message_id: int, text: str, by: notify.Agent, tools: notify.Tools
+) -> dict[notify.Agent, str]:
     '''Sends the request `text` of the agent `by` to the `on_request` of the
-    widget of a message, whose `data` becomes the chat data, and returns the
-    `notify` texts for the other agents.'''
+    widget of a message, which calls `tools` and whose `data` becomes the chat
+    data, and returns the `notify` texts for the other agents.'''
     notify.admit(message_id, by)
     async with _lock:
         if (on_request := db.ai_widget(USER_ID, message_id)) is None:
             raise ValueError('This widget takes no requests.')
-        _, woken = await _run(message_id, on_request, text, by)
+        _, woken = await _run(message_id, on_request, text, by, tools)
     return notify.started(message_id, woken, by)
 
 
 async def _run(
-    message_id: int, on_request: str, request: str, by: notify.Agent | None
+    message_id: int, on_request: str, request: str, by: notify.Agent | None, tools: notify.Tools
 ) -> tuple[str | None, dict[notify.Agent, str]]:
     '''The `result` and the `notify` texts of `on_request` for `request` of
     `by`, whose `data` becomes the chat data.'''
     m = recorded(message_id)
     # The record of a message keeps the `AiWidget` row of its widget.
     assert m is not None
+    owner = thread(m)
     data: str | None = m.api_kwargs['widget'].get('chat_data')
     stdin = {'request': request, 'data': data, **notify.requester(by)}
-    raw = dict(await shell.ask(on_request, stdin, ON_REQUEST_SECS))
-    woken = notify.texts(raw.pop('notify', None), thread(m))
+    raw = dict(await shell.ask(on_request, stdin, ON_REQUEST_SECS, tools(owner)))
+    woken = notify.texts(raw.pop('notify', None), owner)
     if not (raw.keys() <= {'data', 'result'} and all(isinstance(v, str) for v in raw.values())):
         raise ValueError(f'Invalid output: {raw}')
     output = cast('dict[str, str]', raw)
