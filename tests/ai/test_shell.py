@@ -2,7 +2,6 @@ import asyncio
 import os
 import re
 
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 from unittest.mock import MagicMock
@@ -17,16 +16,12 @@ from inoue.env import ME_LOWER
 from inoue.text import tilde
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
     from claude_agent_sdk import HookContext, HookInput, HookJSONOutput, SdkMcpTool
     from mcp.server import Server
 
 
-@asynccontextmanager
-async def free(_args: shell.ShellArgs) -> AsyncGenerator[None]:
+async def free(_args: shell.ShellArgs):
     '''Runs a command of the shell tool at once.'''
-    yield
 
 
 def untimed(text: str) -> str:

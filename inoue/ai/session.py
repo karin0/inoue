@@ -10,7 +10,7 @@ import shutil
 import time
 import uuid
 
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -430,7 +430,7 @@ def _options(
     summary: Callable[[str], None] | None,
     agent: int | None,
     after_tool: HookCallback,
-    shell_running: Callable[[Mapping[str, object]], AbstractAsyncContextManager[None]],
+    shell_reached: Callable[[Mapping[str, object]], Awaitable[None]],
 ) -> ClaudeAgentOptions:
     '''The options of a session, where `private` are the tools of the private
     chat of `USER_ID` with the bot, `before_compaction` runs ahead of every
@@ -472,7 +472,7 @@ def _options(
         session_id,
         agent_ids,
         shell_allowed,
-        shell_running,
+        shell_reached,
         chat['instance'],
         calls,
         ''
@@ -542,6 +542,174 @@ class Origin:
     guest: bool
 
 
+class Outbox:
+    '''The messages that go out to one chat or topic. They answer the message
+    of an `Origin` through its responder, or the message with an id or no
+    message through the bot. `sent` tells whether a message or a reaction went
+    out.'''
+
+    __slots__ = ('chat_id', '_thread_id', 'origin', 'answers', 'sent')
+
+    def __init__(self, chat_id: int, thread_id: int, answers: Origin | int | None):
+        self.chat_id = chat_id
+        self._thread_id = thread_id
+        self.origin = answers if isinstance(answers, Origin) else None
+        self.answers = answers.message_id if isinstance(answers, Origin) else answers
+        self.sent = False
+
+    async def post(self, answer: Marked, api_id: str | None):
+        '''Sends `answer` as a reply to the message that it quotes or to the one
+        this outbox answers. The database records the message that it went out
+        as with `api_id`, the id that the API gave the message of Claude that
+        holds it. A flood wait and a network error send it again, where an error
+        after Telegram took the text posts it twice. A rich message that
+        Telegram refuses goes out as plain text, and a plain text that Telegram
+        refuses is dropped.'''
+        backoffs = iter(SEND_BACKOFF_SECS)
+        # A reply that already carries a media takes no rich message.
+        rich = answer.rich and ((o := self.origin) is None or o.rs.takes_rich())
+        while True:
+            try:
+                if rich:
+                    id = await self._post_rich(answer.text, answer.quote)
+                else:
+                    id = await self._post_plain(
+                        truncate_text(answer.text, MAX_TEXT_LENGTH), answer.quote
+                    )
+            except TelegramError as e:
+                if rich and isinstance(e, BadRequest):
+                    log.warning('ai: %d: rich text sent as plain: %s', self.chat_id, e)
+                    rich = False
+                    continue
+                backoff = next(backoffs, None)
+                match e:
+                    case RetryAfter():
+                        wait = cast('timedelta', e.retry_after).total_seconds()
+                    case BadRequest():
+                        wait = None
+                    case NetworkError():
+                        wait = backoff
+                    case _:
+                        wait = None
+                if backoff is None or wait is None:
+                    log.error('ai: %d: text not delivered: %s', self.chat_id, e)
+                    return
+                log.info('ai: %d: sending the text again in %.0fs: %s', self.chat_id, wait, e)
+                await asyncio.sleep(wait)
+            else:
+                if id is not None and api_id is not None:
+                    db.add_ai_answer(self.chat_id, id, api_id)
+                self.sent = True
+                return
+
+    async def _post_plain(self, text: str, quote: int | None) -> int | None:
+        '''Sends `text`, and returns the id of its message.'''
+        if (o := self.origin) is not None:
+            handle = await o.rs.reply(text, quote=quote, allow_not_modified=True)
+            return handle.get_message_id()
+        to = self.answers if quote is None else quote
+        sent = await bot.send_message(
+            self.chat_id,
+            text,
+            message_thread_id=self._thread_id or None,
+            reply_parameters=(
+                None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
+            ),
+        )
+        return sent.message_id
+
+    async def _post_rich(self, text: str, quote: int | None) -> int | None:
+        '''Sends `text` as a rich message, and returns the id of its message.'''
+        if (o := self.origin) is not None:
+            return (await o.rs.reply_rich(text, quote=quote)).get_message_id()
+        sent = await send_rich(
+            self.chat_id,
+            text,
+            message_thread_id=self._thread_id or None,
+            reply_to=self.answers if quote is None else quote,
+        )
+        return sent.message_id
+
+    async def send(self, media: MediaPayload, caption: str | None) -> Message | None:
+        if (o := self.origin) is None:
+            sent = await media.send(
+                self.chat_id,
+                caption=caption,
+                message_thread_id=self._thread_id or None,
+                reply_to=self.answers,
+            )
+        elif not o.rs.takes_media(media):
+            raise ValueError(
+                'This answer is one inline message. It cannot carry a voice message, a video '
+                'note, a second media, or a media in a rich message.'
+            )
+        else:
+            sent = (await o.rs.reply(caption, media=media)).get_message()
+        self.sent = True
+        return sent
+
+    async def send_dice(self, emoji: str) -> Message | None:
+        if (o := self.origin) is None:
+            to = self.answers
+            sent = await bot.send_dice(
+                self.chat_id,
+                emoji=emoji,
+                message_thread_id=self._thread_id or None,
+                reply_parameters=(
+                    None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
+                ),
+            )
+        elif not o.rs.takes_dice():
+            raise ValueError('This answer is one inline message, which carries no dice.')
+        else:
+            sent = (await o.rs.reply_dice(emoji)).get_message()
+        self.sent = True
+        return sent
+
+    async def send_widget(
+        self, html: str, data: str | None, caption: str | None, on_request: str | None
+    ) -> Message | None:
+        '''Sends a widget of `html` whose chat data is `data`, with `caption`
+        below it, and whose requests `on_request` answers.'''
+        queries = on_request is not None
+        if (o := self.origin) is None:
+            sent = await send_widget(
+                self.chat_id,
+                html,
+                data,
+                caption,
+                allow_queries=queries,
+                message_thread_id=self._thread_id or None,
+                reply_to=self.answers,
+            )
+        elif not o.rs.takes_widget():
+            raise ValueError('This answer cannot be a widget.')
+        else:
+            sent = (
+                await o.rs.reply_widget(html, data, caption, allow_queries=queries)
+            ).get_message()
+        self.sent = True
+        if on_request is not None:
+            # Only a message, which an inline answer lacks, takes a widget.
+            assert sent is not None
+            db.add_ai_widget(sent.chat_id, sent.message_id, on_request)
+        return sent
+
+    def target(self, message_id: int | None) -> int:
+        '''The message `message_id`, or the one this outbox answers.'''
+        if message_id is not None:
+            return message_id
+        if self.answers is None:
+            raise ValueError('This turn answers no message, so give a `message_id`.')
+        return self.answers
+
+    async def react(self, message_id: int, emoji: str | None):
+        '''Reacts to the message `message_id` with `emoji`, or takes the reaction
+        away without it.'''
+        await bot.set_message_reaction(self.chat_id, message_id, emoji)
+        self.sent = True
+
+
 class Reply:
     '''The messages of one turn in a chat or topic. Each text that Claude writes
     and each media that it sends goes out at once, and so does the thinking that
@@ -556,14 +724,9 @@ class Reply:
     until the text goes out.'''
 
     __slots__ = (
-        '_chat_id',
-        '_thread_id',
-        '_origin',
-        '_answers',
-        '_sent',
-        '_sends',
-        '_shells',
-        '_in_shell',
+        'out',
+        '_quiet',
+        '_reached',
         '_seen',
         '_t0',
         '_last',
@@ -577,18 +740,13 @@ class Reply:
     def __init__(self, chat_id: int, thread_id: int, answers: Origin | int | None):
         '''A reply that answers the message of `answers`, or the message with
         that id without a responder or a status message.'''
-        self._chat_id = chat_id
-        self._thread_id = thread_id
-        self._origin = answers if isinstance(answers, Origin) else None
-        self._answers = answers.message_id if isinstance(answers, Origin) else answers
-        self._sent = False
-        # The arguments of each send call that `see` reached, after it sent every
-        # text before the call.
-        self._sends: list[Mapping[str, object]] = []
-        # The arguments of each shell call that `see` reached and whose command
-        # has not started, and the number of commands that run.
-        self._shells: list[Mapping[str, object]] = []
-        self._in_shell = 0
+        self.out = Outbox(chat_id, thread_id, answers)
+        # Whether the turn answered without a message of its own.
+        self._quiet = False
+        # The tool and the arguments of each send and shell call that `see`
+        # reached, after it sent every text before the call, and that has not
+        # started.
+        self._reached: list[tuple[str, Mapping[str, object]]] = []
         self._seen = asyncio.Condition()
         self._t0 = self._last = time.monotonic()
         # Telegram asks for no edit before this time.
@@ -613,7 +771,7 @@ class Reply:
                 parent_tool_use_id=None,
             ):
                 self._draft += text
-                if (o := self._origin) is not None and (
+                if (o := self.out.origin) is not None and (
                     time.monotonic() - self._last >= o.status.edit_secs()
                 ):
                     await self._show()
@@ -637,238 +795,56 @@ class Reply:
                 case TextBlock(text=text) if text.strip():
                     await self._say(text, event.message_id)
                 # Thinking may hold what the other chats must not show.
-                case ThinkingBlock(thinking=text) if text.strip() and self._chat_id == USER_ID:
+                case ThinkingBlock(thinking=text) if text.strip() and self.out.chat_id == USER_ID:
                     await self._say(text, event.message_id)
                 case ToolUseBlock(name=name, input=args):
-                    if (
-                        calls := {SEND_TOOL: self._sends, SHELL_TOOL: self._shells}.get(name)
-                    ) is not None:
+                    if name in (SEND_TOOL, SHELL_TOOL):
                         async with self._seen:
-                            calls.append(args)
+                            self._reached.append((name, args))
                             self._seen.notify_all()
                     await self._tool(name, args)
 
     async def _say(self, text: str, api_id: str | None):
         '''Sends `text` of the message of Claude that the API gave `api_id`.'''
         if text.strip() == SILENT:
-            self._sent = True
+            self._quiet = True
             return
         answer = marked(text)
         if not answer.text:
             return
-        if await self._post(answer, api_id):
-            self._sent = True
+        await self.out.post(answer, api_id)
         self._draft = ''
         await self._show()
 
-    async def _post(self, answer: Marked, api_id: str | None) -> bool:
-        '''Sends `answer` as a reply to the message that it quotes or to the one
-        this reply answers, and returns whether Telegram took it. The database
-        records the message that it went out as with `api_id`, the id that the
-        API gave the message of Claude that holds it. A flood wait and a network
-        error send it again, where an error after Telegram took the text posts
-        it twice. A rich message that Telegram refuses goes out as plain text,
-        and the turn goes on without a plain text that Telegram refuses.'''
-        backoffs = iter(SEND_BACKOFF_SECS)
-        # A reply that already carries a media takes no rich message.
-        rich = answer.rich and ((o := self._origin) is None or o.rs.takes_rich())
-        while True:
-            try:
-                if rich:
-                    id = await self._post_rich(answer.text, answer.quote)
-                else:
-                    id = await self._post_plain(
-                        truncate_text(answer.text, MAX_TEXT_LENGTH), answer.quote
-                    )
-            except TelegramError as e:
-                if rich and isinstance(e, BadRequest):
-                    log.warning('ai: %d: rich text sent as plain: %s', self._chat_id, e)
-                    rich = False
-                    continue
-                backoff = next(backoffs, None)
-                match e:
-                    case RetryAfter():
-                        wait = cast('timedelta', e.retry_after).total_seconds()
-                    case BadRequest():
-                        wait = None
-                    case NetworkError():
-                        wait = backoff
-                    case _:
-                        wait = None
-                if backoff is None or wait is None:
-                    log.error('ai: %d: text not delivered: %s', self._chat_id, e)
-                    return False
-                log.info('ai: %d: sending the text again in %.0fs: %s', self._chat_id, wait, e)
-                await asyncio.sleep(wait)
-            else:
-                if id is not None and api_id is not None:
-                    db.add_ai_answer(self._chat_id, id, api_id)
-                return True
-
-    async def _post_plain(self, text: str, quote: int | None) -> int | None:
-        '''Sends `text`, and returns the id of its message.'''
-        if (o := self._origin) is not None:
-            handle = await o.rs.reply(text, quote=quote, allow_not_modified=True)
-            return handle.get_message_id()
-        to = self._answers if quote is None else quote
-        sent = await bot.send_message(
-            self._chat_id,
-            text,
-            message_thread_id=self._thread_id or None,
-            reply_parameters=(
-                None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
-            ),
-        )
-        return sent.message_id
-
-    async def _post_rich(self, text: str, quote: int | None) -> int | None:
-        '''Sends `text` as a rich message, and returns the id of its message.'''
-        if (o := self._origin) is not None:
-            return (await o.rs.reply_rich(text, quote=quote)).get_message_id()
-        sent = await send_rich(
-            self._chat_id,
-            text,
-            message_thread_id=self._thread_id or None,
-            reply_to=self._answers if quote is None else quote,
-        )
-        return sent.message_id
-
-    async def send(
-        self, args: Mapping[str, object], media: MediaPayload, caption: str | None
-    ) -> Message | None:
-        '''Sends `media` with `caption` for the send call with `args`.'''
-        await self._reach(args)
-        if (o := self._origin) is None:
-            sent = await media.send(
-                self._chat_id,
-                caption=caption,
-                message_thread_id=self._thread_id or None,
-                reply_to=self._answers,
-            )
-        elif not o.rs.takes_media(media):
-            raise ValueError(
-                'This answer is one inline message. It cannot carry a voice message, a video '
-                'note, a second media, or a media in a rich message.'
-            )
-        else:
-            sent = (await o.rs.reply(caption, media=media)).get_message()
-        self._sent = True
-        return sent
-
-    async def send_dice(self, args: Mapping[str, object], emoji: str) -> Message | None:
-        '''Sends a dice of `emoji` for the send call with `args`.'''
-        await self._reach(args)
-        if (o := self._origin) is None:
-            to = self._answers
-            sent = await bot.send_dice(
-                self._chat_id,
-                emoji=emoji,
-                message_thread_id=self._thread_id or None,
-                reply_parameters=(
-                    None if to is None else ReplyParameters(to, allow_sending_without_reply=True)
-                ),
-            )
-        elif not o.rs.takes_dice():
-            raise ValueError('This answer is one inline message, which carries no dice.')
-        else:
-            sent = (await o.rs.reply_dice(emoji)).get_message()
-        self._sent = True
-        return sent
-
-    async def send_widget(
-        self,
-        args: Mapping[str, object],
-        html: str,
-        data: str | None,
-        caption: str | None,
-        on_request: str | None,
-    ) -> Message | None:
-        '''Sends a widget of `html` whose chat data is `data`, with `caption`
-        below it, for the send call with `args`, and whose requests `on_request`
-        answers.'''
-        await self._reach(args)
-        queries = on_request is not None
-        if (o := self._origin) is None:
-            sent = await send_widget(
-                self._chat_id,
-                html,
-                data,
-                caption,
-                allow_queries=queries,
-                message_thread_id=self._thread_id or None,
-                reply_to=self._answers,
-            )
-        elif not o.rs.takes_widget():
-            raise ValueError('This answer cannot be a widget.')
-        else:
-            sent = (
-                await o.rs.reply_widget(html, data, caption, allow_queries=queries)
-            ).get_message()
-        self._sent = True
-        if on_request is not None:
-            # Only a message, which an inline answer lacks, takes a widget.
-            assert sent is not None
-            db.add_ai_widget(sent.chat_id, sent.message_id, on_request)
-        return sent
-
-    async def _reach(self, args: Mapping[str, object]):
-        '''Waits until `see` reaches the send call with `args`. The CLI writes the
-        call before it runs the tool, but the SDK runs the tool beside `see`, which
-        may still be sending the texts before the call. A send call of a shell
-        command is no call of the CLI, and `see` has reached the call of its
-        command.'''
+    async def reach(self, tool: str, args: Mapping[str, object]):
+        '''Waits until `see` reaches the call of `tool` with `args`. The CLI
+        writes the call before it runs the tool, but the SDK runs the tool beside
+        `see`, which may still be sending the texts before the call.'''
+        call = (tool, args)
         async with self._seen:
-            await self._seen.wait_for(lambda: self._in_shell or args in self._sends)
-            if args in self._sends:
-                self._sends.remove(args)
-
-    @asynccontextmanager
-    async def shell(self, args: Mapping[str, object]) -> AsyncGenerator[None]:
-        '''Waits until `see` reaches the shell call with `args`, whose command
-        runs inside.'''
-        async with self._seen:
-            await self._seen.wait_for(lambda: args in self._shells)
-            self._shells.remove(args)
-        self._in_shell += 1
-        try:
-            yield
-        finally:
-            self._in_shell -= 1
-
-    def target(self, message_id: int | None) -> int:
-        '''The message `message_id`, or the one this reply answers.'''
-        if message_id is not None:
-            return message_id
-        if self._answers is None:
-            raise ValueError('This turn answers no message, so give a `message_id`.')
-        return self._answers
-
-    async def react(self, message_id: int, emoji: str | None):
-        '''Reacts to the message `message_id` with `emoji`, or takes the reaction
-        away without it.'''
-        await bot.set_message_reaction(self._chat_id, message_id, emoji)
-        self._sent = True
+            await self._seen.wait_for(lambda: call in self._reached)
+            self._reached.remove(call)
 
     async def join(self):
         '''Shows that the turn that runs took the message of this reply, which
         gets no turn of its own.'''
-        self._sent = True
+        self._quiet = True
         await self.step('joined the running turn')
 
     async def unjoined(self):
         '''Marks the message of this reply as one that the turn running at its
         arrival did not take.'''
-        assert self._answers is not None
+        assert self.out.answers is not None
         try:
-            await bot.set_message_reaction(self._chat_id, self._answers, UNJOINED)
+            await bot.set_message_reaction(self.out.chat_id, self.out.answers, UNJOINED)
         except TelegramError as e:
             log.warning('ai: reaction: %s', e)
 
     async def finish(self):
-        if (o := self._origin) is None:
+        if (o := self.out.origin) is None:
             return
         try:
-            if not (self._sent and await o.status.delete()):
+            if not ((self._quiet or self.out.sent) and await o.status.delete()):
                 await o.status.edit_text('(empty answer)')
         except TelegramError as e:
             log.warning('ai: status: %s', e)
@@ -881,7 +857,7 @@ class Reply:
 
     async def _tool(self, name: str, args: Mapping[str, object]):
         text = self._status(name.rsplit('__', 1)[-1])
-        if self._chat_id == USER_ID:
+        if self.out.chat_id == USER_ID:
             text += '\n' + truncate_text(json.dumps(args, ensure_ascii=False), STATUS_ARGS)
         self._line = text
         if time.monotonic() - self._last >= STATUS_SECS:
@@ -907,7 +883,7 @@ class Reply:
             f'{self._line}\n\n{preview}' if preview.strip() else self._line, MAX_TEXT_LENGTH
         )
         if (
-            (o := self._origin) is None
+            (o := self.out.origin) is None
             or text == self._shown
             or (now := time.monotonic()) < self._pause
         ):
@@ -982,20 +958,28 @@ def _history(chat_id: int, thread_id: int) -> History | None:
 
 
 @dataclass(frozen=True, slots=True)
-class _Turn:
-    '''The turn that a session runs.'''
+class _Call:
+    '''What a tool call reads of its caller.'''
 
-    reply: Reply
+    out: Outbox
     # The latest message that the chat tools read.
     latest: int
     allows_shell: bool
-    # Whether the turn answers a message of `USER_ID`.
+    # Whether the caller answers a message of `USER_ID`.
     attended: bool
+    # The page, the message of the widget or the message of another bot that
+    # started the caller.
+    source: pages.Source | remote.Wake | int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Turn:
+    '''The turn that a session runs, whose tool calls read `call`.'''
+
+    reply: Reply
+    call: _Call
     # The latest message of `USER_ID` that the turn holds.
     answered: int | None = None
-    # The page, the message of the widget or the message of another bot that
-    # started the turn.
-    source: pages.Source | remote.Wake | int | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1103,7 +1087,7 @@ class Session:
                 summary=self._keep_summary if key[0] == USER_ID else None,
                 agent=key[1] if key[0] == USER_ID else None,
                 after_tool=self._join,
-                shell_running=self._shell,
+                shell_reached=self._shell,
             )
 
         # The options of the session `sid`, which `rewind` moves to.
@@ -1142,7 +1126,9 @@ class Session:
                 fields['ephemeral'] = True
             fields |= _sent(known)
             await self._converse(
-                client, fields, _Turn(reply, latest, shell, attended=True, answered=latest)
+                client,
+                fields,
+                _Turn(reply, _Call(reply.out, latest, shell, attended=True), answered=latest),
             )
             if not ephemeral:
                 db.set_ai_last_message(*self._key, latest)
@@ -1219,9 +1205,8 @@ class Session:
             self._waiting += waiting
             raise
         assert last is not None
-        self._now = dataclasses.replace(
-            turn, latest=max(turn.latest, last), attended=True, answered=last
-        )
+        call = dataclasses.replace(turn.call, latest=max(turn.call.latest, last), attended=True)
+        self._now = dataclasses.replace(turn, call=call, answered=last)
         self._left = UNATTENDED_TURNS
         for w in waiting:
             await w.reply.join()
@@ -1386,7 +1371,9 @@ class Session:
         await self._converse(
             client,
             prompt,
-            _Turn(reply, latest, allows_shell=True, attended=attended, source=source),
+            _Turn(
+                reply, _Call(reply.out, latest, allows_shell=True, attended=attended, source=source)
+            ),
         )
         await reply.finish()
 
@@ -1540,39 +1527,50 @@ class Session:
             await client.disconnect()
 
     def _allows_shell(self) -> bool:
-        return self._now is not None and self._now.allows_shell
+        return self._now is not None and self._now.call.allows_shell
 
-    def _current(self) -> _Turn:
+    def _current(self) -> _Call:
         # The tools run only inside a turn.
         assert self._now is not None
-        return self._now
+        return self._now.call
 
-    def _shell(self, args: Mapping[str, object]) -> AbstractAsyncContextManager[None]:
-        return self._current().reply.shell(args)
+    async def _reached(self, tool: str, args: Mapping[str, object]):
+        '''Waits until every text that Claude wrote before the call of `tool`
+        with `args` went out. A call of a shell command is no call of the CLI,
+        and the texts before its command went out before the command started.'''
+        assert self._now is not None
+        if not tool_socket.FROM_COMMAND.get():
+            await self._now.reply.reach(tool, args)
 
-    def _send(
+    def _shell(self, args: Mapping[str, object]) -> Awaitable[None]:
+        return self._reached(SHELL_TOOL, args)
+
+    async def _send(
         self, args: Mapping[str, object], media: MediaPayload, caption: str | None
-    ) -> Awaitable[Message | None]:
-        return self._current().reply.send(args, media, caption)
+    ) -> Message | None:
+        await self._reached(SEND_TOOL, args)
+        return await self._current().out.send(media, caption)
 
-    def _send_dice(self, args: Mapping[str, object], emoji: str) -> Awaitable[Message | None]:
-        return self._current().reply.send_dice(args, emoji)
+    async def _send_dice(self, args: Mapping[str, object], emoji: str) -> Message | None:
+        await self._reached(SEND_TOOL, args)
+        return await self._current().out.send_dice(emoji)
 
-    def _send_widget(
+    async def _send_widget(
         self,
         args: Mapping[str, object],
         html: str,
         data: str | None,
         caption: str | None,
         on_request: str | None,
-    ) -> Awaitable[Message | None]:
-        return self._current().reply.send_widget(args, html, data, caption, on_request)
+    ) -> Message | None:
+        await self._reached(SEND_TOOL, args)
+        return await self._current().out.send_widget(html, data, caption, on_request)
 
     async def _react(self, message_id: int | None, emoji: str | None):
         '''Reacts as the react tool asks, and passes a reaction to the message of
         another agent to that agent like a text of the tell tool.'''
-        turn = self._current()
-        message_id = turn.reply.target(message_id)
+        call = self._current()
+        message_id = call.out.target(message_id)
         m = recorded(message_id) if self._key[0] == USER_ID else None
         match None if m is None else author(m):
             case int(agent) if agent != self._key[1] and _is_agent(agent):
@@ -1581,15 +1579,15 @@ class Session:
                 pass
             case _:
                 writer = None
-        counts = writer is not None and emoji is not None and not turn.attended
+        counts = writer is not None and emoji is not None and not call.attended
         if counts and not self._left:
             raise ValueError('No turn without a message of the owner is left.')
-        await turn.reply.react(message_id, emoji)
+        await call.out.react(message_id, emoji)
         if not emoji:
             return
         match writer:
             case int():
-                pass_reaction(writer, message_id, self._key[1], emoji, unattended=not turn.attended)
+                pass_reaction(writer, message_id, self._key[1], emoji, unattended=not call.attended)
             case Told():
                 await remote.react(writer, agent_id(self._key[1]), emoji)
             case None:
@@ -1657,7 +1655,8 @@ class Session:
         async def compact(client: ClaudeSDKClient) -> tuple[int, int]:
             before = (await client.get_context_usage())['totalTokens']
             latest = db.last_message_id(*self._key) or 0
-            with self._running(_Turn(reply, latest, allows_shell=False, attended=True)):
+            call = _Call(reply.out, latest, allows_shell=False, attended=True)
+            with self._running(_Turn(reply, call)):
                 result = await self._compact(client, 'command')
             if result is not None:
                 raise RuntimeError(f'not compacted: {result}')
