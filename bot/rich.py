@@ -1,4 +1,7 @@
+import warnings
+
 from telegram import InlineKeyboardMarkup, InputMessageContent, Message, ReplyParameters
+from telegram.warnings import PTBUserWarning
 
 from .app import bot
 
@@ -57,6 +60,11 @@ async def send_rich(
         },
         Message,
     )
+
+
+# PTB warns that `Bot.edit_message_text` covers each call of `editMessageText`
+# through `do_api_request`, which `edit_rich` makes for `rich_message`.
+warnings.filterwarnings('ignore', r"Please use 'Bot\.editMessageText'", PTBUserWarning)
 
 
 async def edit_rich(

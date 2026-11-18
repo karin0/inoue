@@ -1,3 +1,6 @@
+import asyncio
+import sys
+
 from bot import rich_text
 
 RICH = {
@@ -56,3 +59,30 @@ def test_the_text_of_a_rich_message_joins_its_pieces_and_gives_each_block_a_line
         "Plan\nPay the rent a^2🙂Done\nboxes\ntape\nDay Task\nMon pack\nprint('hi')\n\n"
         'More\nlater\nYes'
     )
+
+
+# pytest restores the warning filters after it imports a test module, which
+# drops the filter that `bot.rich` adds, so the edit runs in a new interpreter.
+EDIT = '''
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+from telegram import Bot
+
+import bot.rich
+
+
+async def edit():
+    with patch.object(Bot, '_post', AsyncMock(return_value=True)):
+        await Bot('1:test').do_api_request('editMessageText', {'rich_message': {}})
+
+
+asyncio.run(edit())
+'''
+
+
+async def test_an_edit_through_do_api_request_raises_no_warning():
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, '-W', 'error::UserWarning', '-c', EDIT
+    )
+    assert await asyncio.wait_for(child.wait(), 60) == 0
