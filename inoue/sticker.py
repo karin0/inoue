@@ -46,7 +46,6 @@ REMBG = 'rembg'
 def to_webp(src: str, rembg: bool) -> bytes:
     img = Image.open(src)
     log.info('to_webp: %s, %d x %d', img.format, *img.size)
-    img.thumbnail((STICKER_SIDE, STICKER_SIDE), Image.Resampling.LANCZOS)
     if img.mode not in ('RGBA', 'RGB', 'P'):
         img = img.convert('RGBA')
 
@@ -55,7 +54,9 @@ def to_webp(src: str, rembg: bool) -> bytes:
         from rembg import remove
 
         img = cast(Image.Image, remove(img))
+        img = img.crop(img.getchannel('A').getbbox())
 
+    img.thumbnail((STICKER_SIDE, STICKER_SIDE), Image.Resampling.LANCZOS)
     buf = BytesIO()
     img.save(buf, 'webp', lossless=True)
     return buf.getvalue()

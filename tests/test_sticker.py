@@ -1,5 +1,8 @@
 import gzip
+import sys
 
+from io import BytesIO
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,6 +14,39 @@ from tests.fakes import tgs
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def _cutout(keep: tuple[float, float, float, float] | None):
+    '''A `rembg` whose `remove` keeps the fraction `keep` of the image, as
+    (left, upper, right, lower), and clears the rest.'''
+
+    def remove(img: Image.Image) -> Image.Image:
+        out = Image.new('RGBA', img.size)
+        if keep is not None:
+            w, h = img.size
+            box = (int(keep[0] * w), int(keep[1] * h), int(keep[2] * w), int(keep[3] * h))
+            out.paste(img.convert('RGBA').crop(box), box)
+        return out
+
+    module = ModuleType('rembg')
+    vars(module)['remove'] = remove
+    return module
+
+
+@pytest.mark.parametrize(('keep', 'size'), [((0.2, 0.4, 0.8, 0.6), (512, 171)), (None, (512, 512))])
+def test_rembg_crops_the_transparent_border_before_the_sticker_is_scaled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keep: tuple[float, float, float, float] | None,
+    size: tuple[int, int],
+):
+    monkeypatch.setitem(sys.modules, 'rembg', _cutout(keep))
+    path = tmp_path / 'a.png'
+    Image.new('RGB', (1000, 1000), 'red').save(path)
+    with Image.open(BytesIO(sticker.to_webp(str(path), rembg=True))) as im:
+        assert im.size == size
+        if keep is not None:
+            assert im.convert('RGBA').getchannel('A').getbbox() == (0, 0, *size)
 
 
 async def test_an_animated_sticker_becomes_a_gif_that_keeps_its_timing(tmp_path: Path):
