@@ -139,14 +139,23 @@ async def test_skip_mark_leaves_the_message_alone(convert: AsyncMock, rs: FakeRe
     assert rs.replies == []
 
 
-@pytest.mark.parametrize(('text', 'rembg'), [('', False), ('rembg', True), ('what is this', False)])
+@pytest.mark.parametrize(
+    ('text', 'rembg', 'fill'),
+    [
+        ('', False, False),
+        ('rembg', True, False),
+        ('512', False, True),
+        ('512 rembg', True, True),
+        ('what is this', False, False),
+    ],
+)
 async def test_photo_converts_whatever_its_caption_says(
-    make_sticker: AsyncMock, text: str, rembg: bool
+    make_sticker: AsyncMock, text: str, rembg: bool, fill: bool
 ):
     rs = _private(text)
     photo = rs.get_message().photo = (MagicMock(name='photo', width=512, height=512),)
     await handle_msg(rs)
-    assert request_of(make_sticker) == StickerRequest(photo[0], rembg)
+    assert request_of(make_sticker) == StickerRequest(photo[0], rembg, fill)
 
 
 async def test_animation_converts_into_a_sticker(convert: AsyncMock, make_sticker: AsyncMock):
@@ -156,16 +165,19 @@ async def test_animation_converts_into_a_sticker(convert: AsyncMock, make_sticke
     msg.document = MagicMock(name='document', mime_type='video/mp4')
     await handle_msg(rs)
     convert.assert_not_called()
-    assert request_of(make_sticker) == StickerRequest(msg.animation, rembg=False)
+    assert request_of(make_sticker) == StickerRequest(msg.animation, rembg=False, fill=False)
 
 
-@pytest.mark.parametrize(('text', 'rembg'), [('', False), ('rembg', True)])
+@pytest.mark.parametrize(
+    ('text', 'rembg', 'fill'),
+    [('', False, False), ('rembg', True, False), ('rembg 512', True, True)],
+)
 async def test_reply_to_photo_converts_it_without_other_words(
-    make_sticker: AsyncMock, text: str, rembg: bool
+    make_sticker: AsyncMock, text: str, rembg: bool, fill: bool
 ):
     replied = _photo()
     await handle_msg(reply_to(text, replied))
-    assert request_of(make_sticker) == StickerRequest(replied.photo[0], rembg)
+    assert request_of(make_sticker) == StickerRequest(replied.photo[0], rembg, fill)
 
 
 async def test_reply_to_photo_that_chats_leaves_it_alone(

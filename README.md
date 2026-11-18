@@ -93,7 +93,7 @@ marks.
 | `/def` | defines, deletes or lists custom commands | |
 | `/yt`, `/yta`, `/ytn` | download a video from a link, as a video, as audio or as a video note, and show the status of the download unless `s` follows the link | yes |
 | `/voice` | converts media or a link to a voice message | yes |
-| `/sticker` | converts between images and stickers | yes |
+| `/sticker` | converts between images and stickers, removes the background of an image after `rembg`, and scales a small image up to the side of 512 px that a sticker set needs after `512` | yes |
 | `/merge` | merges media messages into an album | yes |
 | `/save`, `/playlist` | save the replied media to the playlist, and list the saved media | |
 | `/play` | plays a saved media, or a random one | yes |
@@ -120,7 +120,7 @@ with. `/ai` turns the answering on or off for the current chat or topic.
 
 Commands keep their usual handling, and so does a guest message that asks for a
 conversion with a bare mention, a URL alone or followed by `q`, `s` or `voice`, the
-parameters of a voice conversion, or `rembg`. An edit of a message starts no
+parameters of a voice conversion, or the words `rembg` and `512` of `/sticker`. An edit of a message starts no
 turn.
 
 In the private chat, a message that arrives while a turn runs joins that turn

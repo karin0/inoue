@@ -43,10 +43,28 @@ def test_rembg_crops_the_transparent_border_before_the_sticker_is_scaled(
     monkeypatch.setitem(sys.modules, 'rembg', _cutout(keep))
     path = tmp_path / 'a.png'
     Image.new('RGB', (1000, 1000), 'red').save(path)
-    with Image.open(BytesIO(sticker.to_webp(str(path), rembg=True))) as im:
+    with Image.open(BytesIO(sticker.to_webp(str(path), rembg=True, fill=False))) as im:
         assert im.size == size
         if keep is not None:
             assert im.convert('RGBA').getchannel('A').getbbox() == (0, 0, *size)
+
+
+@pytest.mark.parametrize(
+    ('source', 'fill', 'size'),
+    [
+        ((1000, 400), False, (512, 205)),
+        ((100, 40), False, (100, 40)),
+        ((1000, 400), True, (512, 205)),
+        ((100, 40), True, (512, 205)),
+    ],
+)
+def test_only_fill_scales_a_small_static_sticker_up_to_512_px(
+    tmp_path: Path, source: tuple[int, int], fill: bool, size: tuple[int, int]
+):
+    path = tmp_path / 'a.png'
+    Image.new('RGB', source, 'red').save(path)
+    with Image.open(BytesIO(sticker.to_webp(str(path), rembg=False, fill=fill))) as im:
+        assert im.size == size
 
 
 async def test_an_animated_sticker_becomes_a_gif_that_keeps_its_timing(tmp_path: Path):

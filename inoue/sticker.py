@@ -3,14 +3,14 @@ import gzip
 import os
 import tempfile
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import cast
 
 from pathvalidate import sanitize_filename
-from PIL import Image
+from PIL import Image, ImageOps
 from rlottie_python.rlottie_wrapper import LottieAnimation
 from telegram import Animation, Document, Message, PhotoSize, Sticker
 from telegram.constants import ChatAction
@@ -41,9 +41,13 @@ WEBM_ARGS = (
 
 
 REMBG = 'rembg'
+# Scales a static sticker up to a side of 512 px, which a sticker set needs, and
+# which blurs a small image.
+FILL = '512'
+STICKER_WORDS = frozenset((REMBG, FILL))
 
 
-def to_webp(src: str, rembg: bool) -> bytes:
+def to_webp(src: str, rembg: bool, fill: bool) -> bytes:
     img = Image.open(src)
     log.info('to_webp: %s, %d x %d', img.format, *img.size)
     if img.mode not in ('RGBA', 'RGB', 'P'):
@@ -56,7 +60,11 @@ def to_webp(src: str, rembg: bool) -> bytes:
         img = cast(Image.Image, remove(img))
         img = img.crop(img.getchannel('A').getbbox())
 
-    img.thumbnail((STICKER_SIDE, STICKER_SIDE), Image.Resampling.LANCZOS)
+    box = (STICKER_SIDE, STICKER_SIDE)
+    if fill:
+        img = ImageOps.contain(img, box, Image.Resampling.LANCZOS)
+    else:
+        img.thumbnail(box, Image.Resampling.LANCZOS)
     buf = BytesIO()
     img.save(buf, 'webp', lossless=True)
     return buf.getvalue()
@@ -232,6 +240,11 @@ def _ext(doc: Document) -> str:
 class StickerRequest:
     media: StickerMedia
     rembg: bool
+    fill: bool
+
+    @staticmethod
+    def of(media: StickerMedia, words: Collection[str]) -> StickerRequest:
+        return StickerRequest(media, REMBG in words, FILL in words)
 
 
 async def make_sticker(rs: Responder, req: StickerRequest):
@@ -262,7 +275,7 @@ async def _make_sticker(rs: Responder, req: StickerRequest):
         case PhotoSize():
             with rs.keep_chat_action(ChatAction.CHOOSE_STICKER):
                 path = await download(media, '.jpg')
-                await send(rs, asyncio.to_thread(to_webp, path, req.rembg), None, '.webp')
+                await send(rs, asyncio.to_thread(to_webp, path, req.rembg, req.fill), None, '.webp')
         case Animation():
             with rs.keep_chat_action(ChatAction.UPLOAD_VIDEO):
                 path = await download(media, '.mp4')
@@ -275,7 +288,10 @@ async def _make_sticker(rs: Responder, req: StickerRequest):
             with rs.keep_chat_action(ChatAction.CHOOSE_STICKER):
                 path = await download(media, _ext(media))
                 await send(
-                    rs, asyncio.to_thread(to_webp, path, req.rembg), media.file_name, '.webp'
+                    rs,
+                    asyncio.to_thread(to_webp, path, req.rembg, req.fill),
+                    media.file_name,
+                    '.webp',
                 )
 
 
@@ -286,4 +302,4 @@ async def handle_sticker(rs: Responder, arg: MessageArg):
         return await rs.reply_cached(
             'Send or reply to a photo/animation to convert it into a sticker.'
         )
-    await make_sticker(rs, StickerRequest(media, REMBG in arg.split()))
+    await make_sticker(rs, StickerRequest.of(media, arg.split()))

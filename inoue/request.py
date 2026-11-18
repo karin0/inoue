@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from .sticker import REMBG, StickerRequest, sticker_media
+from .sticker import STICKER_WORDS, StickerRequest, sticker_media
 from .voice import VoiceRequest, voice_media
 from .voice_args import VoiceArgs, parse_voice_args
 from .ytdlp import SILENT, VideoRequest, extract_url
@@ -36,22 +36,22 @@ def classify(msg: Message, text: str, *, chatting: bool) -> Request | None:
     text that asks for nothing to Claude.'''
     args = parse_voice_args(text)
     words = text.split()
-    rembg = all(word == REMBG for word in words)
+    sticker = STICKER_WORDS.issuperset(words)
     if (source := voice_media(msg)) is not None:
         if args is None and chatting:
             return None
         return VoiceRequest(source, VoiceArgs() if args is None else args)
     if (media := sticker_media(msg)) is not None:
-        if not rembg and chatting:
+        if not sticker and chatting:
             return None
-        return StickerRequest(media, REMBG in words)
+        return StickerRequest.of(media, words)
     if (link := classify_link(text)) is not None:
         return link
     if (replied := msg.reply_to_message) is not None:
         if (source := voice_media(replied)) is not None and args is not None:
             return VoiceRequest(source, args)
-        if (media := sticker_media(replied)) is not None and rembg:
-            return StickerRequest(media, REMBG in words)
+        if (media := sticker_media(replied)) is not None and sticker:
+            return StickerRequest.of(media, words)
     return None
 
 
