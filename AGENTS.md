@@ -45,7 +45,11 @@ holds one render's execution state and trust level, `render_context.py` holds
 the variable mapping and the `pm.` store, `render_bridge.py` is the language's
 standard library, and `render_lib.py` provides promises and background tasks.
 Its Claude half is the subpackage `inoue/ai/`, and the rest of `inoue/` uses
-only the names that `inoue/ai/__init__.py` exports.
+only the names that `inoue/ai/__init__.py` exports. A new feature belongs in
+`inoue/`, where it reaches every entry of `bot/` and the `exec` of documents.
+`bot/` keeps importing nothing from `inoue` so that it can become a package of
+its own once a second program needs the Telegram layer, and until then every
+feature shares the process and the dependencies of inoue.
 
 ## Checks
 
