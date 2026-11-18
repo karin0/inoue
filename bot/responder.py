@@ -23,10 +23,6 @@ if TYPE_CHECKING:
     from .message_responder import InlineMessageEditHandle, MessageEditHandle
     from .payload import MediaPayload, MediaPayloadWithInput
 
-# A responder is a wrapped `Message` that enforces an edit-after-reply pattern.
-# It takes care of default reply parameters, media payload, inline message adaptation,
-# text capturing, caching for in-place editing (opt-in), and so on.
-
 type ReplyMarkup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 # The responder that captures replies and its buffer. A task inherits them from
