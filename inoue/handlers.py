@@ -12,7 +12,16 @@ from telegram import (
 )
 from telegram.constants import ChatType, MessageEntityType
 
-from bot import CallbackData, Responder, VoicePayload, bot, callback_query, shorten
+from bot import (
+    CallbackData,
+    Responder,
+    VoicePayload,
+    bot,
+    callback_query,
+    dispatch_callback,
+    get_route,
+    shorten,
+)
 
 from .ai import CWD as AI_CWD
 from .ai import handle_ai, is_answer, joins_album, thread
@@ -79,8 +88,8 @@ async def handle_msg(rs: Responder, direct: bool = True):
     # Reroute if the text starts with a command.
     # This allows commands to be sent as any styled text (pre/quote), rather than
     # a canonical BOT_COMMAND entity.
-    if (coro := rs.dispatch_command()) is not None:
-        return await coro
+    if (route := get_route(rs)) is not None:
+        return await route(rs)
 
     # Check if this session is in merge mode and handle the media message
     if (coro := check_merge(msg)) is not None:
@@ -261,7 +270,7 @@ async def handle_callback_query(rs: Responder | None, query: CallbackQuery):
         return await query.answer()
 
     try:
-        if rs is not None and (coro := rs.dispatch_callback_query(data)) is not None:
+        if rs is not None and (coro := dispatch_callback(rs, data)) is not None:
             return await coro
         log.warning('Bad callback query: %s, %s', data, rs)
     except Exception:

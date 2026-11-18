@@ -164,6 +164,10 @@ type Decorator[**P, T] = Callable[[Handler[P, T]], Decorated[P, T]]
 commands: dict[str, Route] = {}
 
 
+def get_route(rs: Responder) -> Route | None:
+    return commands.get(rs.get_cmd())
+
+
 @overload
 def command[**P, T](func: Handler[P, T], /, *, public: bool = False) -> Decorated[P, T]: ...
 

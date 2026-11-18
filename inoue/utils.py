@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from bot import Responder, bot
+from bot import Responder, bot, get_route
 
 from .env import CHAN_ID
 from .log import log
@@ -28,7 +28,7 @@ async def reroute_cmd(rs: Responder, text: str) -> Sequence[tuple[str, str | Non
     old_text = rs.get_text()
     rs.set_text(text)
     try:
-        if (callback := rs.get_route()) is not None:
+        if (callback := get_route(rs)) is not None:
             buf = []
             with rs.capture(buf):
                 await callback(rs)

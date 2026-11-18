@@ -14,7 +14,7 @@ from telegram import (
 )
 from telegram.constants import BotCommandLimit
 
-from bot import MessageArg, Responder, command, commands, escape
+from bot import MessageArg, Responder, command, commands, dispatch_start, escape, get_route
 from bot.text import shorten
 
 from .ai import agents
@@ -73,7 +73,7 @@ def dispatch_cmd(rs: Responder, depth: int = 0) -> Awaitable:
             return dispatch_cmd(rs, depth + 1)
         raise RuntimeError(f'Bad command expansion: {expanded}')
 
-    if handler := rs.get_route():
+    if handler := get_route(rs):
         return handler(rs)
 
     return handle_cmd(rs, rs.get_text()[1:])
@@ -159,7 +159,7 @@ async def handle_greet(rs: Responder, bot: Bot):
 @command
 def handle_start(rs: Responder):
     '''Shows the help'''
-    if (coro := rs.dispatch_start()) is not None:
+    if (coro := dispatch_start(rs, rs.get_arg())) is not None:
         return coro
 
     return handle_help(rs)

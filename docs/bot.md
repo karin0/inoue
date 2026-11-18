@@ -11,8 +11,9 @@ output goes. `EditHandle` is the position in that output being written.
 `MediaPayload` is what the output is made of and where its bytes currently live.
 
 A `Responder` is this project's file descriptor. `get_text` and `set_text` read
-and rewrite argv, `reply` writes stdout, `capture` redirects it and `get_route`
-is exec, which is all `reroute_cmd` needs to run a command from a document.
+and rewrite argv, `reply` writes stdout and `capture` redirects it, so
+`reroute_cmd` runs a command from a document by rewriting the text and calling
+the route that `get_route` of `bot/dispatch.py` finds for it under `capture`.
 
 ## Output mechanisms
 

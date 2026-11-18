@@ -7,6 +7,9 @@ from .dispatch import (
     callback_query,
     command,
     commands,
+    dispatch_callback,
+    dispatch_start,
+    get_route,
     start,
 )
 from .env import Driver, MemoryDriver, log, register
@@ -69,4 +72,7 @@ __all__ = [
     'callback_query',
     'start',
     'commands',
+    'get_route',
+    'dispatch_callback',
+    'dispatch_start',
 ]

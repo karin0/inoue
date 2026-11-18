@@ -20,7 +20,6 @@ from .tasks import create_task
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator
 
-    from .dispatch import Route
     from .message_responder import InlineMessageEditHandle, MessageEditHandle
     from .payload import MediaPayload, MediaPayloadWithInput
 
@@ -204,26 +203,6 @@ class Responder(Protocol):
         replied = msg.reply_to_message if (msg := self.get_message()) is not None else None
         t = replied is not None and (replied.text or replied.caption) or ''
         return f'{s}{sep}{t}' if s and t else (s or t)
-
-    def get_route(self) -> Route | None:
-        from .dispatch import commands
-
-        if cmd := self.get_cmd():
-            return commands.get(cmd)
-
-    def dispatch_command(self) -> Awaitable | None:
-        if (route := self.get_route()) is not None:
-            return route(self)
-
-    def dispatch_callback_query(self, data: str) -> Awaitable | None:
-        from .dispatch import dispatch_callback
-
-        return dispatch_callback(self, data)
-
-    def dispatch_start(self) -> Awaitable | None:
-        from .dispatch import dispatch_start
-
-        return dispatch_start(self, self.get_arg())
 
     def extract[T](self, extractor: Callable[[Message], T | None]) -> T | None:
         if (msg := self.get_message()) is None:
