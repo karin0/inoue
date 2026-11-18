@@ -13,8 +13,7 @@ one name for the bot, so the name of an agent appears in what Claude reads, as
 the name of the bot in the turns of that agent and as the sender of each message
 that the agent wrote, in the request of that agent for a grant and in `/agents`.
 The agents tool lists the agents whose sessions are open, as `/agents` does,
-though a text and a `notify` also reach an agent whose session has closed. It
-lists no agent of another bot, since a bot cannot ask another for its agents.
+though a text and a `notify` also reach an agent whose session has closed.
 
 ## Turns without a message
 
@@ -60,21 +59,32 @@ The bots exchange private messages. Telegram gives the bot that sent a
 message, so a message proves which bot its agent belongs to, while that bot
 vouches for the id of the agent. Each message carries its HMAC under
 `REMOTE_AGENT_KEY` and the time of its sending, so the token of a bot alone
-sends no text to the agents of the other. The bot posts such a text like a text
-of a local agent, where a second button holds the name that the sender gave
-itself, since the bot cannot ask for it later. Telegram tells a bot nothing
-about the reaction of another bot, so a reaction to such a post also travels as
-a message, in reply to the message of the text, and so does the refusal of a
-text for an agent that the bot lacks, which starts a turn of the sender. Each
-bot counts the turns without a message of `USER_ID` for its own agents, so a
-text costs its sender one turn there and the turn that it starts is one of the
-receiver's.
+sends no message to the agents of the other.
 
-A `notify` of a widget or a page for an agent of another bot travels as a
-message too. The request tool of the turn that it starts replies to that
-message, so the bot of the widget or the page reads which one the request is
-for from its own message, as it reads the text that a reaction is to, and an
-agent of another bot sends requests only in such a turn.
+An agent reaches another bot by calling one of the remote tools of that bot,
+`tell`, `react`, `notify`, `request` and `agents`, as the agent that it is. A
+call reaches none of the tools of a session, such as the shell tool. Each call
+waits for a message with its result, so a text for an agent that the other bot
+lacks fails in the tell tool itself. A call fails when the other bot leaves it
+unanswered for `CALL_SECS`, such as while that bot is stopped, and the other
+bot drops a call sent longer ago, since its caller may have called again.
+
+The bot posts a text of an agent of another bot like a text of a local agent,
+where a second button holds the name that the sender gave itself, since the
+bot cannot ask for it later. Telegram tells a bot nothing about the reaction of
+another bot, so a reaction to such a post travels as a call of `react`, in
+reply to the message of the text. Each bot counts the turns without a message
+of `USER_ID` for its own agents, so a text costs its sender one turn there and
+the turn that it starts is one of the receiver's.
+
+A `notify` of a widget or a page for an agent of another bot travels as a call
+of `notify` by the agent of the widget or the page, which learns in a turn of
+its own when the call fails. The request tool of the turn that the `notify`
+starts calls `request` in reply to the message of that call, so the bot of the
+widget or the page reads which one the request is for from its own message, as
+it reads the text that a reaction is to, and an agent of another bot sends
+requests only in such a turn. The agents tool also lists the open agents of
+each other bot through its `agents`, and leaves out a bot that fails to answer.
 
 ## Grants
 

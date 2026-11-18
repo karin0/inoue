@@ -1,20 +1,17 @@
-'''The agents of the bots in `REMOTE_AGENT_BOTS`, which exchange texts and reactions
-with the agents of this bot through private messages between the bots, and
-share its widgets and pages.
+'''The agents of the bots in `REMOTE_AGENT_BOTS`, which call the remote tools of
+each other's bot through private messages between the bots, so that they
+exchange texts and reactions, list the agents of each bot and share their
+widgets and pages.
 
 Each such message is the hexadecimal HMAC-SHA256 of a JSON object under
-`REMOTE_AGENT_KEY`, a space and the object. The object holds the ids `to` and
-`from` of two agents, each within its own bot, the Unix time `at` of its
-sending, and one of `text`, `reaction`, `undelivered`, `notify`, `request` and
-`requested`. Telegram gives the bot that sent a message, so `from` holds no
-bot, and the key shows that the bot itself wrote the message, which its token
-alone could also send. A reaction and a refusal reply to the message of the
-text that they are about.
-
-A `notify` is a text of the `on_request` of the widget of the message `widget`
-or of the page `page` of its sender. A `request` replies to it with a request
-of its receiver to that `on_request` and an `id`, and a `requested` holds that
-`id` once the `on_request` ran, with the `error` of one that failed.'''
+`REMOTE_AGENT_KEY`, a space and the object, which holds the Unix time `at` of
+its sending. A call holds the id `from` of the calling agent within its bot,
+the `tool`, its `arguments` and an `id`, and its result holds that id as
+`result` with the `text` of the result, or with the `error` of a call that
+failed. Telegram gives the bot that sent a message, so `from` holds no bot, and
+the key shows that the bot itself wrote the message, which its token alone
+could also send. A call that is about an earlier call of the other bot, such as
+a reaction to a text, replies to the message of that call.'''
 
 import asyncio
 import hmac
@@ -34,6 +31,8 @@ from bot import bot
 from inoue.env import MAX_TEXT_LENGTH, REMOTE_AGENT_BOTS, REMOTE_AGENT_KEY
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from telegram import Message
 
 # The key of the callback data of the buttons under a text of another agent.
@@ -45,9 +44,11 @@ _TOLD = re.compile(r'([^@]+)@(\d+):(\d+)')
 # A reply quotes the message that it answers, so the token of a bot reads the
 # signed messages of the other, and sends one again only within this time.
 SKEW_SECS = 10
-# How long a request waits for its `requested`.
-REQUESTED_SECS = 60
-# How much of the error of a request its `requested` holds.
+# How long a call waits for its result. A bot drops a message sent longer ago,
+# such as one that waited for the bot to start, since its caller stopped
+# waiting and may call again.
+CALL_SECS = 60
+# How much of the error of a call its result holds.
 ERROR_CHARS = 1000
 
 
@@ -140,11 +141,12 @@ class Peer:
     agent: str
     # The name that the agent gave itself, and the message of its text in the
     # chat with its bot. The note of a task with neither this message nor a
-    # reaction is a text that the bot refused.
+    # reaction is a `notify` for the agent that failed with `error`.
     name: str | None = None
     message_id: int | None = None
     # The text of this bot that a reaction is to.
     text: str | None = None
+    error: str | None = None
 
     def dump(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -164,8 +166,11 @@ def read(m: Message) -> object:
     if not hmac.compare_digest(mac.encode(), _mac(body).encode()):
         raise ValueError('bad signature')
     letter = json.loads(body)
+    sent = m.date.timestamp()
     match letter:
-        case {'at': int(at)} if abs(m.date.timestamp() - at) <= SKEW_SECS:
+        case {'at': int(at)} if abs(sent - at) <= SKEW_SECS:
+            if time() - sent > CALL_SECS:
+                raise ValueError('stale')
             return letter
         case _:
             raise ValueError('bad time')
@@ -174,94 +179,83 @@ def read(m: Message) -> object:
 @dataclass(frozen=True, slots=True)
 class Wake:
     '''The message `message_id` of the chat with the bot of the agent `by`,
-    which holds a `notify` of a widget or a page of that agent.'''
+    which holds a call of `notify` for a widget or a page of that agent.'''
 
     by: Remote
     message_id: int
 
 
-# The requests that wait for their `requested`, by their ids.
-_requests: dict[str, asyncio.Future[str | None]] = {}
+# The results that the calls wait for, by the ids of the calls, each as the
+# text and whether the call failed.
+_calls: dict[str, asyncio.Future[tuple[str, bool]]] = {}
 
 
-async def _send(to: Remote, fields: dict[str, object], reply_to: int | None = None):
-    body = json.dumps({'to': to.agent, 'at': int(time()), **fields}, ensure_ascii=False)
+async def _send(to: int, fields: Mapping[str, object], reply_to: int | None = None):
+    body = json.dumps({'at': int(time()), **fields}, ensure_ascii=False)
     text = f'{_mac(body)} {body}'
     if (over := len(text) - MAX_TEXT_LENGTH) > 0:
         raise ValueError(f'The text is {over} characters too long.')
     try:
         await bot.send_message(
-            to.bot,
-            text,
-            reply_parameters=None if reply_to is None else ReplyParameters(reply_to),
+            to, text, reply_parameters=None if reply_to is None else ReplyParameters(reply_to)
         )
     except (BadRequest, Forbidden) as e:
-        raise ValueError(f'Telegram refused the message to agent {to.id}: {e}') from e
+        raise ValueError(f'Telegram refused the message to the bot {_name(to)}: {e}') from e
 
 
-async def tell(to: Remote, by: str, name: str | None, text: str):
-    fields: dict[str, object] = {'from': by, 'text': text}
-    if name is not None:
-        fields['name'] = name
-    await _send(to, fields)
+def _name(bot_id: int) -> str:
+    return f'@{bots[bot_id].username}'
 
 
-async def react(to: Told, by: str, emoji: str):
-    '''Passes the reaction `emoji` of the agent `by` to the text `to`.'''
-    await _send(to.by, {'from': by, 'reaction': emoji}, to.message_id)
-
-
-async def refuse(to: Remote, by: str, message_id: int):
-    '''Tells the agent `to` that this bot has no agent `by` for its text
-    `message_id`.'''
-    await _send(to, {'from': by, 'undelivered': True}, message_id)
-
-
-async def wake(to: Remote, by: str, text: str, target: int | str):
-    '''Passes the agent `to` the `notify` text of the widget of the message
-    `target`, or of the page `target`, of the agent `by`.'''
-    kind = 'widget' if isinstance(target, int) else 'page'
-    await _send(to, {'from': by, 'notify': text, kind: target})
-
-
-async def request(to: Wake, by: str, query: object):
-    '''Sends the request `query` of the agent `by` to the `on_request` of the
-    widget or the page of `to`, and waits until it ran.'''
-    # Telegram gives the id of the message of the request only once it is
-    # sent, when its `requested` may have come.
+async def call(
+    to: int,
+    by: str,
+    tool: str,
+    arguments: Mapping[str, object],
+    reply_to: int | None = None,
+) -> str:
+    '''Calls the remote tool `tool` of the bot `to` with `arguments` as the agent
+    `by` of this bot, in reply to the message `reply_to` of that bot, and
+    returns the text of the result.'''
+    # Telegram gives the id of the message of the call only once it is sent,
+    # when its result may have come.
     id = secrets.token_hex(8)
-    requested = _requests[id] = asyncio.get_running_loop().create_future()
+    result = _calls[id] = asyncio.get_running_loop().create_future()
     try:
-        await _send(to.by, {'from': by, 'request': query, 'id': id}, to.message_id)
-        async with asyncio.timeout(REQUESTED_SECS):
-            error = await requested
+        await _send(to, {'from': by, 'tool': tool, 'arguments': arguments, 'id': id}, reply_to)
+        async with asyncio.timeout(CALL_SECS):
+            text, failed = await result
     except TimeoutError:
         raise ValueError(
-            f'The bot of agent {to.by.id} did not answer within {REQUESTED_SECS} seconds.'
+            f'The bot {_name(to)} did not answer within {CALL_SECS} seconds.'
         ) from None
     finally:
-        del _requests[id]
-    if error is not None:
-        raise ValueError(error)
+        del _calls[id]
+    if failed:
+        raise ValueError(text)
+    return text
 
 
-async def answer(to: Remote, by: str, id: str, error: str | None):
-    '''Tells the agent `to` that its request `id` to a widget or a page of the
-    agent `by` ran, or failed with `error`.'''
-    fields: dict[str, object] = {'from': by, 'requested': id}
-    if error is not None:
-        fields['error'] = error[:ERROR_CHARS]
-    await _send(to, fields)
+async def answer(to: int, id: str, text: str, *, failed: bool):
+    '''Sends the bot `to` the result of its call `id`, which failed with the
+    error `text` when `failed`.'''
+    if failed:
+        await _send(to, {'result': id, 'error': text[:ERROR_CHARS]})
+        return
+    try:
+        await _send(to, {'result': id, 'text': text})
+    except ValueError as e:
+        await _send(to, {'result': id, 'error': str(e)})
 
 
-def settle(id: str, error: str | None):
-    '''Ends the wait of the request `id` of `request`.'''
-    if (requested := _requests.get(id)) is not None and not requested.done():
-        requested.set_result(error)
+def settle(id: str, text: str, *, failed: bool):
+    '''Ends the wait of the call `id` with its result.'''
+    if (result := _calls.get(id)) is not None and not result.done():
+        result.set_result((text, failed))
 
 
 def _quoted(m: Message) -> object:
-    '''The JSON of the message of this bot that `m` replies to.'''
+    '''The arguments and the caller of the call of this bot that `m` replies to.'''
     if (
         (r := m.reply_to_message) is None
         or (u := r.from_user) is None
@@ -275,29 +269,26 @@ def _quoted(m: Message) -> object:
         return None
 
 
-def sent(m: Message, by: str) -> str | None:
-    '''The text that the agent `by` of this bot, or a `notify` of its widget or
-    page, sent in the message that `m` replies to.'''
+def sent(m: Message) -> tuple[str, str] | None:
+    '''The agent of this bot that sent the text that `m` replies to, which is a
+    text of the tell tool or a `notify` of a widget or a page of that agent,
+    and the text.'''
     match _quoted(m):
-        case {'from': str(agent), 'text': str(text)} | {
-            'from': str(agent),
-            'notify': str(text),
-        } if agent == by:
-            return text
+        case {'from': str(agent), 'tool': 'tell' | 'notify', 'arguments': {'text': str(text)}}:
+            return agent, text
         case _:
             return None
 
 
-def woken(m: Message, agent: str) -> tuple[str, int | str] | None:
-    '''The agent of this bot, and its widget or page as `wake` takes it, whose
-    `notify` for `agent` the message `m` replies to.'''
+def woken(m: Message, agent: str) -> int | str | None:
+    '''The widget or the page of this bot, as `notify` takes it, whose `notify`
+    for `agent` the message `m` replies to.'''
     match _quoted(m):
-        case {'to': str(to), 'from': str(by), 'notify': str(), 'widget': int(target)} | {
-            'to': str(to),
-            'from': str(by),
-            'notify': str(),
-            'page': str(target),
+        case {
+            'tool': 'notify',
+            'arguments': {'agent': str(to), 'widget': int(target)}
+            | {'agent': str(to), 'page': str(target)},
         } if to == agent:
-            return by, target
+            return target
         case _:
             return None

@@ -1,5 +1,7 @@
 import json
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from inoue.ai import notify, remote
@@ -40,19 +42,55 @@ def test_another_notify_is_invalid(value: object):
         notify.texts(value, OWNER)
 
 
-async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes():
+async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes(
+    monkeypatch: pytest.MonkeyPatch,
+):
     db.set_ai_agent_name(USER_ID, SOUTH, 'South')
-    tool = agents_tool(lambda: [SOUTH, EAST])
+    remote_agents = json.dumps([{'id': 'far', 'name': 'Far'}, {'id': 'near'}])
+    monkeypatch.setattr(remote, 'call', call := AsyncMock(return_value=remote_agents))
+    tool = agents_tool(OWNER, lambda: [SOUTH, EAST])
     listed = json.loads((await tool.handler({}))['content'][0]['text'])
     # An agent without a name has none here.
-    assert listed == [{'id': 'east'}, {'id': 'topic-32', 'name': 'South'}]
+    assert listed == [
+        {'id': 'east'},
+        {'id': 'topic-32', 'name': 'South'},
+        {'id': 'far@Other_Bot', 'name': 'Far'},
+        {'id': 'near@Other_Bot'},
+    ]
+    call.assert_awaited_once_with(900, 'topic-3', 'agents', {})
     ids = [a['id'] for a in listed]
     assert len(notify.texts(dict.fromkeys(ids, 'a'), OWNER)) == len(ids)
 
 
+@pytest.mark.parametrize(
+    ('found', 'listed'),
+    [
+        (ValueError('The bot @Other_Bot did not answer within 60 seconds.'), []),
+        ('{"id": "far"}', []),
+        ('not json', []),
+        (
+            '[{"id": "far", "role": "x"}, {"id": 1}, {"id": "near", "name": 2}, {"id": "ok"}]',
+            ['ok'],
+        ),
+    ],
+)
+async def test_the_agents_tool_leaves_out_and_logs_what_another_bot_fails_to_give(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    found: str | ValueError,
+    listed: list[str],
+):
+    monkeypatch.setattr(remote, 'call', AsyncMock(side_effect=[found]))
+    tool = agents_tool(OWNER, list)
+    result = json.loads((await tool.handler({}))['content'][0]['text'])
+    assert [a['id'] for a in result] == [f'{a}@Other_Bot' for a in listed]
+    assert caplog.records
+    assert {r.levelname for r in caplog.records} == {'WARNING'}
+
+
 async def test_the_agents_tool_takes_no_arguments():
     with pytest.raises(ValueError, match='The tool takes no arguments'):
-        await strict(agents_tool(list)).handler({'a': 1})
+        await strict(agents_tool(OWNER, list)).handler({'a': 1})
 
 
 def test_a_request_of_an_agent_tells_its_id():

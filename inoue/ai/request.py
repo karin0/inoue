@@ -81,7 +81,13 @@ def request_tool(
         elif (target := _target(message_id, thread_id)) is None:
             return error(f'Message {message_id} has no widget and links no page.')
         if isinstance(target, Wake):
-            await remote.request(target, agent_id(thread_id), args['request'])
+            await remote.call(
+                target.by.bot,
+                agent_id(thread_id),
+                'request',
+                {'request': args['request']},
+                target.message_id,
+            )
         else:
             await send(target, args['request'], thread_id, turn, tools)
         log.info('request: %s', args)

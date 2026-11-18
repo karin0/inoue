@@ -44,7 +44,9 @@ The agents of two bots reach each other when each bot lists the other in
 `REMOTE_AGENT_BOTS` and both hold the same `REMOTE_AGENT_KEY`, and when
 BotFather has Bot to Bot Communication Mode on and Restrict Bot Usage off for
 both. An agent of another bot has the id `<agent>@<username>`, which the tell
-tool takes like the id of a local agent.
+tool takes like the id of a local agent, and the agents tool lists the agents of
+every such bot. Be aware that a text or a request for an agent of another bot
+fails while that bot is stopped.
 
 ## The directory of a session
 

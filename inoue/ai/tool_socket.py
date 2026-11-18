@@ -43,10 +43,11 @@ def _shown(result: dict[str, Any] | None) -> str:
     return f' failed: {text}' if result['isError'] else f': {text}'
 
 
-async def _call(server: Server[Any], name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+async def call(server: Server[Any], name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    '''Calls the tool `name` of `server` with `arguments`, and returns the result
+    as the MCP gives it.'''
     # The client reaches the tool through the server like Claude Code, so the
     # server checks the arguments and turns an exception into an error result.
-    FROM_COMMAND.set(True)
     async with Client(server) as client:
         result = await client.call_tool(name, arguments)
     content = [
@@ -65,19 +66,20 @@ async def _serve(
     closes the connection, and describes the call to `called`.'''
     request = json.loads(await reader.readline())
     name, arguments = request['tool'], request['arguments']
-    call = asyncio.create_task(_call(server, name, arguments))
+    FROM_COMMAND.set(True)
+    called_tool = asyncio.create_task(call(server, name, arguments))
     closed = asyncio.create_task(reader.read())
     result = None
     try:
-        await asyncio.wait((call, closed), return_when=asyncio.FIRST_COMPLETED)
-        if call.done():
-            result = call.result()
+        await asyncio.wait((called_tool, closed), return_when=asyncio.FIRST_COMPLETED)
+        if called_tool.done():
+            result = called_tool.result()
             writer.write(json.dumps(result).encode() + b'\n')
             await writer.drain()
     finally:
-        call.cancel()
+        called_tool.cancel()
         closed.cancel()
-        await asyncio.gather(call, closed, return_exceptions=True)
+        await asyncio.gather(called_tool, closed, return_exceptions=True)
         writer.close()
         shown = _cut(json.dumps(arguments, ensure_ascii=False))
         called(f'[{COMMAND} {name} {shown}{_shown(result)}]')
