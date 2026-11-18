@@ -5,20 +5,20 @@ import asyncio
 import json
 import re
 
-from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
-from claude_agent_sdk import HookMatcher, tool
+from claude_agent_sdk import tool
 
 from . import shell
-from .chat_tools import SERVER, Fields, ToolResult
+from .chat_tools import Fields, ToolResult
+from .known import transcript_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
-    from claude_agent_sdk import HookContext, HookInput, HookJSONOutput, SdkMcpTool
+    from claude_agent_sdk import SdkMcpTool
 
-TOOL = f'mcp__{SERVER}__transcript'
 MATCH_LIMIT = 20
 CONTEXT_LIMIT = 10
 # The characters of an entry that a result shows, around the first match in it.
@@ -86,8 +86,11 @@ def _cut(text: str, at: int) -> str:
 def search(path: Path, pattern: re.Pattern[str], context: int) -> list[Fields]:
     '''The entries that match `pattern`, each with `context` entries on either
     side, in their order, where `n` numbers every entry of the transcript.'''
-    with open(path, encoding='utf-8') as f:
-        entries = [b for line in f for b in _blocks(json.loads(line))]
+    try:
+        with open(path, encoding='utf-8') as f:
+            entries = [b for line in f for b in _blocks(json.loads(line))]
+    except FileNotFoundError:
+        entries = []
     shown: dict[int, int] = {}
     matches = 0
     for n, (_, text) in enumerate(entries):
@@ -104,48 +107,28 @@ def search(path: Path, pattern: re.Pattern[str], context: int) -> list[Fields]:
     ]
 
 
-class Transcript:
-    '''The transcript of the session `session_id`. The CLI tells a hook the path
-    of the transcript, so a hook records it before the tool runs, or before the
-    shell command that calls the tool. A fork of the session reports the path of
-    its own transcript, which the CLI keeps in the same directory, since every
-    session of a working directory shares one.'''
+def transcript_tool(session_id: str, cwd: str) -> SdkMcpTool[TranscriptArgs]:
+    '''The tool that searches the transcript of the session `session_id` that
+    runs in `cwd`. A copy of the session searches the same transcript.'''
+    path = transcript_path(session_id, cwd)
 
-    __slots__ = ('_name', '_path')
+    @tool(
+        'transcript',
+        "Search this session's transcript, which keeps every prompt, answer, tool call "
+        'and tool result, including what compaction left out of your context, for the '
+        f'regular expression `pattern`. Return the first {MATCH_LIMIT} matching entries, '
+        f'each with `context` entries on either side, 2 by default and at most '
+        f'{CONTEXT_LIMIT}, where `n` numbers the entries and each text shows at most '
+        f'{TEXT_LIMIT} characters around its first match.',
+        TranscriptArgs,
+    )
+    async def transcript(args: TranscriptArgs) -> ToolResult:
+        try:
+            pattern = re.compile(args['pattern'])
+        except re.error as e:
+            raise ValueError(f'Bad pattern: {e}') from None
+        context = max(0, min(args.get('context', 2), CONTEXT_LIMIT))
+        entries = await asyncio.to_thread(search, path, pattern, context)
+        return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
-    def __init__(self, session_id: str):
-        self._name = f'{session_id}.jsonl'
-        self._path: Path | None = None
-
-    def hook(self) -> HookMatcher:
-        async def record(
-            input: HookInput, _tool_use_id: str | None, _context: HookContext
-        ) -> HookJSONOutput:
-            self._path = Path(input['transcript_path']).with_name(self._name)
-            return {}
-
-        return HookMatcher(matcher='|'.join((TOOL, *shell.TOOLS)), hooks=[record])
-
-    def tool(self) -> SdkMcpTool[TranscriptArgs]:
-        @tool(
-            'transcript',
-            "Search this session's transcript, which keeps every prompt, answer, tool call "
-            'and tool result, including what compaction left out of your context, for the '
-            f'regular expression `pattern`. Return the first {MATCH_LIMIT} matching entries, '
-            f'each with `context` entries on either side, 2 by default and at most '
-            f'{CONTEXT_LIMIT}, where `n` numbers the entries and each text shows at most '
-            f'{TEXT_LIMIT} characters around its first match.',
-            TranscriptArgs,
-        )
-        async def transcript(args: TranscriptArgs) -> ToolResult:
-            # The hook ran before this call, or before the shell command that makes it.
-            assert self._path is not None
-            try:
-                pattern = re.compile(args['pattern'])
-            except re.error as e:
-                raise ValueError(f'Bad pattern: {e}') from None
-            context = max(0, min(args.get('context', 2), CONTEXT_LIMIT))
-            entries = await asyncio.to_thread(search, self._path, pattern, context)
-            return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
-
-        return transcript
+    return transcript

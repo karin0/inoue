@@ -50,16 +50,21 @@ def _said(block: Mapping[str, object]) -> str | None:
     return None
 
 
+def transcript_path(session_id: str, cwd: str) -> Path:
+    '''The file where the CLI keeps the transcript of a session that runs in
+    `cwd`, which a session lacks before its first turn.'''
+    home = os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude'
+    return Path(home, 'projects', project_key_for_directory(cwd), f'{session_id}.jsonl')
+
+
 def _added(session_id: str, cwd: str) -> dict[str, list[SessionMessage]]:
     '''The context that the hooks of a session added, as user messages by the id
     of the message that each follows in the transcript.'''
-    home = os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude'
-    path = Path(home, 'projects', project_key_for_directory(cwd), f'{session_id}.jsonl')
     # The entry that each attachment follows, which may be another attachment.
     parents: dict[str, str | None] = {}
     texts: dict[str, list[str]] = {}
     try:
-        with open(path, encoding='utf-8') as f:
+        with open(transcript_path(session_id, cwd), encoding='utf-8') as f:
             for line in f:
                 if '"attachment"' not in line:
                     continue
@@ -69,7 +74,6 @@ def _added(session_id: str, cwd: str) -> dict[str, list[SessionMessage]]:
                         match a:
                             case {'type': 'hook_additional_context', 'content': [*content]}:
                                 texts[id] = content
-    # A session has no transcript before its first turn.
     except FileNotFoundError:
         return {}
     added: dict[str, list[SessionMessage]] = {}

@@ -113,7 +113,7 @@ from .remote import Peer, Remote, Told, remote_of
 from .request import request_tool, send
 from .schedule import Task, quota, report, schedule_tool, tell_tool
 from .send import Deliver, DiceSender, WidgetSender, react_tool, send_tool
-from .transcript import Transcript
+from .transcript import transcript_tool
 from .widgets import answer, edit_tool
 
 if TYPE_CHECKING:
@@ -444,7 +444,6 @@ def _options(
     chat_tools += private
     if react is not None:
         chat_tools.append(react_tool(chat_id, react, agents=agent is not None))
-    transcript = Transcript(session_id)
     agent_ids = None if agent is None else functools.partial(agent_id, agent)
     chat = create_sdk_mcp_server(
         SERVER,
@@ -462,7 +461,7 @@ def _options(
                     widget=widget,
                 ),
                 stickers_tool(history, agent),
-                transcript.tool(),
+                transcript_tool(session_id, cwd),
             )
         ],
     )
@@ -488,7 +487,7 @@ def _options(
     }
     tools = ['WebSearch', 'WebFetch', 'Read', *shell.FILE_TOOLS]
     hooks: dict[HookEvent, list[HookMatcher]] = {
-        'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed), transcript.hook()],
+        'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed)],
         'PreCompact': [_compaction_hook(before_compaction)],
         # The CLI reports a failed tool call as an event of its own.
         'PostToolUse': [HookMatcher(hooks=[after_tool]), calls_hook],

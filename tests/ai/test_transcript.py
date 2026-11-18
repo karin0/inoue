@@ -1,21 +1,19 @@
 import json
-import re
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from inoue.ai import transcript
-from inoue.ai.transcript import Transcript, TranscriptArgs
+from inoue.ai.transcript import TranscriptArgs, transcript_tool
 from tests.fakes import transcript as write
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from claude_agent_sdk import HookContext, HookInput
 
 SID = '00000000-0000-4000-8000-000000000000'
-FORK = '00000000-0000-4000-8000-000000000001'
+NEW = '00000000-0000-4000-8000-000000000001'
 
 
 def entries() -> tuple[tuple[str, object], ...]:
@@ -44,25 +42,17 @@ def entries() -> tuple[tuple[str, object], ...]:
     )
 
 
-async def search(tmp_path: Path, args: TranscriptArgs, reported: str = SID) -> list[dict[str, Any]]:
-    '''Searches the transcript of `SID` from a session whose hook reports the
-    transcript of `reported`.'''
+@pytest.fixture(autouse=True)
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+
+
+async def search(
+    tmp_path: Path, args: TranscriptArgs, session_id: str = SID
+) -> list[dict[str, Any]]:
+    '''Searches the transcript of `session_id`, where `SID` has one.'''
     write(tmp_path, str(tmp_path), SID, *entries())
-    [path] = (tmp_path / 'projects').glob(f'*/{SID}.jsonl')
-    t = Transcript(SID)
-    [hook] = t.hook().hooks
-    await hook(
-        cast(
-            'HookInput',
-            {
-                'hook_event_name': 'PreToolUse',
-                'transcript_path': str(path.with_name(f'{reported}.jsonl')),
-            },
-        ),
-        None,
-        cast('HookContext', {}),
-    )
-    result = await t.tool().handler(args)
+    result = await transcript_tool(session_id, str(tmp_path)).handler(args)
     return json.loads(result['content'][0]['text'])
 
 
@@ -98,9 +88,8 @@ async def test_a_search_reads_the_calls_that_a_shell_command_made(tmp_path: Path
     assert [(e['n'], e['kind']) for e in found] == [(7, 'tool_use')]
 
 
-async def test_a_fork_without_a_transcript_searches_the_one_of_its_session(tmp_path: Path):
-    found = await search(tmp_path, {'pattern': 'continued', 'context': 0}, FORK)
-    assert [(e['n'], e['kind']) for e in found] == [(4, 'summary')]
+async def test_a_session_without_a_transcript_finds_no_entry(tmp_path: Path):
+    assert await search(tmp_path, {'pattern': '.', 'context': 0}, NEW) == []
 
 
 async def test_a_search_stops_at_its_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -112,12 +101,3 @@ async def test_a_search_stops_at_its_limit(tmp_path: Path, monkeypatch: pytest.M
 async def test_a_bad_pattern_says_so(tmp_path: Path):
     with pytest.raises(ValueError, match='Bad pattern'):
         await search(tmp_path, {'pattern': '('})
-
-
-@pytest.mark.parametrize('name', ['mcp__telegram__transcript', 'mcp__host__shell'])
-def test_the_hook_runs_before_the_tool_and_the_shell_command_that_may_call_it(name: str):
-    assert re.fullmatch(Transcript(SID).hook().matcher or '', name)
-
-
-def test_the_hook_leaves_out_every_other_tool():
-    assert not re.fullmatch(Transcript(SID).hook().matcher or '', 'mcp__telegram__chat')
