@@ -1,7 +1,7 @@
 '''The agents of the bots in `REMOTE_AGENT_BOTS`, which call the remote tools of
 each other's bot through private messages between the bots, so that they
 exchange texts and reactions, list the agents of each bot and share their
-widgets and pages.
+pages and widgets.
 
 Each such message is the hexadecimal HMAC-SHA256 of a JSON object under
 `REMOTE_AGENT_KEY`, a space and the object, which holds the Unix time `at` of
@@ -179,7 +179,7 @@ def read(m: Message) -> object:
 @dataclass(frozen=True, slots=True)
 class Wake:
     '''The message `message_id` of the chat with the bot of the agent `by`,
-    which holds a call of `notify` for a widget or a page of that agent.'''
+    which holds a call of `notify` for a page or a widget of that agent.'''
 
     by: Remote
     message_id: int
@@ -271,7 +271,7 @@ def _quoted(m: Message) -> object:
 
 def sent(m: Message) -> tuple[str, str] | None:
     '''The agent of this bot that sent the text that `m` replies to, which is a
-    text of the tell tool or a `notify` of a widget or a page of that agent,
+    text of the tell tool or a `notify` of a page or a widget of that agent,
     and the text.'''
     match _quoted(m):
         case {'from': str(agent), 'tool': 'tell' | 'notify', 'arguments': {'text': str(text)}}:
@@ -281,7 +281,7 @@ def sent(m: Message) -> tuple[str, str] | None:
 
 
 def woken(m: Message, agent: str) -> int | str | None:
-    '''The widget or the page of this bot, as `notify` takes it, whose `notify`
+    '''The page or the widget of this bot, as `notify` takes it, whose `notify`
     for `agent` the message `m` replies to.'''
     match _quoted(m):
         case {

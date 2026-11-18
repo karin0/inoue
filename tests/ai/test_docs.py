@@ -107,5 +107,5 @@ async def test_the_help_of_the_command_tells_of_the_guides():
 def test_a_guide_calls_the_command_with_its_own_topic(topic: str):
     guide = ''.join(g.read_text() for g in docs.guides(topic))
     # The guide to each topic tells how its executable takes requests.
-    assert 'starts turns with the `event` `widget` or `page`' in ' '.join(guide.split())
+    assert 'starts turns with the `event` `page` or `widget`' in ' '.join(guide.split())
     assert set(re.findall(rf'{tool_socket.COMMAND} {tool_socket.DOCS} (\w+)', guide)) == {topic}

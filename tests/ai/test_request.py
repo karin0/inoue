@@ -42,17 +42,17 @@ def linking(id: int, url: str) -> Message:
 
 @pytest.fixture
 def sent(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
-    '''The requests that the tool sends to the widgets and to the pages.'''
+    '''The requests that the tool sends to the pages and to the widgets.'''
     monkeypatch.setattr(pages.bot.bot, 'username', 'test_bot')
-    monkeypatch.setattr(widgets, 'request', widget := AsyncMock(return_value={}))
     monkeypatch.setattr(pages.Source, 'request', page := AsyncMock(return_value={}))
-    return widget, page
+    monkeypatch.setattr(widgets, 'request', widget := AsyncMock(return_value={}))
+    return page, widget
 
 
 async def test_the_request_tool_sends_to_the_source_of_the_turn(
     sent: tuple[AsyncMock, AsyncMock],
 ):
-    widget, page = sent
+    page, widget = sent
     source: pages.Source | int | None = None
     tool = request.request_tool(THREAD, lambda: source, AsyncMock(), agent_tools)
 
@@ -72,10 +72,10 @@ async def test_the_request_tool_sends_to_the_source_of_the_turn(
     page.assert_awaited_once_with({'b': 1}, THREAD, agent_tools)
 
 
-async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_message(
+async def test_the_request_tool_sends_to_the_linked_page_or_the_widget_of_a_message(
     sent: tuple[AsyncMock, AsyncMock],
 ):
-    widget, page = sent
+    page, widget = sent
     tool = request.request_tool(THREAD, lambda: 7, AsyncMock(), agent_tools)
     message(50, widget={'html': '<p>a</p>'})
     own = db.set_ai_page('own', THREAD, '/own.html', None)
@@ -94,16 +94,16 @@ async def test_the_request_tool_sends_to_the_widget_or_the_linked_page_of_a_mess
 
     for id in (52, 53, 54, 55):
         assert text(await tool.handler({'request': 'a', 'message_id': id})) == (
-            f'Message {id} has no widget and links no page.',
+            f'Message {id} links no page and has no widget.',
             True,
         )
-    assert (widget.await_count, page.await_count) == (1, 1)
+    assert (page.await_count, widget.await_count) == (1, 1)
 
 
 async def test_the_request_tool_starts_the_turns_of_the_notified_agents(
     sent: tuple[AsyncMock, AsyncMock],
 ):
-    widget, page = sent
+    page, widget = sent
     source: pages.Source | int = 7
     tool = request.request_tool(THREAD, lambda: source, turn := AsyncMock(), agent_tools)
     widget.return_value = {5: 'yours', 6: 'wait'}

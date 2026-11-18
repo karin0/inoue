@@ -111,7 +111,7 @@ def test_the_requests_of_agents_start_a_limited_number_of_turns_of_other_agents(
         assert notify.started(50, woken, EAST) == {SOUTH: 'b'}
     with pytest.raises(ValueError, match='the 3 turns of other agents'):
         notify.admit(50, EAST)
-    # Each widget and each page counts its own.
+    # Each page and each widget counts its own.
     notify.admit('page', EAST)
     assert notify.started('page', woken, OWNER) == woken
     notify.admit('page', EAST)

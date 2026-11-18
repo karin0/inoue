@@ -1,4 +1,4 @@
-'''The `notify` of the `on_request` of a widget or a page, which starts turns
+'''The `notify` of the `on_request` of a page or a widget, which starts turns
 of agents, and the requests that agents send to the `on_request`.'''
 
 from typing import TYPE_CHECKING
@@ -12,17 +12,17 @@ if TYPE_CHECKING:
 
 # The topic of an agent of this bot, or an agent of another bot.
 type Agent = int | Remote
-# Serves the tools of the agent of a topic to the `on_request` of its widgets
-# and pages while one of them runs, and yields the directory that
+# Serves the tools of the agent of a topic to the `on_request` of its pages
+# and widgets while one of them runs, and yields the directory that
 # `shell.ask` takes.
 type Tools = Callable[[int], AbstractAsyncContextManager[str]]
 
-# The turns of other agents that the requests of agents to one widget or page
+# The turns of other agents that the requests of agents to one page or widget
 # may start after a request of `USER_ID`, so that agents that keep starting
 # the turns of each other stop.
 WAKES = 25
 
-# The turns that are left for the widget of a message or the page of an id.
+# The turns that are left for the page of an id or the widget of a message.
 _left: dict[int | str, int] = {}
 
 
@@ -65,7 +65,7 @@ def admit(target: int | str, by: Agent | None):
         _left.pop(target, None)
     elif not _left.get(target, WAKES):
         raise ValueError(
-            f'The requests of agents to this widget or page have started the {WAKES} turns of '
+            f'The requests of agents to this page or widget have started the {WAKES} turns of '
             'other agents that they may start until the owner sends it a request.'
         )
 

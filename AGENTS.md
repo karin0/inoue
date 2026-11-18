@@ -15,7 +15,7 @@ under `docs/` record the design, each for the code it covers:
   answer goes, in `inoue/ai/session.py`, `history.py` and `known.py`.
 - [docs/ai/sessions.md](docs/ai/sessions.md): the directory, the forks, the idle
   period and the compactions of a session, in `inoue/ai/session.py`.
-- [docs/ai/tools.md](docs/ai/tools.md): the tools, the commands, widgets, pages
+- [docs/ai/tools.md](docs/ai/tools.md): the tools, the commands, pages, widgets
   and stickers, in `inoue/ai/shell.py`, `tool_socket.py`, `tool_client.py`,
   `docs.py`, `chat_tools.py`, `send.py`, `widgets.py`, `request.py`,
   `notify.py`, `pages.py`, `screenshot.py`, `transcript.py` and `packs.py`.

@@ -72,8 +72,8 @@ TOOLS = tuple(
 def media_description(source: str) -> str:
     '''The description of a media tool that shows the media of `source`.'''
     return (
-        f'Show the media of {source}: an image or a text file as it is; a widget, or a page of '
-        'the Mini App, as a screenshot; and other media as their thumbnails. With `frames`, '
+        f'Show the media of {source}: an image or a text file as it is; a page of the Mini App, '
+        'or a widget, as a screenshot; and other media as their thumbnails. With `frames`, '
         f'from 1 to {MAX_FRAMES}, show that many frames of a video, an animation or an animated '
         'sticker instead, evenly spaced over its duration in one grid image. With `save`, also '
         'save the file on the host and return its path.'

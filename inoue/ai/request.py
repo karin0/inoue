@@ -33,8 +33,8 @@ class RequestArgs(TypedDict):
 
 
 def _target(message_id: int, thread_id: int) -> Source | int | None:
-    '''The widget of a message, or the page that the message links for the
-    agent of the topic.'''
+    '''The page that a message links for the agent of the topic, or the
+    widget of the message.'''
     if (m := recorded(message_id)) is None:
         return None
     if 'widget' in m.api_kwargs:
@@ -68,10 +68,10 @@ def request_tool(
 
     @tool(
         'request',
-        'Send `request` to the `on_request` of the widget or the linked page in the message '
-        '`message_id`. Without `message_id`, the request goes to the widget or the page whose '
-        '`notify` started the turn. `request` is a string for a widget, or a JSON value for a '
-        'page.',
+        'Send `request` to the `on_request` of the linked page or the widget in the message '
+        '`message_id`. Without `message_id`, the request goes to the page or the widget whose '
+        '`notify` started the turn. `request` is a JSON value for a page, or a string for a '
+        'widget.',
         RequestArgs,
     )
     async def request(args: RequestArgs) -> ToolResult:
@@ -79,7 +79,7 @@ def request_tool(
             if (target := source()) is None:
                 return error('No page or widget started this turn, so give a `message_id`.')
         elif (target := _target(message_id, thread_id)) is None:
-            return error(f'Message {message_id} has no widget and links no page.')
+            return error(f'Message {message_id} links no page and has no widget.')
         if isinstance(target, Wake):
             await remote.call(
                 target.by.bot,

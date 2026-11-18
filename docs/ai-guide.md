@@ -16,8 +16,8 @@ in a topic of the private chat, needs the feature.
 | Directory | `AI_CWD`, or the directory that `/clear` gives | `assets/ai_chats/<chat id>` | others write |
 | Shell, written files and files outside the directory | every turn | a turn whose text starts with `!` or `！` | others write |
 | Tools that read and post in other chats as `USER_ID`, and the edit and request tools | yes | no | others read |
-| Widgets | yes | no | Telegram accepts a widget only in a private chat |
 | Pages of the Mini App | yes | no | choice |
+| Widgets | yes | no | Telegram accepts a widget only in a private chat |
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
 | Schedule, tell, name and agents tools, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |

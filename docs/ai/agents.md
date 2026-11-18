@@ -77,11 +77,11 @@ reply to the message of the text. Each bot counts the turns without a message
 of `USER_ID` for its own agents, so a text costs its sender one turn there and
 the turn that it starts is one of the receiver's.
 
-A `notify` of a widget or a page for an agent of another bot travels as a call
-of `notify` by the agent of the widget or the page, which learns in a turn of
+A `notify` of a page or a widget for an agent of another bot travels as a call
+of `notify` by the agent of the page or the widget, which learns in a turn of
 its own when the call fails. The request tool of the turn that the `notify`
 starts calls `request` in reply to the message of that call, so the bot of the
-widget or the page reads which one the request is for from its own message, as
+page or the widget reads which one the request is for from its own message, as
 it reads the text that a reaction is to, and an agent of another bot sends
 requests only in such a turn. The agents tool also lists the open agents of
 each other bot through its `agents`, and leaves out a bot that fails to answer.

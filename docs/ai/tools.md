@@ -44,7 +44,7 @@ It is a part of the client and no tool, since a tool would add its description
 to the context of every session. `python inoue/ai/docs.py <topic>` runs it
 outside a session.
 
-## Widgets and pages
+## Pages and widgets
 
 The `AiWidget` table keeps the executable that answers the requests of a widget,
 which `inoue/ai/widgets.py` runs like a shell command for each `widget_query`,
@@ -63,11 +63,11 @@ executable.
 
 The turns that the `notify` of an executable starts count against no limit of
 an agent, since most of them follow a request of `USER_ID`. For the requests
-of agents, `inoue/ai/notify.py` keeps one count for each widget and page, since
+of agents, `inoue/ai/notify.py` keeps one count for each page and widget, since
 a count for each agent would stop the agents whose turns only the requests of
 other agents start.
 
-The executable calls the tools of the agent that owns its widget or page with
+The executable calls the tools of the agent that owns its page or widget with
 `inoue <tool>` like a command, whoever sent the request, so the code of one
 agent cannot act with the tools of another. The session of that agent serves
 its own MCP server to the executable, since the limits of the tell, schedule and
@@ -82,7 +82,7 @@ counts as a turn without a message of `USER_ID`, so the count that ends a loop
 of turns also ends a loop that an executable keeps alive. The executable runs
 outside a sandbox with the environment of the bot, so a list of allowed tools
 would protect nothing, and it alone decides what a screenshot may do. The
-widgets share one lock and the pages another, which inoue holds while an
+pages share one lock and the widgets another, which inoue holds while an
 executable runs, so the edit, request and media tools, which take these locks,
 fail for an executable. A turn that the `notify` of the executable starts can
 call them.
@@ -96,7 +96,7 @@ which such a connection cannot send in a header, and the code of the
 connection in every page.
 
 The request tool tells an agent only that its request was sent, and the
-`result` of the executable goes to the widget or the page alone. The executable
+`result` of the executable goes to the page or the widget alone. The executable
 writes `result` for a reader that keeps only the latest one, so it often puts
 the whole state there, while every `result` that an agent got would stay in
 its context, where n requests would cost n copies of that state.

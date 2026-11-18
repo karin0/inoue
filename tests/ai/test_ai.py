@@ -4774,8 +4774,8 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
         ('tell', {'agent': 'claw', 'text': 'hi', 'name': 'a\nb'}, 'A name is one line'),
         ('tell', {'agent': 'claw', 'text': 'hi', 'more': 1}, 'more'),
         ('tell', {'agent': 'claw'}, 'text'),
-        ('notify', {'agent': 'claw', 'text': 'hi'}, 'Give `widget` or `page`.'),
-        ('notify', {'agent': 'claw', 'text': 'hi', 'widget': 1, 'page': 'p'}, 'Give `widget`'),
+        ('notify', {'agent': 'claw', 'text': 'hi'}, 'Give `page` or `widget`.'),
+        ('notify', {'agent': 'claw', 'text': 'hi', 'widget': 1, 'page': 'p'}, 'Give `page`'),
         ('notify', {'agent': 'nobody', 'text': 'hi', 'widget': 1}, 'No agent nobody@this_bot.'),
         ('react', {'emoji': '👍'}, 'The call replies to no text of this bot.'),
         ('request', {'request': 'x'}, 'The call replies to no `notify` for the caller.'),
@@ -5061,7 +5061,7 @@ async def test_a_notify_that_fails_to_reach_another_bot_runs_a_turn_of_the_agent
 
 @pytest.mark.usefixtures('agents', 'other_bot')
 @pytest.mark.parametrize(
-    ('target', 'event'), [({'widget': 80}, 'widget'), ({'page': 'shared'}, 'page')]
+    ('target', 'event'), [({'page': 'shared'}, 'page'), ({'widget': 80}, 'widget')]
 )
 async def test_a_notify_of_another_bot_runs_a_turn_whose_requests_go_to_that_bot(
     monkeypatch: pytest.MonkeyPatch,
@@ -5121,7 +5121,7 @@ async def test_a_notify_of_another_bot_runs_a_turn_whose_requests_go_to_that_bot
 
 
 @pytest.mark.usefixtures('agents', 'other_bot')
-async def test_a_request_of_an_agent_of_another_bot_goes_to_the_widget_or_page_that_notified_it(
+async def test_a_request_of_an_agent_of_another_bot_goes_to_the_page_or_widget_that_notified_it(
     monkeypatch: pytest.MonkeyPatch, posts: AsyncMock, fired: list[asyncio.Task]
 ):
     monkeypatch.setattr(ai, 'send', send := AsyncMock())

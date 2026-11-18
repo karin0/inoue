@@ -273,13 +273,13 @@ another agent or with one of these as its `event`:
 - `reaction`: the owner, or the agent whose id is `agent`, reacted with the emoji of \
 `reaction` to `message`, a message of your chat or a text that you sent another agent.
 - `task`: a `task` that you set with the schedule tool falls due.
-- `widget`: the `on_request` of the widget `message`, or of a widget of the agent `agent`, \
-returned the text of `notify`.
 - `page`: the `on_request` of the page at `page`, or of a page of the agent `agent`, \
 returned the text of `notify`. When `wait` \
 is true, the page is still waiting for the response.
+- `widget`: the `on_request` of the widget `message`, or of a widget of the agent `agent`, \
+returned the text of `notify`.
 - `pre-compact`: your context is about to be compacted.
-- `undelivered`: a `notify` of your widget or page did not reach a remote agent.
+- `undelivered`: a `notify` of your page or widget did not reach a remote agent.
 
 A turn \
 whose `ephemeral` is true, such as a `pre-compact` turn, will not be persisted in your \
@@ -986,9 +986,9 @@ class _Call:
 _CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar('_CALL', default=None)
 
 
-# The tools that wait for a running `on_request`: the edits and the requests of
-# the widgets run one at a time, and so do the requests of the pages, which a
-# screenshot of a page sends too.
+# The tools that wait for a running `on_request`: the requests of the pages run
+# one at a time, which a screenshot of a page sends too, and so do the edits and
+# the requests of the widgets.
 _WAITING = frozenset({'edit', 'media', 'request'})
 
 
@@ -1347,7 +1347,7 @@ class Session:
 
     async def woken(self, event: str, text: str, wake: remote.Wake):
         '''Runs a turn about the `notify` text of `wake`, whose `event` tells a
-        widget from a page.'''
+        page from a widget.'''
         fields: Fields = {'event': event, 'notify': text, 'agent': wake.by.id}
         await self._use(lambda client: self._unattended(client, fields, source=wake))
 
@@ -1561,8 +1561,8 @@ class Session:
 
     @asynccontextmanager
     async def serving(self) -> AsyncGenerator[str]:
-        '''Serves the tools of the session to the `on_request` of a widget or a
-        page of its agent like `tool_socket.serving`, also while a turn runs.
+        '''Serves the tools of the session to the `on_request` of a page or a
+        widget of its agent like `tool_socket.serving`, also while a turn runs.
         A call sends to the topic in reply to no message, and counts as one of
         a turn without a message of `USER_ID`.'''
         # `_options` gives every session its tools as a server of the SDK.
@@ -2088,8 +2088,8 @@ class _ReactArgs(TypedDict):
 class _NotifyArgs(TypedDict):
     agent: str
     text: str
-    widget: NotRequired[int]
     page: NotRequired[str]
+    widget: NotRequired[int]
 
 
 class _RequestArgs(TypedDict):
@@ -2146,23 +2146,23 @@ def _remote_tools(msg: Message, by: Remote) -> list[Tool]:
 
     @tool(
         'notify',
-        'Run a turn of the agent `agent` about the `notify` text `text` of the widget of the '
-        'message `widget` or of the page `page` of the caller.',
+        'Run a turn of the agent `agent` about the `notify` text `text` of the page `page` or of '
+        'the widget of the message `widget` of the caller.',
         _NotifyArgs,
     )
     async def notify(args: _NotifyArgs) -> ToolResult:
-        if ('widget' in args) == ('page' in args):
-            return error('Give `widget` or `page`.')
+        if ('page' in args) == ('widget' in args):
+            return error('Give `page` or `widget`.')
         if (thread_id := thread_of(args['agent'])) is None:
             return _no_agent(args['agent'])
-        event = 'widget' if 'widget' in args else 'page'
+        event = 'page' if 'page' in args else 'widget'
         wake = remote.Wake(by, msg.message_id)
         create_task(_load((USER_ID, thread_id), guest=False).woken(event, args['text'], wake))
         return _SENT
 
     @tool(
         'request',
-        'Send `request` to the `on_request` of the widget or the page whose `notify` the call '
+        'Send `request` to the `on_request` of the page or the widget whose `notify` the call '
         'replies to.',
         _RequestArgs,
     )
@@ -2225,7 +2225,7 @@ async def _wake(agent: Remote, text: str, source: pages.Source | int):
 
 def _tools(owner: int) -> AbstractAsyncContextManager[str]:
     '''Serves the tools of the agent of the topic `owner` to the `on_request`
-    of its widgets and pages.'''
+    of its pages and widgets.'''
     return _load((USER_ID, owner), guest=False).serving()
 
 
