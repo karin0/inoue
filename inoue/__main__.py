@@ -7,7 +7,7 @@ import time
 from typing import TYPE_CHECKING
 
 from telegram import MessageOriginChannel, Update, User
-from telegram.constants import ChatID
+from telegram.constants import ChatID, ChatType
 from telegram.ext import BaseHandler, ContextTypes
 
 # aiohttp must be initialized after a event loop is set.
@@ -55,6 +55,7 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
     src = None
     sender_id = None
     sender_name = None
+    from_bot = False
     valid = False
 
     if (sender := effective_sender(update)) is not None:
@@ -63,6 +64,7 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
             sender_name = sender.full_name
             src = f'{sender_name} ({sender.name} {sender_id})'
             valid = sender_id == USER_ID
+            from_bot = sender.is_bot
         else:  # Chat
             sender_name = sender.title
             src = f'{sender_name} [{sender.type} {sender_id}]'
@@ -106,6 +108,11 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
     log.trace('Update from %s: %s', src, update)
 
     if not valid:
+        # Bot to Bot Communication Mode, which `REMOTE_AGENT_BOTS` needs, also
+        # delivers every message of another bot in a group where this bot is an
+        # admin or has Group Privacy Mode off.
+        if from_bot and chat is not None and chat.type != ChatType.PRIVATE:
+            return
         log.warning(
             'Drop unauthorized update from %s: %s\nSender: %s\nChat: %s', src, update, sender, chat
         )

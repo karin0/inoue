@@ -54,11 +54,15 @@ the render.
 
 inoue handles an update when the sender is `USER_ID`, when the sender is the
 channel `CHAN_ID` itself, in the channel or in its automatic forward to
-`GROUP_ID`, or when the sender is listed in `VISITOR_USER_IDS`. The sender of a
+`GROUP_ID`, when the sender is a bot of `REMOTE_AGENT_BOTS` in its private chat
+with inoue, or when the sender is listed in `VISITOR_USER_IDS`. The sender of a
 callback query is whoever pressed the button, so under a post of the channel
 only the buttons that `USER_ID` presses work. inoue drops every other update
-with a warning, and drops an update from a chat in `IGNORE_CHAT_IDS` silently
-before any of these checks.
+with a warning. It drops a message of another bot in a group silently, since
+Bot to Bot Communication Mode, which `REMOTE_AGENT_BOTS` needs, delivers every
+such message while inoue is an admin of the group or has Group Privacy Mode
+off. An update from a chat in `IGNORE_CHAT_IDS` is dropped silently before any
+of these checks.
 
 A render of `USER_ID` or `CHAN_ID` is trusted, and only a trusted render reaches
 the builtins that act on the host, such as `system`, `read_file`, `write_file`,

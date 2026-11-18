@@ -46,15 +46,16 @@ def test_the_bot_asks_telegram_for_widget_queries():
     assert 'widget_query' in main.UPDATES
 
 
-def bot_message(sender: int) -> Update:
+def bot_message(sender: int, chat: dict[str, object] | None = None, *, bot: bool = True) -> Update:
+    '''A message of `sender` in `chat`, or in its private chat with this bot.'''
     return Update.de_json(
         {
             'update_id': 1,
             'message': {
                 'message_id': 5,
                 'date': 0,
-                'chat': {'id': sender, 'type': 'private'},
-                'from': {'id': sender, 'is_bot': True, 'first_name': 'Other'},
+                'chat': chat or {'id': sender, 'type': 'private'},
+                'from': {'id': sender, 'is_bot': bot, 'first_name': 'Other'},
                 'text': '{}',
             },
         },
@@ -72,6 +73,19 @@ async def test_only_a_message_of_a_bot_of_agent_bots_reaches_the_agents(
     handle.assert_not_awaited()
     await main.handle_update(update := bot_message(900), MagicMock())
     handle.assert_awaited_once_with(update.message, 900)
+    handle_msg.assert_not_awaited()
+
+
+async def test_a_message_of_another_bot_in_a_group_is_dropped_silently(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(main, 'handle_msg', handle_msg := AsyncMock())
+    await main.handle_update(bot_message(901, GROUP), MagicMock())
+    assert not caplog.messages
+    await main.handle_update(bot_message(901, GROUP, bot=False), MagicMock())
+    await main.handle_update(bot_message(901), MagicMock())
+    assert len(caplog.messages) == 2
+    assert all(m.startswith('Drop unauthorized update') for m in caplog.messages)
     handle_msg.assert_not_awaited()
 
 
