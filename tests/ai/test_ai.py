@@ -4674,7 +4674,7 @@ def answered(posts: AsyncMock) -> dict[str, dict[str, object]]:
     return given
 
 
-SENT_OK: dict[str, object] = {'text': 'Sent.'}
+SENT_OK: dict[str, object] = {'value': None}
 
 
 @pytest.mark.usefixtures('other_bot')
@@ -4768,7 +4768,7 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
     await asyncio.gather(*fired)
     [prompt] = [json.loads(p) for p in clients[0].prompts]
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
-    assert results(posts) == [{'result': 'c1', 'text': 'Sent.'}]
+    assert results(posts) == [{'result': 'c1', 'value': None}]
     # The second post in the topic is the answer of the turn.
     told, _ = [c for c in posts.await_args_list if c.args[0] == USER_ID]
     # The bot numbers its messages from 100 in the order that it sends them.
@@ -4802,6 +4802,7 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
         ('notify', {'agent': 'claw', 'text': 'hi'}, 'Give `page` or `widget`.'),
         ('notify', {'agent': 'claw', 'text': 'hi', 'widget': 1, 'page': 'p'}, 'Give `page`'),
         ('notify', {'agent': 'nobody', 'text': 'hi', 'widget': 1}, 'No agent nobody@this_bot.'),
+        ('notify', {'agent': 'claw', 'text': 'hi', 'widget': '1'}, 'widget'),
         ('react', {'emoji': '👍'}, 'The call replies to no text of this bot.'),
         ('request', {'request': 'x'}, 'The call replies to no `notify` for the caller.'),
         ('shell', {'command': 'ls'}, 'shell'),
@@ -4832,7 +4833,7 @@ async def test_a_call_of_another_bot_that_fails_returns_its_error_and_sets_no_ta
         {'from': 'far', 'tool': 'tell', 'arguments': [], 'id': 'c1'},
         {'from': 'far', 'tool': 'tell', 'arguments': {}},
         {'result': 'c1'},
-        {'result': 'c1', 'text': 1},
+        {'result': 'c1', 'error': 1},
         ['hi'],
     ],
 )
@@ -4844,6 +4845,20 @@ async def test_a_malformed_message_of_another_bot_is_logged_and_ignored(
     assert fired == []
     posts.assert_not_awaited()
     assert [r.levelname for r in caplog.records if 'bot 900' in r.getMessage()] == ['WARNING']
+
+
+@pytest.mark.usefixtures('other_bot')
+async def test_a_call_of_another_bot_that_breaks_this_bot_fails_at_once(
+    monkeypatch: pytest.MonkeyPatch, posts: AsyncMock, fired: list[asyncio.Task]
+):
+    assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', None)
+    monkeypatch.setattr(ai, '_waits', MagicMock(side_effect=RuntimeError('boom')))
+    await handle_remote(letter(40, remote_call('tell', {'agent': 'claw', 'text': 'hi'})), 900)
+    [called] = fired
+    with pytest.raises(RuntimeError, match='boom'):
+        await called
+    await asyncio.gather(*fired[1:])
+    assert results(posts) == [{'result': 'c1', 'error': 'The bot @this_bot failed.'}]
 
 
 # A call that this bot would answer with an error at once.
@@ -4888,10 +4903,10 @@ async def test_a_message_of_another_bot_that_the_key_did_not_sign_in_time_is_ign
 
 @pytest.mark.usefixtures('other_bot')
 async def test_a_result_too_long_for_a_message_goes_back_as_an_error(posts: AsyncMock):
-    await remote.answer(900, 'c1', 'a' * 5000, failed=False)
-    await remote.answer(900, 'c2', 'b' * 5000, failed=True)
+    await remote.answer(900, 'c1', 'a' * 5000)
+    await remote.fail(900, 'c2', 'b' * 5000)
     assert results(posts) == [
-        {'result': 'c1', 'error': 'The text is 941 characters too long.'},
+        {'result': 'c1', 'error': 'The text is 942 characters too long.'},
         {'result': 'c2', 'error': 'b' * remote.ERROR_CHARS},
     ]
 
@@ -4906,7 +4921,7 @@ async def test_the_agents_of_another_bot_get_the_open_agents_of_this_one(
     await asyncio.gather(*fired)
     [result] = results(posts)
     assert result['result'] == 'c1'
-    assert json.loads(cast('str', result['text'])) == [
+    assert result['value'] == [
         {'id': 'claw', 'name': 'The Claw'},
         {'id': 'topic-5'},
     ]
@@ -5000,8 +5015,8 @@ async def test_each_reaction_of_an_agent_of_another_bot_runs_a_turn_of_the_agent
     ]
     assert prompts[0]['turns_left'] == ai.UNATTENDED_TURNS
     assert sorted(results(posts), key=lambda r: str(r['result'])) == [
-        {'result': 'c1', 'text': 'Sent.'},
-        {'result': 'c2', 'text': 'Sent.'},
+        {'result': 'c1', 'value': None},
+        {'result': 'c2', 'value': None},
         {'result': 'c3', 'error': 'No agent topic-9@this_bot.'},
     ]
     assert db.ai_tasks() == []
@@ -5145,7 +5160,7 @@ async def test_a_notify_of_another_bot_runs_a_turn_whose_requests_go_to_that_bot
     ]
     # Each request replies to the message of the `notify`.
     assert replies == [40, 40, 40]
-    assert results(posts)[0] == {'result': 'c1', 'text': 'Sent.'}
+    assert results(posts)[0] == {'result': 'c1', 'value': None}
     assert remote._calls == {}
 
 
@@ -5184,8 +5199,8 @@ async def test_a_request_of_an_agent_of_another_bot_goes_to_the_page_or_widget_t
     ]
     refused = 'The call replies to no `notify` for the caller.'
     assert results(posts) == [
-        {'result': 'r41', 'text': 'Sent.'},
-        {'result': 'r42', 'text': 'Sent.'},
+        {'result': 'r41', 'value': None},
+        {'result': 'r42', 'value': None},
         {'result': 'r43', 'error': 'exit status 1\nboom'},
         {'result': 'r44', 'error': 'Data is too long'},
         *({'result': f'r{id}', 'error': refused} for id in range(45, 49)),

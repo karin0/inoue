@@ -7,8 +7,8 @@ The text of each such message is a JSON object, which holds the Unix time `at`
 of its sending, and the text of the disabled button under it is the hexadecimal
 HMAC-SHA256 of the text under `REMOTE_AGENT_KEY`. A call holds the id `from` of
 the calling agent within its bot, the `tool`, its `arguments` and an `id`, and
-its result holds that id as `result` with the `text` of the result, or with the
-`error` of a call that failed. Telegram gives the bot that sent a message, so
+its result holds that id as `result` with the JSON `value` that the tool
+returned, or with the `error` of a call that failed. Telegram gives the bot that sent a message, so
 `from` holds no bot, and the key shows that the bot itself wrote the message,
 which its token alone could also send. A call that is about an earlier call of
 the other bot, such as a reaction to a text, replies to the message of that
@@ -32,7 +32,7 @@ from bot import bot, disabled_button
 from inoue.env import MAX_TEXT_LENGTH, REMOTE_AGENT_BOTS, REMOTE_AGENT_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from telegram import Message
 
@@ -51,6 +51,9 @@ SKEW_SECS = 10
 CALL_SECS = 60
 # How much of the error of a call its result holds.
 ERROR_CHARS = 1000
+
+
+type JsonValue = Mapping[str, JsonValue] | Sequence[JsonValue] | str | int | float | bool | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,14 +164,14 @@ def _mac(body: str) -> str:
     return hmac.new(REMOTE_AGENT_KEY, body.encode(), 'sha256').hexdigest()
 
 
-def read(m: Message) -> object:
+def read(m: Message) -> JsonValue:
     '''The JSON of the message `m` of another bot.'''
     body = m.text or ''
     match m.reply_markup:
         case InlineKeyboardMarkup(inline_keyboard=((InlineKeyboardButton(text=mac),),)) if (
             hmac.compare_digest(mac.encode(), _mac(body).encode())
         ):
-            letter = json.loads(body)
+            letter: JsonValue = json.loads(body)
         case _:
             raise ValueError('bad signature')
     sent = m.date.timestamp()
@@ -190,9 +193,8 @@ class Wake:
     message_id: int
 
 
-# The results that the calls wait for, by the ids of the calls, each as the
-# text and whether the call failed.
-_calls: dict[str, asyncio.Future[tuple[str, bool]]] = {}
+# The results that the calls wait for, by the ids of the calls.
+_calls: dict[str, asyncio.Future[JsonValue]] = {}
 
 
 async def _send(to: int, fields: Mapping[str, object], reply_to: int | None = None):
@@ -220,10 +222,10 @@ async def call(
     tool: str,
     arguments: Mapping[str, object],
     reply_to: int | None = None,
-) -> str:
+) -> JsonValue:
     '''Calls the remote tool `tool` of the bot `to` with `arguments` as the agent
     `by` of this bot, in reply to the message `reply_to` of that bot, and
-    returns the text of the result.'''
+    returns the value of the result.'''
     # Telegram gives the id of the message of the call only once it is sent,
     # when its result may have come.
     id = secrets.token_hex(8)
@@ -231,34 +233,36 @@ async def call(
     try:
         await _send(to, {'from': by, 'tool': tool, 'arguments': arguments, 'id': id}, reply_to)
         async with asyncio.timeout(CALL_SECS):
-            text, failed = await result
+            return await result
     except TimeoutError:
         raise ValueError(
             f'The bot {_name(to)} did not answer within {CALL_SECS} seconds.'
         ) from None
     finally:
         del _calls[id]
-    if failed:
-        raise ValueError(text)
-    return text
 
 
-async def answer(to: int, id: str, text: str, *, failed: bool):
-    '''Sends the bot `to` the result of its call `id`, which failed with the
-    error `text` when `failed`.'''
-    if failed:
-        await _send(to, {'result': id, 'error': text[:ERROR_CHARS]})
-        return
+async def answer(to: int, id: str, value: JsonValue):
+    '''Sends the bot `to` the value of its call `id`.'''
     try:
-        await _send(to, {'result': id, 'text': text})
+        await _send(to, {'result': id, 'value': value})
     except ValueError as e:
-        await _send(to, {'result': id, 'error': str(e)})
+        await fail(to, id, str(e))
 
 
-def settle(id: str, text: str, *, failed: bool):
-    '''Ends the wait of the call `id` with its result.'''
-    if (result := _calls.get(id)) is not None and not result.done():
-        result.set_result((text, failed))
+async def fail(to: int, id: str, error: str):
+    '''Sends the bot `to` the error of its call `id`.'''
+    await _send(to, {'result': id, 'error': error[:ERROR_CHARS]})
+
+
+def settle(id: str, outcome: JsonValue | ValueError):
+    '''Ends the wait of the call `id` with its value or its error.'''
+    if (result := _calls.get(id)) is None or result.done():
+        return
+    if isinstance(outcome, ValueError):
+        result.set_exception(outcome)
+    else:
+        result.set_result(outcome)
 
 
 def _quoted(m: Message) -> object:

@@ -33,9 +33,9 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
     fork_session,
     get_session_messages,
-    tool,
 )
 from claude_agent_sdk import Message as Event
+from pydantic import TypeAdapter, with_config
 from telegram import (
     CallbackQuery,
     Message,
@@ -69,7 +69,6 @@ from inoue.text import pre_block, tilde, visible
 from . import pages, remote, shell, tool_socket
 from .agents import (
     NAME_CHARS,
-    AgentsArgs,
     agent_id,
     agent_name,
     agent_of,
@@ -2057,34 +2056,75 @@ async def handle_remote(msg: Message, bot_id: int):
             by
         ):
             create_task(_called(msg, Remote(bot_id, by), name, args, id))
-        case {'result': str(id), 'text': str(text)}:
-            remote.settle(id, text, failed=False)
+        case {'result': str(id), 'value': value}:
+            remote.settle(id, value)
         case {'result': str(id), 'error': str(text)}:
-            remote.settle(id, text, failed=True)
+            remote.settle(id, ValueError(text))
         case _:
             log.warning('ai: bot %d: unknown message: %s', bot_id, shorten(msg.text))
 
 
-async def _called(msg: Message, by: Remote, name: str, args: dict[str, object], id: str):
+async def _called(msg: Message, by: Remote, name: str, args: object, id: str):
     '''Runs the call `id` of the agent `by` to the remote tool `name` with
     `args`, which the message `msg` holds, and sends its bot the result.'''
-    server = create_sdk_mcp_server('remote', tools=[strict(t) for t in _remote_tools(msg, by)])
-    result = await tool_socket.call(server['instance'], name, args)
-    text = '\n'.join(block['text'] for block in result['content'] if block['type'] == 'text')
-    log.info('ai: bot %d: agent %s: %s: %s', by.bot, by.agent, name, shorten(text))
-    await remote.answer(by.bot, id, text, failed=result['isError'])
+    try:
+        value = await _run(msg, by, name, args)
+    except (ValueError, TelegramError) as e:
+        log.info('ai: bot %d: agent %s: %s failed: %s', by.bot, by.agent, name, e)
+        await remote.fail(by.bot, id, str(e))
+        return
+    except Exception:
+        # The failure is sent in a task of its own, so that an exception of
+        # the send cannot hide this one.
+        create_task(remote.fail(by.bot, id, f'The bot @{bot.bot.username} failed.'))
+        raise
+    log.info('ai: bot %d: agent %s: %s', by.bot, by.agent, name)
+    await remote.answer(by.bot, id, value)
 
 
+async def _run(msg: Message, by: Remote, name: str, args: object) -> remote.JsonValue:
+    if (run := _REMOTE_TOOLS.get(name)) is None:
+        raise ValueError(f'No remote tool {name}.')
+    return await run(msg, by, args)
+
+
+# A remote tool, which takes the message of the call, the caller and the
+# arguments, and fails with a `ValueError`, or with the `TelegramError` of a
+# request to Telegram.
+type _Handler[T] = Callable[[Message, Remote, T], Awaitable[remote.JsonValue]]
+
+# The remote tools of this bot by their names.
+_REMOTE_TOOLS: dict[str, _Handler[object]] = {}
+
+
+def _remote_tool[T](name: str, args: type[T]) -> Callable[[_Handler[T]], _Handler[T]]:
+    '''Registers the remote tool `name`, whose arguments are `args`, which
+    forbid other keys.'''
+    adapter = TypeAdapter(args)
+
+    def register(run: _Handler[T]) -> _Handler[T]:
+        async def checked(msg: Message, by: Remote, arguments: object) -> remote.JsonValue:
+            return await run(msg, by, adapter.validate_python(arguments, strict=True))
+
+        _REMOTE_TOOLS[name] = checked
+        return run
+
+    return register
+
+
+@with_config(extra='forbid')
 class _TellArgs(TypedDict):
     agent: str
     text: str
     name: NotRequired[str]
 
 
+@with_config(extra='forbid')
 class _ReactArgs(TypedDict):
     emoji: str
 
 
+@with_config(extra='forbid')
 class _NotifyArgs(TypedDict):
     agent: str
     text: str
@@ -2092,98 +2132,90 @@ class _NotifyArgs(TypedDict):
     widget: NotRequired[int]
 
 
+@with_config(extra='forbid')
 class _RequestArgs(TypedDict):
-    # The schema of claude-agent-sdk takes a JSON value other than null as
-    # this union.
+    # The request tool takes a JSON value other than null.
     request: str | int | float | bool | list | dict
 
 
-def _no_agent(agent: str) -> ToolResult:
-    return error(f'No agent {agent}@{bot.bot.username}.')
+@with_config(extra='forbid')
+class _AgentsArgs(TypedDict):
+    pass
 
 
-_SENT: ToolResult = {'content': [{'type': 'text', 'text': 'Sent.'}]}
+def _no_agent(agent: str) -> ValueError:
+    return ValueError(f'No agent {agent}@{bot.bot.username}.')
 
 
-def _remote_tools(msg: Message, by: Remote) -> list[Tool]:
-    '''The remote tools of this bot for the call of the agent `by` in the
-    message `msg`.'''
-
-    @tool('tell', 'Send `text` to the agent `agent` as the caller named `name`.', _TellArgs)
-    async def tell(args: _TellArgs) -> ToolResult:
-        name = args.get('name')
-        if not args['text']:
-            return error('`text` is empty.')
-        if name is not None and not is_name(name):
-            return error(f'A name is one line of up to {NAME_CHARS} characters.')
-        if (thread_id := thread_of(args['agent'])) is None:
-            return _no_agent(args['agent'])
-        peer = Peer(by.agent, name, msg.message_id)
-        _waits(thread_id, int(time.time()), args['text'], by.bot, None, peer)
-        return _SENT
-
-    @tool('react', 'React with `emoji` to the text that the call replies to.', _ReactArgs)
-    async def react(args: _ReactArgs) -> ToolResult:
-        if not args['emoji']:
-            return error('`emoji` is empty.')
-        if (sent := remote.sent(msg)) is None:
-            return error('The call replies to no text of this bot.')
-        writer, text = sent
-        if (thread_id := thread_of(writer)) is None:
-            return _no_agent(writer)
-        # `remote.sent` read the message that the call replies to.
-        assert msg.reply_to_message is not None
-        peer = Peer(by.agent, text=text)
-        _waits(
-            thread_id,
-            int(time.time()),
-            args['emoji'],
-            by.bot,
-            msg.reply_to_message.message_id,
-            peer,
-        )
-        return _SENT
-
-    @tool(
-        'notify',
-        'Run a turn of the agent `agent` about the `notify` text `text` of the page `page` or of '
-        'the widget of the message `widget` of the caller.',
-        _NotifyArgs,
+@_remote_tool('tell', _TellArgs)
+async def _tell(msg: Message, by: Remote, args: _TellArgs) -> None:
+    '''Sends `text` to the agent `agent` as the caller named `name`.'''
+    name = args.get('name')
+    if not args['text']:
+        raise ValueError('`text` is empty.')
+    if name is not None and not is_name(name):
+        raise ValueError(f'A name is one line of up to {NAME_CHARS} characters.')
+    if (thread_id := thread_of(args['agent'])) is None:
+        raise _no_agent(args['agent'])
+    _waits(
+        thread_id,
+        int(time.time()),
+        args['text'],
+        by.bot,
+        None,
+        Peer(by.agent, name, msg.message_id),
     )
-    async def notify(args: _NotifyArgs) -> ToolResult:
-        if ('page' in args) == ('widget' in args):
-            return error('Give `page` or `widget`.')
-        if (thread_id := thread_of(args['agent'])) is None:
-            return _no_agent(args['agent'])
-        event = 'page' if 'page' in args else 'widget'
-        wake = remote.Wake(by, msg.message_id)
-        create_task(_load((USER_ID, thread_id), guest=False).woken(event, args['text'], wake))
-        return _SENT
 
-    @tool(
-        'request',
-        'Send `request` to the `on_request` of the page or the widget whose `notify` the call '
-        'replies to.',
-        _RequestArgs,
+
+@_remote_tool('react', _ReactArgs)
+async def _react_to(msg: Message, by: Remote, args: _ReactArgs) -> None:
+    '''Reacts with `emoji` to the text that the call replies to.'''
+    if not args['emoji']:
+        raise ValueError('`emoji` is empty.')
+    if (sent := remote.sent(msg)) is None:
+        raise ValueError('The call replies to no text of this bot.')
+    writer, text = sent
+    if (thread_id := thread_of(writer)) is None:
+        raise _no_agent(writer)
+    # `remote.sent` read the message that the call replies to.
+    assert msg.reply_to_message is not None
+    peer = Peer(by.agent, text=text)
+    _waits(
+        thread_id, int(time.time()), args['emoji'], by.bot, msg.reply_to_message.message_id, peer
     )
-    async def request(args: _RequestArgs) -> ToolResult:
-        if (target := remote.woken(msg, by.agent)) is None:
-            return error('The call replies to no `notify` for the caller.')
-        if isinstance(target, str):
-            page = db.ai_page(target)
-            # The bot keeps the row of every published page.
-            assert page is not None
-            target = pages.Source(target, page[1])
-        await send(target, args['request'], by, _notified, _tools)
-        return _SENT
 
-    @tool('agents', 'List the open agents.', AgentsArgs)
-    async def agents(_: AgentsArgs) -> ToolResult:
-        return {
-            'content': [{'type': 'text', 'text': json.dumps(listed(_open()), ensure_ascii=False)}]
-        }
 
-    return [tell, react, notify, request, agents]
+@_remote_tool('notify', _NotifyArgs)
+async def _notify(msg: Message, by: Remote, args: _NotifyArgs) -> None:
+    '''Runs a turn of the agent `agent` about the `notify` text `text` of the
+    page `page` or of the widget of the message `widget` of the caller.'''
+    if ('page' in args) == ('widget' in args):
+        raise ValueError('Give `page` or `widget`.')
+    if (thread_id := thread_of(args['agent'])) is None:
+        raise _no_agent(args['agent'])
+    event = 'page' if 'page' in args else 'widget'
+    wake = remote.Wake(by, msg.message_id)
+    create_task(_load((USER_ID, thread_id), guest=False).woken(event, args['text'], wake))
+
+
+@_remote_tool('request', _RequestArgs)
+async def _request(msg: Message, by: Remote, args: _RequestArgs) -> None:
+    '''Sends `request` to the `on_request` of the page or the widget whose
+    `notify` the call replies to.'''
+    if (target := remote.woken(msg, by.agent)) is None:
+        raise ValueError('The call replies to no `notify` for the caller.')
+    if isinstance(target, str):
+        page = db.ai_page(target)
+        # The bot keeps the row of every published page.
+        assert page is not None
+        target = pages.Source(target, page[1])
+    await send(target, args['request'], by, _notified, _tools)
+
+
+@_remote_tool('agents', _AgentsArgs)
+async def _agents(*_: object) -> list[dict[str, str]]:
+    '''Lists the open agents.'''
+    return listed(_open())
 
 
 async def handle_widget_query(query: object):

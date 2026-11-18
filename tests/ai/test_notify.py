@@ -46,7 +46,7 @@ async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes(
     monkeypatch: pytest.MonkeyPatch,
 ):
     db.set_ai_agent_name(USER_ID, SOUTH, 'South')
-    remote_agents = json.dumps([{'id': 'far', 'name': 'Far'}, {'id': 'near'}])
+    remote_agents = [{'id': 'far', 'name': 'Far'}, {'id': 'near'}]
     monkeypatch.setattr(remote, 'call', call := AsyncMock(return_value=remote_agents))
     tool = agents_tool(OWNER, lambda: [SOUTH, EAST])
     listed = json.loads((await tool.handler({}))['content'][0]['text'])
@@ -66,10 +66,9 @@ async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes(
     ('found', 'listed'),
     [
         (ValueError('The bot @Other_Bot did not answer within 60 seconds.'), []),
-        ('{"id": "far"}', []),
-        ('not json', []),
+        ({'id': 'far'}, []),
         (
-            '[{"id": "far", "role": "x"}, {"id": 1}, {"id": "near", "name": 2}, {"id": "ok"}]',
+            [{'id': 'far', 'role': 'x'}, {'id': 1}, {'id': 'near', 'name': 2}, {'id': 'ok'}],
             ['ok'],
         ),
     ],
@@ -77,7 +76,7 @@ async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes(
 async def test_the_agents_tool_leaves_out_and_logs_what_another_bot_fails_to_give(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    found: str | ValueError,
+    found: object,
     listed: list[str],
 ):
     monkeypatch.setattr(remote, 'call', AsyncMock(side_effect=[found]))

@@ -114,7 +114,7 @@ async def _remote(by: int, to: remote.Bot) -> list[dict[str, str]]:
     '''The open agents of the bot `to` as the agent `by` asks for them, with
     the ids that this bot gives them.'''
     try:
-        found = json.loads(await remote.call(to.id, agent_id(by), 'agents', {}))
+        found = await remote.call(to.id, agent_id(by), 'agents', {})
     except ValueError as e:
         log.warning('ai: bot %d: agents: %s', to.id, e)
         return []
@@ -124,10 +124,10 @@ async def _remote(by: int, to: remote.Bot) -> list[dict[str, str]]:
     agents: list[dict[str, str]] = []
     for agent in found:
         match agent:
-            case {'id': str(id), **rest} if rest.keys() <= {'name'} and all(
-                isinstance(v, str) for v in rest.values()
-            ):
-                agents.append({**agent, 'id': remote.Remote(to.id, id).id})
+            case {'id': str(id), 'name': str(name)} if len(agent) == 2:
+                agents.append({'id': remote.Remote(to.id, id).id, 'name': name})
+            case {'id': str(id)} if len(agent) == 1:
+                agents.append({'id': remote.Remote(to.id, id).id})
             case _:
                 log.warning('ai: bot %d: agents: bad agent: %s', to.id, agent)
     return agents
