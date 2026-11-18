@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import dataclasses
 import functools
 import html
@@ -1519,8 +1520,7 @@ class Session:
                 env={**self._options.env, 'DISABLE_AUTO_COMPACT': '1'},
             )
         )
-        async with asyncio.timeout(CONNECT_SECS):
-            await client.connect()
+        await _connected(client)
         try:
             yield client
         finally:
@@ -1854,8 +1854,7 @@ class Session:
                     fork_session=resume not in (None, self._id),
                 )
             )
-            async with asyncio.timeout(CONNECT_SECS):
-                await client.connect()
+            await _connected(client)
             self._client = client
             # The transcript exists from the first prompt on, and the CLI refuses
             # to create it again under the same id.
@@ -1899,6 +1898,15 @@ class Session:
         if (client := self._client) is not None:
             self._client = None
             await client.disconnect()
+
+
+async def _connected(client: ClaudeSDKClient):
+    '''Connects `client` in an empty context. The SDK runs each tool call of
+    the client in a task that inherits the context of the connection, and the
+    task that connects may hold the context of the tool call that started its
+    turn.'''
+    async with asyncio.timeout(CONNECT_SECS):
+        await asyncio.create_task(client.connect(), context=contextvars.Context())
 
 
 sessions: dict[Key, Session] = {}

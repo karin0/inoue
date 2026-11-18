@@ -148,7 +148,7 @@ class FakeClient:
         self.instances.append(self)
 
     async def connect(self):
-        pass
+        self.from_command = tool_socket.FROM_COMMAND.get()
 
     async def __aenter__(self) -> Self:
         return self
@@ -451,6 +451,17 @@ async def test_a_failed_turn_shows_the_error_and_the_next_turn_resumes(
 
     await ask('a')
     assert clients[1].options.resume == clients[0].options.session_id
+
+
+async def test_a_client_connects_outside_the_context_of_the_call_that_started_its_turn(
+    clients: list[FakeClient],
+):
+    token = tool_socket.FROM_COMMAND.set(True)
+    try:
+        await ask('a')
+    finally:
+        tool_socket.FROM_COMMAND.reset(token)
+    assert not clients[0].from_command
 
 
 async def test_a_turn_reconnects_once_to_a_cli_that_died_while_idle(
