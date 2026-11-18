@@ -3,15 +3,16 @@ each other's bot through private messages between the bots, so that they
 exchange texts and reactions, list the agents of each bot and share their
 pages and widgets.
 
-Each such message is the hexadecimal HMAC-SHA256 of a JSON object under
-`REMOTE_AGENT_KEY`, a space and the object, which holds the Unix time `at` of
-its sending. A call holds the id `from` of the calling agent within its bot,
-the `tool`, its `arguments` and an `id`, and its result holds that id as
-`result` with the `text` of the result, or with the `error` of a call that
-failed. Telegram gives the bot that sent a message, so `from` holds no bot, and
-the key shows that the bot itself wrote the message, which its token alone
-could also send. A call that is about an earlier call of the other bot, such as
-a reaction to a text, replies to the message of that call.'''
+The text of each such message is a JSON object, which holds the Unix time `at`
+of its sending, and the text of the disabled button under it is the hexadecimal
+HMAC-SHA256 of the text under `REMOTE_AGENT_KEY`. A call holds the id `from` of
+the calling agent within its bot, the `tool`, its `arguments` and an `id`, and
+its result holds that id as `result` with the `text` of the result, or with the
+`error` of a call that failed. Telegram gives the bot that sent a message, so
+`from` holds no bot, and the key shows that the bot itself wrote the message,
+which its token alone could also send. A call that is about an earlier call of
+the other bot, such as a reaction to a text, replies to the message of that
+call.'''
 
 import asyncio
 import hmac
@@ -27,7 +28,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from telegram.constants import ChatType
 from telegram.error import BadRequest, Forbidden
 
-from bot import bot
+from bot import bot, disabled_button
 from inoue.env import MAX_TEXT_LENGTH, REMOTE_AGENT_BOTS, REMOTE_AGENT_KEY
 
 if TYPE_CHECKING:
@@ -162,10 +163,14 @@ def _mac(body: str) -> str:
 
 def read(m: Message) -> object:
     '''The JSON of the message `m` of another bot.'''
-    mac, _, body = (m.text or '').partition(' ')
-    if not hmac.compare_digest(mac.encode(), _mac(body).encode()):
-        raise ValueError('bad signature')
-    letter = json.loads(body)
+    body = m.text or ''
+    match m.reply_markup:
+        case InlineKeyboardMarkup(inline_keyboard=((InlineKeyboardButton(text=mac),),)) if (
+            hmac.compare_digest(mac.encode(), _mac(body).encode())
+        ):
+            letter = json.loads(body)
+        case _:
+            raise ValueError('bad signature')
     sent = m.date.timestamp()
     match letter:
         case {'at': int(at)} if abs(sent - at) <= SKEW_SECS:
@@ -191,13 +196,15 @@ _calls: dict[str, asyncio.Future[tuple[str, bool]]] = {}
 
 
 async def _send(to: int, fields: Mapping[str, object], reply_to: int | None = None):
-    body = json.dumps({'at': int(time()), **fields}, ensure_ascii=False)
-    text = f'{_mac(body)} {body}'
+    text = json.dumps({'at': int(time()), **fields}, ensure_ascii=False)
     if (over := len(text) - MAX_TEXT_LENGTH) > 0:
         raise ValueError(f'The text is {over} characters too long.')
     try:
         await bot.send_message(
-            to, text, reply_parameters=None if reply_to is None else ReplyParameters(reply_to)
+            to,
+            text,
+            reply_markup=InlineKeyboardMarkup.from_button(disabled_button(_mac(text))),
+            reply_parameters=None if reply_to is None else ReplyParameters(reply_to),
         )
     except (BadRequest, Forbidden) as e:
         raise ValueError(f'Telegram refused the message to the bot {_name(to)}: {e}') from e
@@ -264,7 +271,7 @@ def _quoted(m: Message) -> object:
     ):
         return None
     try:
-        return json.loads(r.text.partition(' ')[2])
+        return json.loads(r.text)
     except ValueError:
         return None
 

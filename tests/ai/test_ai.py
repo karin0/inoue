@@ -57,7 +57,7 @@ from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, 
 from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
-from bot import MediaPayload, PhotoPayload, StickerPayload, tasks
+from bot import MediaPayload, PhotoPayload, StickerPayload, disabled_button, tasks
 from inoue.ai import packs, remote, tool_socket
 from inoue.ai import session as ai
 from inoue.ai.history import agent_markup, record
@@ -4574,45 +4574,60 @@ def other_bot(monkeypatch: pytest.MonkeyPatch) -> None:
 KEY = b'key'
 
 
-def sign(body: str, key: bytes = KEY) -> str:
-    return f'{hmac.new(key, body.encode(), "sha256").hexdigest()} {body}'
+def signature(text: str, key: bytes = KEY) -> InlineKeyboardMarkup:
+    '''The button that signs `text` with `key`.'''
+    return InlineKeyboardMarkup.from_button(
+        disabled_button(hmac.new(key, text.encode(), 'sha256').hexdigest())
+    )
 
 
-def signed(fields: object, key: bytes = KEY) -> str:
-    return sign(json.dumps(fields), key)
+def signed(fields: object, key: bytes = KEY) -> dict[str, object]:
+    '''The text and the button of a message that signs `fields` with `key`.'''
+    text = json.dumps(fields)
+    return {'text': text, 'reply_markup': signature(text, key).to_dict()}
 
 
-def opened(text: str) -> dict[str, object]:
-    '''The JSON of a message that this bot signed at the time 0.'''
-    body = text.partition(' ')[2]
-    assert sign(body) == text
-    fields = json.loads(body)
+def opened(text: str, markup: object) -> dict[str, object]:
+    '''The JSON of the message that this bot signed with the buttons `markup`
+    at the time 0.'''
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert markup.to_dict() == signature(text).to_dict()
+    fields = json.loads(text)
     assert fields.pop('at') == 0
     return fields
 
 
 def calls(posts: AsyncMock) -> list[dict[str, object]]:
     '''The calls that this bot sent the other bot, without their ids.'''
-    sent = [opened(c.args[1]) for c in posts.await_args_list if c.args[0] == 900]
+    sent = [
+        opened(c.args[1], c.kwargs['reply_markup'])
+        for c in posts.await_args_list
+        if c.args[0] == 900
+    ]
     return [{k: v for k, v in c.items() if k != 'id'} for c in sent if 'tool' in c]
 
 
 def results(posts: AsyncMock) -> list[dict[str, object]]:
     '''The results that this bot sent the other bot.'''
-    sent = [opened(c.args[1]) for c in posts.await_args_list if c.args[0] == 900]
+    sent = [
+        opened(c.args[1], c.kwargs['reply_markup'])
+        for c in posts.await_args_list
+        if c.args[0] == 900
+    ]
     return [c for c in sent if 'result' in c]
 
 
-def letter(id: int, fields: object, about: dict[str, object] | None = None) -> TgMessage:
-    '''The message `id` that the other bot sent this one with `fields`, which
-    replies to the message 30 of this bot with `about`.'''
+def from_other(id: int, content: dict[str, object], about: object = None) -> TgMessage:
+    '''The message `id` that the other bot sent this one with `content`, its
+    text and its buttons, which replies to the message 30 of this bot with the
+    JSON `about`.'''
     chat = {'id': 900, 'type': 'private'}
     data: dict[str, object] = {
         'message_id': id,
         'date': 0,
         'chat': chat,
         'from': OTHER_BOT,
-        'text': signed({'at': 0, **fields} if isinstance(fields, dict) else fields),
+        **content,
     }
     if about is not None:
         data['reply_to_message'] = {
@@ -4620,9 +4635,17 @@ def letter(id: int, fields: object, about: dict[str, object] | None = None) -> T
             'date': 0,
             'chat': chat,
             'from': BOT_SENDER,
-            'text': signed(about),
+            **signed(about),
         }
     return TgMessage.de_json(data, None)
+
+
+def letter(id: int, fields: object, about: dict[str, object] | None = None) -> TgMessage:
+    '''The message `id` that the other bot signed with `fields` at the time 0,
+    which replies to the message 30 of this bot with `about`.'''
+    return from_other(
+        id, signed({'at': 0, **fields} if isinstance(fields, dict) else fields), about
+    )
 
 
 def remote_call(tool: str, arguments: dict[str, object], by: str = 'far', id: str = 'c1') -> dict:
@@ -4640,7 +4663,9 @@ def answered(posts: AsyncMock) -> dict[str, dict[str, object]]:
     handled: list[asyncio.Task] = []
 
     def answering(chat_id: int, text: str, **kwargs: object) -> TgMessage:
-        if chat_id == 900 and (tool := (fields := opened(text)).get('tool')) in given:
+        if chat_id == 900 and (
+            (tool := (fields := opened(text, kwargs['reply_markup'])).get('tool')) in given
+        ):
             back = letter(next(ids), {'result': fields['id'], **given[cast('str', tool)]})
             handled.append(asyncio.create_task(handle_remote(back, 900)))
         return post(chat_id, text, **kwargs)
@@ -4679,7 +4704,7 @@ async def test_tell_calls_the_tell_of_the_bot_of_an_agent_of_another_bot(
     assert answers(told) == [
         (False, 'Sent to agent far@other_bot.'),
         (True, 'No agent far@nobody.'),
-        (True, 'The text is 191 characters too long.'),
+        (True, 'The text is 126 characters too long.'),
         (True, 'No agent far@Other_Bot.'),
         (True, 'The bot @Other_Bot did not answer within 0.01 seconds.'),
     ]
@@ -4827,9 +4852,16 @@ TELL = remote_call('tell', {'agent': 'nobody', 'text': 'hi'})
 
 @pytest.mark.usefixtures('other_bot')
 @pytest.mark.parametrize(
-    ('text', 'now'),
+    ('content', 'now'),
     [
-        (json.dumps({**TELL, 'at': 0}), 0),
+        ({'text': json.dumps({**TELL, 'at': 0})}, 0),
+        (
+            {
+                'text': json.dumps({**TELL, 'at': 0}),
+                'reply_markup': signature(json.dumps({**TELL, 'at': 1})).to_dict(),
+            },
+            0,
+        ),
         (signed({**TELL, 'at': 0}, b'other'), 0),
         (signed({**TELL, 'at': remote.SKEW_SECS + 1}), 0),
         (signed(TELL), 0),
@@ -4842,14 +4874,11 @@ async def test_a_message_of_another_bot_that_the_key_did_not_sign_in_time_is_ign
     posts: AsyncMock,
     caplog: pytest.LogCaptureFixture,
     fired: list[asyncio.Task],
-    text: str,
+    content: dict[str, object],
     now: int,
 ):
     monkeypatch.setattr(remote, 'time', lambda: now)
-    message = letter(40, {})
-    message._unfreeze()
-    message.text = text
-    await handle_remote(message, 900)
+    await handle_remote(from_other(40, content), 900)
     # A call that this bot took would end before these checks.
     await asyncio.gather(*fired)
     assert fired == []
@@ -4862,7 +4891,7 @@ async def test_a_result_too_long_for_a_message_goes_back_as_an_error(posts: Asyn
     await remote.answer(900, 'c1', 'a' * 5000, failed=False)
     await remote.answer(900, 'c2', 'b' * 5000, failed=True)
     assert results(posts) == [
-        {'result': 'c1', 'error': 'The text is 1006 characters too long.'},
+        {'result': 'c1', 'error': 'The text is 941 characters too long.'},
         {'result': 'c2', 'error': 'b' * remote.ERROR_CHARS},
     ]
 
@@ -5080,7 +5109,7 @@ async def test_a_notify_of_another_bot_runs_a_turn_whose_requests_go_to_that_bot
         await spin()
         sent = posts.await_args
         assert sent is not None
-        fields = opened(sent.args[1])
+        fields = opened(sent.args[1], sent.kwargs['reply_markup'])
         id = fields.pop('id')
         assert (sent.args[0], fields) == (
             900,
