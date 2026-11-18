@@ -9,7 +9,7 @@ from .dispatch import (
     commands,
     start,
 )
-from .env import Driver, log, register
+from .env import Driver, MemoryDriver, log, register
 from .payload import (
     AudioPayload,
     CachedPayload,
@@ -33,6 +33,7 @@ __all__ = [
     'log',
     'register',
     'Driver',
+    'MemoryDriver',
     'app',
     'bot',
     'UPLOAD_LIMIT',

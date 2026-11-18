@@ -35,8 +35,9 @@ standalone through `python -m render_core.cli`.
 
 `bot/` is the Telegram layer. It does not import `inoue`: `bot/env.py` declares
 a `Driver` protocol that `inoue/driver.py` implements and registers, which keeps
-this deployment's chat ids, database and commands out of `bot/`. `inoue` replies
-through the protocols of `bot/`.
+this deployment's chat ids, database and commands out of `bot/`. A script that
+tries `bot/` or the Bot API without `inoue` registers `bot.MemoryDriver()`
+instead. `inoue` replies through the protocols of `bot/`.
 
 `inoue/` is everything specific to this bot. Its render half spans five
 modules. `render.py` handles commands, buttons and callbacks, `render_ctx.py`

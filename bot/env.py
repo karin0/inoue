@@ -54,6 +54,60 @@ class Driver(Protocol):
     def stage_message(chat_id: int, message_id: int) -> Awaitable[Message]: ...
 
 
+class MemoryDriver(Driver):
+    '''A driver for a program that uses the bot without a deployment, such as a
+    script that tries `bot/` or the Bot API. It keeps the state of `bot/` in
+    memory, and refuses to stage media or answer updates, which take the chats
+    of a deployment.'''
+
+    __slots__ = ('_store',)
+
+    def __init__(self) -> None:
+        self._store: dict[str, str] = {}
+
+    def __setitem__(self, key: str, value: str) -> None:
+        self._store[key] = value
+
+    def __getitem__(self, key: str) -> str:
+        return self._store[key]
+
+    def get(self, key: str) -> str | None:
+        return self._store.get(key)
+
+    def discard(self, key: str) -> None:
+        self._store.pop(key, None)
+
+    async def post_init(self) -> None:
+        pass
+
+    async def post_stop(self) -> None:
+        pass
+
+    @staticmethod
+    def on_error(e: Exception | None) -> None:
+        log.error('Error: %r', e, exc_info=e)
+
+    @staticmethod
+    def on_sent(message: Message, /) -> None:
+        pass
+
+    @staticmethod
+    def on_deleted(chat_id: int, message_id: int, /) -> None:
+        pass
+
+    @staticmethod
+    def get_update(rs: Responder | None, /, *, public: bool) -> Update:
+        raise NotImplementedError
+
+    @staticmethod
+    def stage_media(payload: MediaPayload, /, *, caption: str | None) -> Awaitable[Message]:
+        raise NotImplementedError
+
+    @staticmethod
+    def stage_message(chat_id: int, message_id: int) -> Awaitable[Message]:
+        raise NotImplementedError
+
+
 driver: Driver
 
 
