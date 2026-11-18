@@ -13,7 +13,6 @@ import pytest
 
 from claude_agent_sdk import create_sdk_mcp_server
 from PIL import Image, ImageColor
-from ptbcontrib.aiohttp_request import AiohttpRequest
 from telegram import Dice, Message, Sticker, StickerSet
 from telegram.error import BadRequest
 from telegram.request import RequestData
@@ -110,8 +109,8 @@ def receive(*messages: dict[str, object]):
 async def call(payload: bytes, code: int = 200, **parameters: object) -> object:
     '''Makes a call with `parameters` that Telegram answers with `payload`.'''
     data = RequestData([RequestParameter(k, v, None) for k, v in parameters.items()])
-    with patch.object(AiohttpRequest, 'do_request', AsyncMock(return_value=(code, payload))):
-        return await Request.__new__(Request).post('https://api.test/x', data)
+    with patch.object(Request, 'do_request', AsyncMock(return_value=(code, payload))):
+        return await Request(pool_size=1, timeout=1).post('https://api.test/x', data)
 
 
 async def respond(result: object, **parameters: object):
@@ -206,8 +205,8 @@ async def test_a_failed_call_raises_as_usual():
 
 
 async def test_a_download_returns_its_bytes():
-    with patch.object(AiohttpRequest, 'do_request', AsyncMock(return_value=(200, b'\x89PNG'))):
-        assert await Request.__new__(Request).retrieve('https://api.test/file') == b'\x89PNG'
+    with patch.object(Request, 'do_request', AsyncMock(return_value=(200, b'\x89PNG'))):
+        assert await Request(pool_size=1, timeout=1).retrieve('https://api.test/file') == b'\x89PNG'
 
 
 async def test_a_request_fails_to_initialize_before_a_driver_is_registered(
@@ -215,7 +214,7 @@ async def test_a_request_fails_to_initialize_before_a_driver_is_registered(
 ):
     monkeypatch.delattr(env, 'driver', raising=False)
     with pytest.raises(RuntimeError, match='register a Driver'):
-        await Request.__new__(Request).initialize()
+        await Request(pool_size=1, timeout=1).initialize()
 
 
 async def test_a_failure_to_record_a_message_raises_as_itself(monkeypatch: pytest.MonkeyPatch):

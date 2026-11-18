@@ -1,12 +1,74 @@
-from ptbcontrib.aiohttp_request import AiohttpRequest
+import aiohttp
+
 from telegram import Message
 from telegram._utils.types import ODVInput
-from telegram.request import RequestData
+from telegram.error import NetworkError, TimedOut
+from telegram.request import BaseRequest, RequestData
 
 from . import env
 
 # The fields of a rich message that hold what its sender wrote.
 RICH_SOURCES = ('markdown', 'html')
+
+
+class AiohttpRequest(BaseRequest):
+    '''Sends the requests of a `Bot` through an aiohttp session that `initialize`
+    creates in the running loop, so the object can be built before any loop.
+    Each request is bounded by one total timeout, `upload_timeout` when it
+    carries files.'''
+
+    __slots__ = ('_pool_size', '_session', '_timeout', '_upload_timeout')
+
+    def __init__(self, pool_size: int, timeout: float, upload_timeout: float | None = None):
+        self._pool_size = pool_size
+        self._timeout = timeout
+        self._upload_timeout = timeout if upload_timeout is None else upload_timeout
+
+    @property
+    def read_timeout(self) -> float:
+        return self._timeout
+
+    async def initialize(self) -> None:
+        self._session = aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=self._pool_size),
+            headers={'User-Agent': self.USER_AGENT},
+        )
+
+    async def shutdown(self) -> None:
+        await self._session.close()
+
+    # `getUpdates` passes its `read_timeout` as the poll period plus
+    # `self.read_timeout`, which has to bound the whole request. No caller passes
+    # the other timeouts.
+    async def do_request(
+        self,
+        url: str,
+        method: str,
+        request_data: RequestData | None = None,
+        read_timeout: ODVInput[float] = BaseRequest.DEFAULT_NONE,
+        write_timeout: ODVInput[float] = BaseRequest.DEFAULT_NONE,
+        connect_timeout: ODVInput[float] = BaseRequest.DEFAULT_NONE,
+        pool_timeout: ODVInput[float] = BaseRequest.DEFAULT_NONE,
+    ) -> tuple[int, bytes]:
+        data = None
+        total = self._timeout
+        if request_data is not None:
+            data = aiohttp.FormData(request_data.json_parameters)
+            for name, (filename, content, mime) in request_data.multipart_data.items():
+                data.add_field(name, content, filename=filename, content_type=mime)
+            if request_data.contains_files:
+                total = self._upload_timeout
+        if isinstance(read_timeout, int | float):
+            total = read_timeout
+        try:
+            async with self._session.request(
+                method, url, data=data, timeout=aiohttp.ClientTimeout(total=total)
+            ) as res:
+                return res.status, await res.read()
+        except TimeoutError as e:
+            raise TimedOut from e
+        except aiohttp.ClientError as e:
+            raise NetworkError(f'aiohttp.{type(e).__name__}: {e}') from e
 
 
 class Request(AiohttpRequest):

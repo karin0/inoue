@@ -1,4 +1,3 @@
-import asyncio
 import atexit
 import fcntl
 import os
@@ -9,13 +8,6 @@ from typing import TYPE_CHECKING
 from telegram import MessageOriginChannel, Update, User
 from telegram.constants import ChatID, ChatType
 from telegram.ext import BaseHandler, ContextTypes
-
-# aiohttp must be initialized after a event loop is set.
-try:
-    asyncio.get_running_loop()
-except RuntimeError:
-    asyncio.set_event_loop(asyncio.new_event_loop())
-
 
 from bot import Responder, app, effective_sender, shorten
 

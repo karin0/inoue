@@ -2,13 +2,11 @@ import os
 
 from typing import TYPE_CHECKING
 
-from aiohttp import ClientTimeout
-from ptbcontrib.aiohttp_request import AiohttpRequest
 from telegram.ext import Application, ApplicationBuilder, ContextTypes
 
 from . import env, tasks
 from .env import log
-from .request import Request
+from .request import AiohttpRequest, Request
 
 if TYPE_CHECKING:
     from telegram import Bot
@@ -30,13 +28,12 @@ async def handle_error(update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def _build_app() -> Application:
-    timeout = ClientTimeout(total=30)
     builder = (
         ApplicationBuilder()
         .token(os.environ['TELEGRAM_BOT_TOKEN'])
         # Telegram may take minutes to accept a large upload.
-        .request(Request(connection_pool_size=5, client_timeout=timeout, media_total_timeout=600))
-        .get_updates_request(AiohttpRequest(connection_pool_size=5, client_timeout=timeout))
+        .request(Request(pool_size=5, timeout=30, upload_timeout=600))
+        .get_updates_request(AiohttpRequest(pool_size=5, timeout=30))
         .concurrent_updates(True)
         .post_init(_post_init)
         .post_stop(_post_stop)
