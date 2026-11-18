@@ -20,7 +20,7 @@ from telegram.request import RequestData
 from telegram.request._requestparameter import RequestParameter
 from telethon.tl.types import InputPeerUser
 
-from bot import PhotoPayload, StickerPayload, VoicePayload, message_responder
+from bot import PhotoPayload, StickerPayload, VoicePayload, env, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
 from inoue.ai import chat_tools, frames, history, packs, screenshot, tool_socket
@@ -208,6 +208,14 @@ async def test_a_failed_call_raises_as_usual():
 async def test_a_download_returns_its_bytes():
     with patch.object(AiohttpRequest, 'do_request', AsyncMock(return_value=(200, b'\x89PNG'))):
         assert await Request.__new__(Request).retrieve('https://api.test/file') == b'\x89PNG'
+
+
+async def test_a_request_fails_to_initialize_before_a_driver_is_registered(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delattr(env, 'driver', raising=False)
+    with pytest.raises(RuntimeError, match='register a Driver'):
+        await Request.__new__(Request).initialize()
 
 
 async def test_a_failure_to_record_a_message_raises_as_itself(monkeypatch: pytest.MonkeyPatch):

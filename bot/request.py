@@ -17,6 +17,13 @@ class Request(AiohttpRequest):
 
     __slots__ = ()
 
+    # `on_sent` runs after Telegram has taken the message, where a failure makes
+    # the caller send it again.
+    async def initialize(self) -> None:
+        if not hasattr(env, 'driver'):
+            raise RuntimeError('register a Driver before initializing the bot')
+        await super().initialize()
+
     # `do_request` would report an error of `Driver.on_sent` as a network error,
     # which a caller answers by sending again.
     async def _request_wrapper(
