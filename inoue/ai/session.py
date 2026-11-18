@@ -70,6 +70,7 @@ from .agents import (
     agent_id,
     agent_name,
     agent_of,
+    agents_tool,
     is_id,
     is_name,
     name_tool,
@@ -1058,6 +1059,7 @@ class Session:
                 schedule_tool(self),
                 tell_tool(self),
                 name_tool(key[1]),
+                agents_tool(),
                 edit_tool(),
                 request_tool(key[1], lambda: self._current().source, _notified),
             )

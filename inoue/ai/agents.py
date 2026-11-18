@@ -3,6 +3,7 @@ which runs the session of one topic. `/name` gives an agent its id and its name,
 and the agent may give itself a name or remove it. An agent without an id has the id
 `topic-<topic>`, and one without a name has the name of the bot.'''
 
+import json
 import re
 
 from typing import TYPE_CHECKING, TypedDict
@@ -87,3 +88,24 @@ def name_tool(agent: int) -> SdkMcpTool[NameArgs]:
         }
 
     return name
+
+
+class AgentsArgs(TypedDict):
+    pass
+
+
+def agents_tool() -> SdkMcpTool[AgentsArgs]:
+    @tool(
+        'agents',
+        'List the agents.',
+        AgentsArgs,
+    )
+    async def agents(_: AgentsArgs) -> ToolResult:
+        # Every topic with a session is an agent, as `thread_of` decides.
+        listed = [
+            {'id': agent_id(t), 'name': visible(agent_name(t))}
+            for t in db.ai_agent_threads(USER_ID)
+        ]
+        return {'content': [{'type': 'text', 'text': json.dumps(listed, ensure_ascii=False)}]}
+
+    return agents

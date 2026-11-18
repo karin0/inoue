@@ -2310,7 +2310,10 @@ async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'request', 'read', 'post']]
+    assert private == [
+        [],
+        ['schedule', 'tell', 'name', 'agents', 'edit', 'request', 'read', 'post'],
+    ]
 
 
 async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
@@ -2327,7 +2330,7 @@ async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [[], ['schedule', 'tell', 'name', 'edit', 'request', 'page']]
+    assert private == [[], ['schedule', 'tell', 'name', 'agents', 'edit', 'request', 'page']]
 
 
 async def test_only_the_private_chat_sends_widgets(

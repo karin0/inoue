@@ -49,6 +49,7 @@ SERVER = 'telegram'
 TOOLS = tuple(
     f'mcp__{SERVER}__{name}'
     for name in (
+        'agents',
         'chat',
         'edit',
         'media',
@@ -140,7 +141,7 @@ def _check(args: Mapping[str, object], names: Names, inside: str | None = None):
             place, owner = (
                 ('', 'The tool') if inside is None else (f' in `{inside}`', f'`{inside}`')
             )
-            known = ', '.join(f'`{n}`' for n in names)
+            known = ', '.join(f'`{n}`' for n in names) or 'no arguments'
             raise ValueError(f'Unknown argument `{k}`{place}. {owner} takes {known}.')
         if (inner := names[k]) is not None:
             _check(cast('Mapping[str, object]', v), inner, k)

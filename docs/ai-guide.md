@@ -20,14 +20,14 @@ in a topic of the private chat, needs the feature.
 | Pages of the Mini App | yes | no | choice |
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
-| Schedule, tell and name tools, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |
+| Schedule, tell, name and agents tools, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |
 | Idle session | wakes for a turn, within the limit that Agents below gives | compacts a large context and closes | choice |
 
 ## Agents
 
 An agent is the session of a topic of the private chat. It sets tasks, each of
 which starts a turn of its own at its time, sends a text through the tell tool
-to any agent whose id `USER_ID` tells it, and wakes for a turn once it has been
+to any agent that the agents tool lists, and wakes for a turn once it has been
 idle for most of the hour that the prompt cache holds its context. A reaction of
 `USER_ID` to a message of that chat starts a turn of the agent that wrote the
 message. After each message or reaction of `USER_ID`, only a fixed number of
