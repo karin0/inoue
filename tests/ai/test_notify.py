@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from bot import bot
 from inoue.ai import notify, remote
 from inoue.ai.agents import agents_tool
 from inoue.ai.chat_tools import strict
@@ -41,23 +40,19 @@ def test_another_notify_is_invalid(value: object):
         notify.texts(value, OWNER)
 
 
-async def test_the_agents_tool_lists_the_agents_that_a_notify_takes(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(bot.bot, 'first_name', 'Bot')
+async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes():
     db.set_ai_agent_name(USER_ID, SOUTH, 'South')
-    listed = json.loads((await agents_tool().handler({}))['content'][0]['text'])
-    for agent in ({'id': 'east', 'name': 'Bot'}, {'id': 'topic-32', 'name': 'South'}):
-        assert agent in listed
-    # The bot knows no agent of the other bot.
-    assert all(a.keys() == {'id', 'name'} for a in listed)
+    tool = agents_tool(lambda: [SOUTH, EAST])
+    listed = json.loads((await tool.handler({}))['content'][0]['text'])
+    # An agent without a name has none here.
+    assert listed == [{'id': 'east'}, {'id': 'topic-32', 'name': 'South'}]
     ids = [a['id'] for a in listed]
     assert len(notify.texts(dict.fromkeys(ids, 'a'), OWNER)) == len(ids)
 
 
 async def test_the_agents_tool_takes_no_arguments():
     with pytest.raises(ValueError, match='The tool takes no arguments'):
-        await strict(agents_tool()).handler({'a': 1})
+        await strict(agents_tool(list)).handler({'a': 1})
 
 
 def test_a_request_of_an_agent_tells_its_id():

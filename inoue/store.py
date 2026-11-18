@@ -418,13 +418,6 @@ class DataStore:
         ).fetchone()
         return None if row is None else row[0]
 
-    def ai_agent_threads(self, chat_id: int) -> list[int]:
-        '''The topic of each session of the private chat `chat_id`.'''
-        rows = self.conn.execute(
-            'SELECT thread_id FROM AiSession WHERE chat_id = ? ORDER BY thread_id;', (chat_id,)
-        )
-        return [thread_id for (thread_id,) in rows]
-
     def get_ai_agent_name(self, chat_id: int, thread_id: int) -> str | None:
         '''The name that `/name` or the agent itself gave the agent of the topic.'''
         row = self.conn.execute(

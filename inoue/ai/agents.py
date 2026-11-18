@@ -19,6 +19,8 @@ from inoue.text import visible
 from .chat_tools import ToolResult, error
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from claude_agent_sdk import SdkMcpTool
 
 NAME_CHARS = 64
@@ -94,18 +96,17 @@ class AgentsArgs(TypedDict):
     pass
 
 
-def agents_tool() -> SdkMcpTool[AgentsArgs]:
-    @tool(
-        'agents',
-        'List the agents.',
-        AgentsArgs,
-    )
+def agents_tool(threads: Callable[[], Iterable[int]]) -> SdkMcpTool[AgentsArgs]:
+    '''The agents tool, where `threads` gives the topics of the open agents.'''
+
+    @tool('agents', 'List the agents.', AgentsArgs)
     async def agents(_: AgentsArgs) -> ToolResult:
-        # Every topic with a session is an agent, as `thread_of` decides.
-        listed = [
-            {'id': agent_id(t), 'name': visible(agent_name(t))}
-            for t in db.ai_agent_threads(USER_ID)
-        ]
+        listed: list[dict[str, str]] = []
+        for t in sorted(threads()):
+            agent = {'id': agent_id(t)}
+            if (name := db.get_ai_agent_name(USER_ID, t)) is not None:
+                agent['name'] = visible(name)
+            listed.append(agent)
         return {'content': [{'type': 'text', 'text': json.dumps(listed, ensure_ascii=False)}]}
 
     return agents

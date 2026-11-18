@@ -2005,6 +2005,8 @@ async def test_agents_lists_the_state_of_each_open_agent(
     assert db.set_ai_agent(USER_ID, 5, '/ai/unused', 'claw', 'The Claw')
     idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
     assert ai.agents() == [f'topic-3: wakes at {clock(idle[USER_ID, 3])}', 'claw: running']
+    [listed] = (await call_tool(ai.agents_tool(ai._open), {}))['content']
+    assert json.loads(listed['text']) == [{'id': 'topic-3'}, {'id': 'claw', 'name': 'The Claw'}]
     FakeClient.gate.set()
     await running
 
@@ -4443,6 +4445,11 @@ async def test_the_on_request_of_a_widget_calls_the_tools_of_the_agent_of_its_to
         )
     )
     db.add_ai_widget(USER_ID, 80, str(handler))
+    # The session of the topic is open until its idle timer falls due, and
+    # that of another topic has closed.
+    db.set_ai_idle(USER_ID, 3, (int(time.time()) + 60, False))
+    db.add_ai_session(USER_ID, 9, str(uuid.uuid4()), cast('str', ai.CWD))
+    ai._load((USER_ID, 9), guest=False)
     await ai.handle_widget_query(
         {
             'id': 'q',
@@ -4454,7 +4461,7 @@ async def test_the_on_request_of_a_widget_calls_the_tools_of_the_agent_of_its_to
     )
     [(method, answer)] = [c.args[:2] for c in request.await_args_list]
     assert (method, answer['widget_query_id']) == ('answerWidgetQuery', 'q')
-    assert json.loads(answer['data']) == [{'id': 'topic-3', 'name': 'Bot'}]
+    assert json.loads(answer['data']) == [{'id': 'topic-3'}]
 
 
 @pytest.mark.usefixtures('agents')

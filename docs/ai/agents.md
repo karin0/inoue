@@ -12,9 +12,9 @@ record. Telegram shows
 one name for the bot, so the name of an agent appears in what Claude reads, as
 the name of the bot in the turns of that agent and as the sender of each message
 that the agent wrote, in the request of that agent for a grant and in `/agents`.
-The agents tool lists every topic that has a session, open or closed, since a
-text and a `notify` reach each of them. It lists no agent of another bot, since
-a bot cannot ask another for its agents.
+The agents tool lists the agents whose sessions are open, as `/agents` does,
+though a text and a `notify` also reach an agent whose session has closed. It
+lists no agent of another bot, since a bot cannot ask another for its agents.
 
 ## Turns without a message
 

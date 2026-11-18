@@ -1086,7 +1086,7 @@ class Session:
                 schedule_tool(self),
                 tell_tool(self),
                 name_tool(key[1]),
-                agents_tool(),
+                agents_tool(_open),
                 edit_tool(),
                 request_tool(key[1], lambda: self._current().source, _notified, _tools),
             )
@@ -2328,14 +2328,19 @@ async def _shows_error(status: EditHandle) -> AsyncGenerator[None]:
         raise
 
 
-def agents() -> list[str]:
-    '''The id and the state of each open agent.'''
+def _open() -> dict[int, str]:
+    '''The state of each open agent by its topic.'''
     idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
-    return [
-        f'{agent_id(agent)}: {state}'
+    return {
+        agent: state
         for k, s in sessions.items()
         if (agent := agent_of(*k)) is not None and (state := s.state(idle.get(k))) is not None
-    ]
+    }
+
+
+def agents() -> list[str]:
+    '''The id and the state of each open agent.'''
+    return [f'{agent_id(agent)}: {state}' for agent, state in _open().items()]
 
 
 async def start():
