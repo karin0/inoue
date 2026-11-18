@@ -120,7 +120,7 @@ class Told:
         data = f'{AGENT_KEY}_{self.by.agent}@{self.by.bot}:{self.message_id}'
         rows = [(InlineKeyboardButton(f'From agent {self.by.id}', callback_data=data),)]
         if self.name is not None:
-            rows.append((InlineKeyboardButton(self.name, callback_data=f'{AGENT_KEY}_name'),))
+            rows.append((disabled_button(self.name),))
         return InlineKeyboardMarkup(rows)
 
 

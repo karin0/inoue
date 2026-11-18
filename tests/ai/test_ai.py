@@ -4779,9 +4779,9 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
     }
     assert told.args == (USER_ID, 'hi')
     assert told.kwargs['message_thread_id'] == 3
-    assert [[b.text for b in row] for row in told.kwargs['reply_markup'].inline_keyboard] == [
-        ['From agent far@Other_Bot'],
-        *([] if given is None else [[given]]),
+    assert told.kwargs['reply_markup'].to_dict()['inline_keyboard'] == [
+        [{'text': 'From agent far@Other_Bot', 'callback_data': 'agent_far@900:40'}],
+        *([] if given is None else [[{'text': given, 'disabled': {}}]]),
     ]
     # A reaction to the post goes to the message of the call.
     assert remote.told(told.kwargs['reply_markup']) == remote.Told(
