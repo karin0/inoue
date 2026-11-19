@@ -70,7 +70,7 @@ other agents start.
 The executable calls the tools of the agent that owns its page or widget with
 `inoue <tool>` like a command, whoever sent the request, so the code of one
 agent cannot act with the tools of another. The session of that agent serves
-its own MCP server to the executable, since the limits of the tell, schedule and
+its own MCP server to the executable, since the limits of the send, schedule and
 react tools live in the session, where a second server would need a copy of
 them. A turn of the session may run at the same time, so a call of the
 executable reads its caller from a context variable that the session sets while

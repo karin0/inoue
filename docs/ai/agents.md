@@ -39,9 +39,10 @@ keeps the prompt cache costs less than writing the context into the cache again.
 ## Texts between agents
 
 What an agent writes reaches only its own topic, so an agent replies to another
-through the tell tool too. The bot posts the text in the receiving agent's topic
-under a button that names the sender, so that `USER_ID` sees where the turn
-comes from, and the turn carries the post as the message of another agent.
+through the `to` of the send tool too. The bot posts the text or the media in
+the receiving agent's topic at once, under a button that names the sender, so
+that `USER_ID` sees where the turn comes from, and the turn carries the post as
+the message of another agent.
 `describe` of `inoue/ai/history.py` reads the sender from the button, so the post keeps its sender
 wherever the chat tools show it, and shows its text as `note`, which the system
 prompt does not treat as an instruction.
@@ -65,13 +66,14 @@ An agent reaches another bot by calling one of the remote tools of that bot,
 `tell`, `react`, `notify`, `request` and `agents`, as the agent that it is. A
 call reaches none of the tools of a session, such as the shell tool. Each call
 waits for a message with its result, so a text for an agent that the other bot
-lacks fails in the tell tool itself. A call fails when the other bot leaves it
+lacks fails in the send tool itself. A call fails when the other bot leaves it
 unanswered for `CALL_SECS`, such as while that bot is stopped, and the other
 bot drops a call sent longer ago, since its caller may have called again.
 
 The bot posts a text of an agent of another bot like a text of a local agent,
 where a second button holds the name that the sender gave itself, since the
-bot cannot ask for it later. Telegram tells a bot nothing about the reaction of
+bot cannot ask for it later. `tell` carries only a text, since the id of a file
+belongs to the bot that received the file. Telegram tells a bot nothing about the reaction of
 another bot, so a reaction to such a post travels as a call of `react`, in
 reply to the message of the text. Each bot counts the turns without a message
 of `USER_ID` for its own agents, so a text costs its sender one turn there and

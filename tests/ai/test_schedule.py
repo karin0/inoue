@@ -10,7 +10,7 @@ from claude_agent_sdk import RateLimitInfo, RateLimitStatus
 
 from inoue.ai import schedule
 from inoue.ai.chat_tools import stamp
-from inoue.ai.schedule import Quota, ScheduleArgs, Task, TellArgs, report, schedule_tool, tell_tool
+from inoue.ai.schedule import Quota, ScheduleArgs, Task, report, schedule_tool
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -20,7 +20,6 @@ class FakePlanner:
     def __init__(self):
         self.added: list[tuple[int, str]] = []
         self.ephemeral: list[bool] = []
-        self.told: list[tuple[str, str]] = []
 
     def add_task(self, at: int, note: str, *, ephemeral: bool) -> int:
         self.added.append((at, note))
@@ -35,9 +34,6 @@ class FakePlanner:
 
     def cancel_task(self, id: int) -> bool:
         return id <= len(self.added)
-
-    async def tell(self, agent: str, text: str):
-        self.told.append((agent, text))
 
 
 async def call(planner: FakePlanner, args: dict) -> tuple[bool, str]:
@@ -94,21 +90,6 @@ async def test_a_task_is_ephemeral_only_when_asked():
     await call(planner, {'note': 'x'})
     await call(planner, {'ephemeral': True})
     assert planner.ephemeral == [False, True]
-
-
-async def tell(planner: FakePlanner, args: dict) -> tuple[bool, str]:
-    r = await tell_tool(planner).handler(cast('TellArgs', args))
-    return r.get('is_error', False), r['content'][0]['text']
-
-
-async def test_tell_sends_a_stripped_text_and_refuses_an_empty_one():
-    planner = FakePlanner()
-    assert await tell(planner, {'agent': 'claw', 'text': ' hi\n'}) == (
-        False,
-        'Sent to agent claw.',
-    )
-    assert await tell(planner, {'agent': 'claw', 'text': ' '}) == (True, '`text` is empty.')
-    assert planner.told == [('claw', 'hi')]
 
 
 def test_only_a_task_set_in_a_turn_without_a_message_of_the_owner_is_unattended():

@@ -104,6 +104,7 @@ class MediaPayload[T: Content](Protocol):
         message_thread_id: int | None = None,
         disable_notification: bool | None = None,
         reply_to: int | None = None,
+        reply_markup: ReplyMarkup | None = None,
     ) -> Message:
         '''Sends this media to `chat_id`, in reply to the message `reply_to`.'''
         with open_content(self.content) as c:
@@ -112,6 +113,7 @@ class MediaPayload[T: Content](Protocol):
                 c,
                 caption=caption,
                 parse_mode=parse_mode,
+                reply_markup=reply_markup,
                 message_thread_id=message_thread_id,
                 disable_notification=disable_notification,
                 reply_parameters=(

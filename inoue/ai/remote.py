@@ -143,13 +143,10 @@ class Peer:
     a local one, whose `source` is that bot.'''
 
     agent: str
-    # The name that the agent gave itself, and the message of its text in the
-    # chat with its bot. The note of a task with neither this message nor a
-    # reaction is a `notify` for the agent that failed with `error`.
-    name: str | None = None
-    message_id: int | None = None
     # The text of this bot that a reaction is to.
     text: str | None = None
+    # The error of a `notify` for the agent, whose text the note of a task
+    # without a message holds.
     error: str | None = None
 
     def dump(self) -> str:
@@ -282,8 +279,8 @@ def _quoted(m: Message) -> object:
 
 def sent(m: Message) -> tuple[str, str] | None:
     '''The agent of this bot that sent the text that `m` replies to, which is a
-    text of the tell tool or a `notify` of a page or a widget of that agent,
-    and the text.'''
+    text that the send tool sent or a `notify` of a page or a widget of that
+    agent, and the text.'''
     match _quoted(m):
         case {'from': str(agent), 'tool': 'tell' | 'notify', 'arguments': {'text': str(text)}}:
             return agent, text

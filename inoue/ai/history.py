@@ -199,8 +199,9 @@ def _agent(m: Message) -> int | Told | None:
 
 
 def author(m: Message) -> int | Told | None:
-    '''The agent that wrote `m`, which is the agent that a text of the tell tool
-    names, or the agent of the topic of another message of the bot.'''
+    '''The agent that wrote `m`, which is the agent that the button of a text
+    between agents names, or the agent of the topic of another message of the
+    bot.'''
     if (agent := _agent(m)) is not None:
         return agent
     if m.forward_origin is None and m.from_user is not None and m.from_user.id == bot.bot.id:

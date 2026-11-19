@@ -1,6 +1,7 @@
 import json
 import mimetypes
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from claude_agent_sdk import tool
@@ -52,7 +53,8 @@ class WidgetArgs(TypedDict):
     on_request: NotRequired[str]
 
 
-class WidgetSendArgs(SendArgs):
+class AgentSendArgs(SendArgs):
+    to: NotRequired[str]
     widget: NotRequired[WidgetArgs]
 
 
@@ -65,6 +67,19 @@ type DiceSender = Callable[[Mapping[str, object], str], Awaitable[Message | None
 type WidgetSender = Callable[
     [Mapping[str, object], str, str | None, str | None, str | None], Awaitable[Message | None]
 ]
+# Sends the media of a send call with its caption, or its text alone without a
+# media, to the agent of its `to`.
+type Forward = Callable[
+    [Mapping[str, object], str, MediaPayload | None, str | None], Awaitable[None]
+]
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSends:
+    '''What only an agent sends: a widget, and a message to another agent.'''
+
+    widget: WidgetSender
+    forward: Forward
 
 
 def payload(file: Path) -> MediaPayload[Path]:
@@ -89,10 +104,9 @@ def send_tool(
     *,
     deliver: Deliver,
     dice: DiceSender,
-    widget: WidgetSender | None,
-) -> SdkMcpTool[WidgetSendArgs]:
-    '''The send tool, which also sends a widget through `widget` unless it is
-    None.'''
+    agent: AgentSends | None,
+) -> SdkMcpTool[AgentSendArgs]:
+    '''The send tool, which also sends what `agent` sends unless it is None.'''
     who = f'send: {chat_id}'
 
     def media(name: str) -> MediaPayload:
@@ -109,44 +123,67 @@ def send_tool(
         f'beside it as its caption, of at most {MessageLimit.CAPTION_LENGTH} characters.'
     )
     forms = '`path`, `message_id`, `sticker` and `dice`'
-    if widget is not None:
+    if agent is not None:
         # `docs.py` prints `widget.md` beside this file.
         description += (
             ' Or send a widget embedded inside the message, by `widget`: the HTML file at '
             '`path` with the optional `data` and `on_request`, and an optional `text` beside '
             f'`widget` as its caption. `{COMMAND} {DOCS} widget` in a shell command prints '
-            'the guide to writing one.'
+            'the guide to writing one. '
+            'With `to`, send a `path`, a `message_id` or a `sticker`, or a `text` alone of at '
+            f'most {MessageLimit.MAX_TEXT_LENGTH} characters, to the agent with that id instead, '
+            'which gets it as a message in a turn of its own. What an agent writes reaches '
+            'only its own chat, so a reply to another agent is also sent this way and arrives '
+            'in a later turn. An agent of another bot takes only `text`. In a turn without a '
+            'message of the owner, each send with `to` takes one of `turns_left`.'
         )
         forms = '`path`, `message_id`, `sticker`, `dice` and `widget`'
 
-    @tool('send', description, SendArgs if widget is None else WidgetSendArgs)
-    async def send(args: WidgetSendArgs) -> ToolResult:
+    @tool('send', description, SendArgs if agent is None else AgentSendArgs)
+    async def send(args: AgentSendArgs) -> ToolResult:
         caption = args.get('text')
-        if caption is not None and (n := len(caption)) > MessageLimit.CAPTION_LENGTH:
-            return error(
-                f'The `text` has {n} characters, over the limit of {MessageLimit.CAPTION_LENGTH}.'
-            )
+        to = args.get('to')
+        # The number of the forms of `forms` that the call gives.
+        given = len(args) - (caption is not None) - (to is not None)
+        limit = MessageLimit.CAPTION_LENGTH if given else MessageLimit.MAX_TEXT_LENGTH
+        if caption is not None and (n := len(caption)) > limit:
+            return error(f'The `text` has {n} characters, over the limit of {limit}.')
+
+        async def out(m: MediaPayload, caption: str | None) -> Message | None:
+            if to is None:
+                return await deliver(args, m, caption)
+            assert agent is not None
+            await agent.forward(args, to, m, caption)
+            return None
+
         match args:
-            case {'path': str(name)} if len(args) == 1 + (caption is not None):
+            case {'text': str(text)} if not given and to is not None and agent is not None:
+                if not text.strip():
+                    return error('`text` is empty.')
+                await agent.forward(args, to, None, text)
+                sent = None
+            case {'path': str(name)} if given == 1:
                 if isinstance(m := media(name), StickerPayload) and caption is not None:
                     return error('A sticker takes no `text`.')
-                sent = await deliver(args, m, caption)
-            case {'message_id': int(id)} if len(args) == 1 and history is not None:
+                sent = await out(m, caption)
+            case {'message_id': int(id)} if given == 1 and caption is None and history is not None:
                 match await history.payload(id):
+                    case Dice() if to is not None:
+                        return error('A dice goes only to this chat.')
                     case Dice(emoji=emoji):
                         sent = await dice(args, emoji)
                     case m:
-                        sent = await deliver(args, m, None)
-            case {'message_id': int()} if len(args) == 1:
+                        sent = await out(m, None)
+            case {'message_id': int()} if given == 1 and caption is None:
                 return error('This chat has no history to read.')
-            case {'sticker': str(address)} if len(args) == 1:
-                sent = await deliver(args, await packs.sticker(address), None)
-            case {'dice': str(emoji)} if len(args) == 1:
+            case {'sticker': str(address)} if given == 1 and caption is None:
+                sent = await out(await packs.sticker(address), None)
+            case {'dice': str(emoji)} if given == 1 and caption is None and to is None:
                 if emoji not in DiceEmoji:
                     return error(f'Telegram rolls only these emoji: {" ".join(DiceEmoji)}')
                 sent = await dice(args, emoji)
             case {'widget': {'path': str(name)} as w} if (
-                len(args) == 1 + (caption is not None) and widget is not None
+                given == 1 and to is None and agent is not None
             ):
                 html = shell.host_file(cwd, name, who, allowed=allowed()).read_text(
                     encoding='utf-8'
@@ -156,10 +193,16 @@ def send_tool(
                     if (e := w.get('on_request')) is None
                     else shell.executable(cwd, e, who, allowed=allowed())
                 )
-                sent = await widget(args, html, w.get('data'), caption, on_request)
+                sent = await agent.widget(args, html, w.get('data'), caption, on_request)
+            case _ if to is not None:
+                return error(
+                    'With `to`, give `text` alone or one of `path`, `message_id` and `sticker`.'
+                )
             case _:
                 return error(f'Give one of {forms}.')
         log.info('send: %d: %s', chat_id, args)
+        if to is not None:
+            return {'content': [{'type': 'text', 'text': f'Sent to {to}.'}]}
         # Only an edit of an inline message, which the Bot API answers with no
         # message, leaves none to describe.
         if sent is None:

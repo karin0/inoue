@@ -902,7 +902,7 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
         lambda: False,
         deliver=deliver,
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     result = await tool.handler({'path': 'a.webp'})
     described = json.loads(result['content'][0]['text'])

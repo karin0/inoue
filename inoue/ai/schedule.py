@@ -55,18 +55,26 @@ class Task:
     note: str
     # Whether a turn without a message of `USER_ID` set the task.
     unattended: bool
-    # The topic whose session set the task. A task for another topic is a text
-    # that the tell tool sent, which waits in the task table until its turn runs.
-    # A task of an agent of another bot has that bot here.
+    # The topic whose session set the task. A task for another topic waits in
+    # the task table until its turn runs. A task of an agent of another bot has
+    # that bot here.
     source: int
-    # The message that a reaction of the task is to, whose emoji the note holds.
-    # A reaction of `USER_ID` has its own topic as `source`, and that of another
-    # agent the topic of that agent. A reaction of an agent of another bot is to
-    # a message of the chat with that bot.
+    # The message of a text that another agent sent, which the bot posted in the
+    # topic of the task under the button of its sender, or the message that a
+    # reaction is to, whose emoji the note holds. A reaction of `USER_ID` has
+    # its own topic as `source`, and that of another agent the topic of that
+    # agent. A reaction of an agent of another bot is to a message of the chat
+    # with that bot.
     message_id: int | None
     peer: Peer | None = None
     # Whether the turn of the task runs in a copy of the session.
     ephemeral: bool = False
+
+    @property
+    def reaction(self) -> bool:
+        '''Whether the task is a reaction, which always has an emoji, rather than
+        a text, whose note is empty.'''
+        return self.message_id is not None and bool(self.note)
 
     def fields(self) -> Fields:
         fields: Fields = {
@@ -90,21 +98,12 @@ class Planner(Protocol):
 
     def cancel_task(self, id: int) -> bool: ...
 
-    async def tell(self, agent: str, text: str):
-        '''Sends `text` to the agent with the id `agent`.'''
-        ...
-
 
 class ScheduleArgs(TypedDict):
     at: NotRequired[str]
     note: NotRequired[str]
     ephemeral: NotRequired[bool]
     cancel: NotRequired[int]
-
-
-class TellArgs(TypedDict):
-    agent: str
-    text: str
 
 
 def _text(text: str) -> ToolResult:
@@ -148,24 +147,6 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
                 return error('Give `cancel` alone.')
 
     return schedule
-
-
-def tell_tool(planner: Planner) -> SdkMcpTool[TellArgs]:
-    @tool(
-        'tell',
-        'Send `text` to the agent with the id `agent`, which gets it as a message in a turn '
-        'of its own. What an agent writes reaches only its own chat, so a reply is also sent '
-        'through this tool and arrives in a later turn. In a turn without a message of the '
-        'owner, each call takes one of `turns_left`.',
-        TellArgs,
-    )
-    async def tell(args: TellArgs) -> ToolResult:
-        if not (text := args['text'].strip()):
-            return error('`text` is empty.')
-        await planner.tell(args['agent'], text)
-        return _text(f'Sent to agent {args["agent"]}.')
-
-    return tell
 
 
 class Quota:

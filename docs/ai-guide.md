@@ -20,14 +20,14 @@ in a topic of the private chat, needs the feature.
 | Widgets | yes | no | Telegram accepts a widget only in a private chat |
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
-| Schedule, tell, name and agents tools, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |
+| Schedule, name and agents tools, the `to` of the send tool, wakes, `/fork`, `/name`, `/agents` and `/btw` | yes | no | choice |
 | Idle session | wakes for a turn, within the limit that Agents below gives | compacts a large context and closes | choice |
 
 ## Agents
 
 An agent is the session of a topic of the private chat. It sets tasks, each of
-which starts a turn of its own at its time, sends a text through the tell tool
-to another agent by its id, and wakes for a turn once it has been
+which starts a turn of its own at its time, sends a text or a media to another
+agent by its id through the send tool, and wakes for a turn once it has been
 idle for most of the hour that the prompt cache holds its context. A reaction of
 `USER_ID` to a message of that chat starts a turn of the agent that wrote the
 message. After each message or reaction of `USER_ID`, only a fixed number of
@@ -43,7 +43,7 @@ that replaces the first one or in `/grants`, or until the session ends with
 The agents of two bots reach each other when each bot lists the other in
 `REMOTE_AGENT_BOTS` and both hold the same `REMOTE_AGENT_KEY`, and when
 BotFather has Bot to Bot Communication Mode on and Restrict Bot Usage off for
-both. An agent of another bot has the id `<agent>@<username>`, which the tell
+both. An agent of another bot has the id `<agent>@<username>`, which the send
 tool takes like the id of a local agent, and the agents tool lists the agents of
 every such bot. Be aware that a text or a request for an agent of another bot
 fails while that bot is stopped.
@@ -65,7 +65,7 @@ the settings file of `AI_SETTINGS`. The hooks of either can record the session
 for `USER_ID` to audit. A command finds the ID of its session, which
 `claude --resume` takes, in `INOUE_SESSION_ID`, and in the private chat the id
 of its agent in `INOUE_AGENT_ID`, so a tool such as a GitHub client can record
-which session ran it and which agent the tell tool can reach.
+which session ran it and which agent the send tool can reach.
 
 inoue must be the only process that resumes a session, since two processes
 resuming one session fork its transcript without an error. A session also

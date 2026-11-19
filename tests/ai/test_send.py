@@ -2,7 +2,7 @@ import json
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, get_type_hints
+from typing import TYPE_CHECKING, cast, get_type_hints
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,7 +18,7 @@ from bot import (
     VideoPayload,
 )
 from inoue.ai import packs, send
-from inoue.ai.send import payload, react_tool, send_tool
+from inoue.ai.send import AgentSends, payload, react_tool, send_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -75,7 +75,7 @@ async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(
         lambda: allowed,
         deliver=attach,
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     assert not (await tool.handler({'path': 'a.png'})).get('is_error')
     for path in (str(outside), 'link.png', '../b.png'):
@@ -91,6 +91,48 @@ async def test_send_reaches_outside_the_directory_only_in_a_turn_with_the_shell(
     assert [m.content for m in attached] == [cwd / 'a.png', outside, cwd / 'link.png']
 
 
+async def test_send_with_to_forwards_a_text_alone_or_a_media_but_no_dice_or_widget(
+    tmp_path: Path,
+):
+    (tmp_path / 'a.png').write_bytes(b'png')
+    forward = AsyncMock()
+    tool = send_tool(
+        str(tmp_path),
+        42,
+        None,
+        lambda: True,
+        deliver=AsyncMock(),
+        dice=AsyncMock(),
+        agent=AgentSends(AsyncMock(), forward),
+    )
+    calls: list[dict[str, object]] = [
+        {'to': 'claw', 'text': 'hi'},
+        {'to': 'claw', 'path': 'a.png', 'text': 'look'},
+        {'to': 'claw', 'text': ' '},
+        {'to': 'claw', 'text': 'a' * 4097},
+        {'to': 'claw', 'path': 'a.png', 'text': 'a' * 1025},
+        {'to': 'claw', 'dice': '🎲'},
+        {'to': 'claw', 'widget': {'path': 'a.png'}},
+        {'to': 'claw'},
+    ]
+    shown = [await tool.handler(cast('send.AgentSendArgs', args)) for args in calls]
+    assert [(r.get('is_error', False), r['content'][0]['text']) for r in shown] == [
+        (False, 'Sent to claw.'),
+        (False, 'Sent to claw.'),
+        (True, '`text` is empty.'),
+        (True, 'The `text` has 4097 characters, over the limit of 4096.'),
+        (True, 'The `text` has 1025 characters, over the limit of 1024.'),
+        *[(True, 'With `to`, give `text` alone or one of `path`, `message_id` and `sticker`.')] * 3,
+    ]
+    (text, media) = forward.await_args_list
+    assert text.args[1:] == ('claw', None, 'hi')
+    assert (media.args[1], media.args[2].content, media.args[3]) == (
+        'claw',
+        tmp_path / 'a.png',
+        'look',
+    )
+
+
 async def test_send_writes_the_home_directory_as_a_tilde(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
@@ -102,7 +144,7 @@ async def test_send_writes_the_home_directory_as_a_tilde(
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     with pytest.raises(ValueError, match=r'^No file at ~/a\.png\.$'):
         await tool.handler({'path': '~/a.png'})
@@ -121,7 +163,7 @@ async def test_send_rejects_a_file_over_the_upload_limit(
         lambda: True,
         deliver=attach,
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     with pytest.raises(ValueError, match='over the limit'):
         await tool.handler({'path': 'a'})
@@ -131,7 +173,7 @@ async def test_send_rejects_a_file_over_the_upload_limit(
 @pytest.mark.parametrize(
     'args', [{}, {'path': 'a.png', 'sticker': 'cats_by_bot/0'}, {'path': 'a.png', 'dice': '🎲'}]
 )
-async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.WidgetSendArgs):
+async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.AgentSendArgs):
     attached, attach = attacher()
     tool = send_tool(
         str(tmp_path),
@@ -140,7 +182,7 @@ async def test_send_takes_exactly_one_source(tmp_path: Path, args: send.WidgetSe
         lambda: True,
         deliver=attach,
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     assert (await tool.handler(args))['is_error']
     assert attached == []
@@ -162,9 +204,9 @@ async def test_send_rolls_a_dice_and_shows_its_value(tmp_path: Path):
         lambda: True,
         deliver=attach,
         dice=dice,
-        widget=None,
+        agent=None,
     )
-    args: send.WidgetSendArgs = {'dice': '🎯'}
+    args: send.AgentSendArgs = {'dice': '🎯'}
     result = await tool.handler(args)
     assert json.loads(result['content'][0]['text']) == {
         'id': 7,
@@ -184,7 +226,7 @@ async def test_send_rolls_only_the_emoji_of_a_dice(tmp_path: Path):
         lambda: True,
         deliver=AsyncMock(),
         dice=dice,
-        widget=None,
+        agent=None,
     )
     result = await tool.handler({'dice': '🐱'})
     assert result['is_error']
@@ -203,7 +245,7 @@ async def test_send_takes_the_media_of_a_message_from_the_history(tmp_path: Path
         lambda: True,
         deliver=attach,
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     assert not (await tool.handler({'message_id': 3})).get('is_error')
     history.payload.assert_awaited_once_with(3)
@@ -216,7 +258,7 @@ async def test_send_takes_the_media_of_a_message_from_the_history(tmp_path: Path
         lambda: True,
         deliver=attach,
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     assert (await tool.handler({'message_id': 3}))['is_error']
     assert attached == [media]
@@ -235,9 +277,9 @@ async def test_send_rolls_the_dice_of_a_message_again(tmp_path: Path):
         lambda: True,
         deliver=attach,
         dice=dice,
-        widget=None,
+        agent=None,
     )
-    args: send.WidgetSendArgs = {'message_id': 3}
+    args: send.AgentSendArgs = {'message_id': 3}
     result = await tool.handler(args)
     assert json.loads(result['content'][0]['text'])['dice'] == {'emoji': '🏀', 'value': 5}
     dice.assert_awaited_once_with(args, '🏀')
@@ -257,7 +299,7 @@ async def test_send_takes_a_sticker_of_a_pack_by_its_number(
         lambda: True,
         deliver=attach,
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     assert not (await tool.handler({'sticker': 'cats_by_bot/1'})).get('is_error')
     get.assert_awaited_once_with('cats_by_bot')
@@ -283,13 +325,13 @@ async def test_send_gives_a_file_or_a_widget_its_text_as_the_caption(tmp_path: P
         lambda: True,
         deliver=deliver,
         dice=AsyncMock(),
-        widget=widget,
+        agent=AgentSends(widget, AsyncMock()),
     )
     result = await tool.handler({'path': 'a.png', 'text': 'c'})
     assert json.loads(result['content'][0]['text'])['text'] == 'c'
     [(_, media, caption)] = [c.args for c in deliver.await_args_list]
     assert (media.content, caption) == (tmp_path / 'a.png', 'c')
-    args: send.WidgetSendArgs = {'widget': {'path': 'a.html'}, 'text': 'c'}
+    args: send.AgentSendArgs = {'widget': {'path': 'a.html'}, 'text': 'c'}
     await tool.handler(args)
     widget.assert_awaited_once_with(args, '<p>a</p>', None, 'c', None)
     assert (await tool.handler({'path': 'a.webp', 'text': 'c'}))['is_error']
@@ -333,9 +375,9 @@ async def test_send_sends_an_html_file_as_a_widget_and_shows_only_its_data(tmp_p
         lambda: True,
         deliver=attach,
         dice=AsyncMock(),
-        widget=widget,
+        agent=AgentSends(widget, AsyncMock()),
     )
-    args: send.WidgetSendArgs = {'widget': {'path': 'a.html', 'data': '{"n":1}'}}
+    args: send.AgentSendArgs = {'widget': {'path': 'a.html', 'data': '{"n":1}'}}
     result = await tool.handler(args)
     assert json.loads(result['content'][0]['text']) == {
         'id': 7,
@@ -358,9 +400,9 @@ async def test_send_gives_a_widget_the_absolute_path_of_its_executable_on_reques
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        widget=widget,
+        agent=AgentSends(widget, AsyncMock()),
     )
-    args: send.WidgetSendArgs = {'widget': {'path': 'a.html', 'on_request': 'h'}}
+    args: send.AgentSendArgs = {'widget': {'path': 'a.html', 'on_request': 'h'}}
     await tool.handler(args)
     widget.assert_awaited_once_with(args, '<p>a</p>', None, None, str(handler))
 
@@ -378,7 +420,7 @@ async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        widget=widget,
+        agent=AgentSends(widget, AsyncMock()),
     )
     with pytest.raises(ValueError, match=r'^No executable file at'):
         await tool.handler({'widget': {'path': 'a.html', 'on_request': 'h'}})
@@ -390,7 +432,7 @@ async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows
         lambda: False,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        widget=widget,
+        agent=AgentSends(widget, AsyncMock()),
     )
     with pytest.raises(ValueError, match='did not allow shell commands'):
         await tool.handler({'widget': {'path': 'a.html', 'on_request': 'h'}})
@@ -410,7 +452,7 @@ async def test_send_reads_a_widget_only_from_a_file_that_it_reaches(tmp_path: Pa
         lambda: False,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        widget=widget,
+        agent=AgentSends(widget, AsyncMock()),
     )
     with pytest.raises(ValueError, match=r'^No file at'):
         await tool.handler({'widget': {'path': 'a.html'}})
@@ -428,7 +470,7 @@ async def test_only_a_send_tool_given_a_sender_of_widgets_takes_a_widget(tmp_pat
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        widget=None,
+        agent=None,
     )
     assert 'widget' not in get_type_hints(plain.input_schema)
     assert 'docs widget' not in plain.description
@@ -442,7 +484,7 @@ async def test_only_a_send_tool_given_a_sender_of_widgets_takes_a_widget(tmp_pat
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        widget=widget,
+        agent=AgentSends(widget, AsyncMock()),
     )
     assert 'widget' in get_type_hints(tool.input_schema)
     assert '`inoue docs widget`' in tool.description
