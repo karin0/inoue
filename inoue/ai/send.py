@@ -67,11 +67,12 @@ type DiceSender = Callable[[Mapping[str, object], str], Awaitable[Message | None
 type WidgetSender = Callable[
     [Mapping[str, object], str, str | None, str | None, str | None], Awaitable[Message | None]
 ]
-# Sends the media of a send call with its caption, or its text alone without a
-# media, to the agent or the channel of its `to`, and returns the message that
-# the bot posted, which an agent of another bot lacks.
+# Sends the media of a send call with its caption, its dice, or its text alone to
+# the agent or the channel of its `to`, and returns the message that the bot
+# posted, which an agent of another bot lacks.
 type Forward = Callable[
-    [Mapping[str, object], str, MediaPayload | None, str | None], Awaitable[Message | None]
+    [Mapping[str, object], str, MediaPayload | DiceEmoji | None, str | None],
+    Awaitable[Message | None],
 ]
 
 
@@ -131,10 +132,11 @@ def send_tool(
             '`path` with the optional `data` and `on_request`, and an optional `text` beside '
             f'`widget` as its caption. `{COMMAND} {DOCS} widget` in a shell command prints '
             'the guide to writing one. '
-            'With `to`, send it, or `text` alone, to the agent or the channel with that id '
-            'instead. What an agent writes reaches only its own chat, so a reply is also sent '
-            'with `to`. In a turn without a message of the owner, each send with `to` takes one '
-            'of `turns_left`.'
+            'With `to`, send to another agent or to a channel instead of this chat, by its id, '
+            'where `text` can also be sent alone, and `widget` is unsupported. What you write in '
+            'a turn reaches only your own chat, so a reply to another agent or in a channel is '
+            'also sent with `to`. In a turn without a message of the owner, each send with `to` '
+            'takes one of `turns_left`.'
         )
         forms = '`path`, `message_id`, `sticker`, `dice` and `widget`'
 
@@ -154,6 +156,12 @@ def send_tool(
             assert agent is not None
             return await agent.forward(args, to, m, caption)
 
+        async def roll(emoji: str) -> Message | None:
+            if to is None:
+                return await dice(args, emoji)
+            assert agent is not None
+            return await agent.forward(args, to, DiceEmoji(emoji), None)
+
         match args:
             case {'text': str(text)} if not given and to is not None and agent is not None:
                 if not text.strip():
@@ -165,20 +173,18 @@ def send_tool(
                 sent = await out(m, caption)
             case {'message_id': int(id)} if given == 1 and caption is None and history is not None:
                 match await history.payload(id):
-                    case Dice() if to is not None:
-                        return error('A dice goes only to this chat.')
                     case Dice(emoji=emoji):
-                        sent = await dice(args, emoji)
+                        sent = await roll(emoji)
                     case m:
                         sent = await out(m, None)
             case {'message_id': int()} if given == 1 and caption is None:
                 return error('This chat has no history to read.')
             case {'sticker': str(address)} if given == 1 and caption is None:
                 sent = await out(await packs.sticker(address), None)
-            case {'dice': str(emoji)} if given == 1 and caption is None and to is None:
+            case {'dice': str(emoji)} if given == 1 and caption is None:
                 if emoji not in DiceEmoji:
                     return error(f'Telegram rolls only these emoji: {" ".join(DiceEmoji)}')
-                sent = await dice(args, emoji)
+                sent = await roll(emoji)
             case {'widget': {'path': str(name)} as w} if (
                 given == 1 and to is None and agent is not None
             ):
@@ -193,7 +199,8 @@ def send_tool(
                 sent = await agent.widget(args, html, w.get('data'), caption, on_request)
             case _ if to is not None:
                 return error(
-                    'With `to`, give `text` alone or one of `path`, `message_id` and `sticker`.'
+                    'With `to`, give `text` alone or one of `path`, `message_id`, `sticker` and '
+                    '`dice`.'
                 )
             case _:
                 return error(f'Give one of {forms}.')

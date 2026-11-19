@@ -3601,7 +3601,7 @@ async def test_a_media_sent_to_another_agent_carries_its_caption_under_the_butto
         if text == 'a':
             Path(cast('str', ai.CWD), 'a.png').write_bytes(b'png')
             results.append(await send({'to': 'topic-3', 'path': 'a.png', 'text': 'look'}))
-            results.append(await send({'to': 'topic-3', 'dice': '🎲'}))
+            results.append(await send({'to': 'topic-3', 'widget': {'path': 'a.png'}}))
             results.append(await send({'text': 'hi'}))
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
@@ -3609,7 +3609,10 @@ async def test_a_media_sent_to_another_agent_carries_its_caption_under_the_butto
     sent_text, *refused = answers(results)
     assert json.loads(cast('tuple[bool, str]', sent_text)[1])['note'] == 'look'
     assert refused == [
-        (True, 'With `to`, give `text` alone or one of `path`, `message_id` and `sticker`.'),
+        (
+            True,
+            'With `to`, give `text` alone or one of `path`, `message_id`, `sticker` and `dice`.',
+        ),
         (True, 'Give one of `path`, `message_id`, `sticker`, `dice` and `widget`.'),
     ]
     sent.assert_awaited_once_with(
@@ -5768,3 +5771,27 @@ async def test_a_turn_that_a_send_to_a_channel_started_takes_the_turns_of_the_ch
     # The turn answers in its own topic, in reply to no message of the channel.
     [answered] = posts.await_args_list
     assert (answered.kwargs['message_thread_id'], answered.kwargs['reply_parameters']) == (3, None)
+
+
+@pytest.mark.usefixtures('members')
+async def test_send_rolls_a_dice_in_a_channel_under_the_button(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    dice: AsyncMock,
+    send: Callable[[dict], Awaitable[dict]],
+):
+    results: list[dict] = []
+
+    async def hook(text: str):
+        if text == 'wake':
+            results.append(await send({'to': '#8', 'dice': '🎯'}))
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await ai._load((USER_ID, 3), guest=False).wake()
+    [result] = results
+    assert 'is_error' not in result
+    assert json.loads(result['content'][0]['text'])['dice'] == {'emoji': '🎲', 'value': 3}
+    dice.assert_awaited_once_with(
+        USER_ID, emoji='🎯', message_thread_id=CHANNEL, reply_markup=agent_markup(3)
+    )

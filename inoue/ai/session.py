@@ -43,7 +43,7 @@ from telegram import (
     ReactionTypeEmoji,
     ReplyParameters,
 )
-from telegram.constants import ChatAction, ChatType, MessageLimit, ReactionEmoji
+from telegram.constants import ChatAction, ChatType, DiceEmoji, MessageLimit, ReactionEmoji
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telethon.errors import RPCError
 
@@ -1749,15 +1749,19 @@ class Session:
         return id
 
     async def _forward(
-        self, args: Mapping[str, object], to: str, media: MediaPayload | None, text: str | None
+        self,
+        args: Mapping[str, object],
+        to: str,
+        media: MediaPayload | DiceEmoji | None,
+        text: str | None,
     ) -> Message | None:
-        '''Sends `media` with the caption `text`, or `text` alone, to the agent
-        or the channel `to` as the send tool does with `args`, and returns the
-        message that the bot posted, which an agent of another bot lacks. A send
-        to an agent starts a turn of that agent, and so does a send to a channel
-        with discussion on for each other member. A send to a channel goes out
-        without a turn left as well, since the channel holds what the agent
-        said, and then starts no turn.'''
+        '''Sends `media` with the caption `text`, the dice of the emoji `media`,
+        or `text` alone to the agent or the channel `to` as the send tool does
+        with `args`, and returns the message that the bot posted, which an
+        agent of another bot lacks. A send to an agent starts a turn of that
+        agent, and so does a send to a channel with discussion on for each other
+        member. A send to a channel goes out without a turn left as well, since
+        the channel holds what the agent said, and then starts no turn.'''
         await self._reached(SEND_TOOL, args)
         call = self._current()
         if to.startswith('#'):
@@ -1797,11 +1801,16 @@ class Session:
         return m
 
     async def _post_signed(
-        self, thread_id: int, media: MediaPayload | None, text: str | None
+        self, thread_id: int, media: MediaPayload | DiceEmoji | None, text: str | None
     ) -> Message:
-        '''Posts `media` with the caption `text`, or `text` alone, in the topic
-        of the private chat under the button of this agent.'''
+        '''Posts `media` with the caption `text`, the dice of the emoji `media`,
+        or `text` alone in the topic of the private chat under the button of
+        this agent.'''
         markup = agent_markup(self._key[1])
+        if isinstance(media, DiceEmoji):
+            return await bot.send_dice(
+                USER_ID, emoji=media, message_thread_id=thread_id or None, reply_markup=markup
+            )
         if media is not None:
             return await media.send(
                 USER_ID, caption=text, message_thread_id=thread_id or None, reply_markup=markup

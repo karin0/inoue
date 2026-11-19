@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from telegram import Chat, Dice, Message, Sticker, StickerSet
+from telegram.constants import DiceEmoji
 
 from bot import (
     AudioPayload,
@@ -22,6 +23,8 @@ from inoue.ai.send import AgentSends, payload, react_tool, send_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
+
+REFUSED_TO = 'With `to`, give `text` alone or one of `path`, `message_id`, `sticker` and `dice`.'
 
 
 def sticker(i: int) -> Sticker:
@@ -123,9 +126,11 @@ async def test_send_with_to_forwards_a_text_alone_or_a_media_but_no_dice_or_widg
         (True, '`text` is empty.'),
         (True, 'The `text` has 4097 characters, over the limit of 4096.'),
         (True, 'The `text` has 1025 characters, over the limit of 1024.'),
-        *[(True, 'With `to`, give `text` alone or one of `path`, `message_id` and `sticker`.')] * 3,
+        (False, 'Sent to claw.'),
+        *[(True, REFUSED_TO)] * 2,
     ]
-    (text, media) = forward.await_args_list
+    (text, media, dice) = forward.await_args_list
+    assert dice.args[1:] == ('claw', DiceEmoji.DICE, None)
     assert text.args[1:] == ('claw', None, 'hi')
     assert (media.args[1], media.args[2].content, media.args[3]) == (
         'claw',
