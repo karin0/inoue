@@ -2549,11 +2549,8 @@ async def test_fork_runs_the_copy_in_the_directory_that_follows_it(
     await handle_fork(rs, msg, '../repo')
     assert clients[1].options.cwd == f'{tmp_path}/repo'
     assert unattended(clients[1])[0]['cwd'] == tilde(f'{tmp_path}/repo')
-    assert db.get_ai_session(USER_ID, 9) == (
-        clients[1].options.session_id,
-        f'{tmp_path}/repo',
-        None,
-    )
+    # The first turn of the copy saw every message of the record, which is empty.
+    assert db.get_ai_session(USER_ID, 9) == (clients[1].options.session_id, f'{tmp_path}/repo', 0)
 
 
 async def test_a_failed_fork_leaves_no_session_in_its_topic(
@@ -5590,3 +5587,45 @@ async def test_join_and_leave_change_the_members_of_the_channel_of_a_topic(
     # The topic stops being a channel with its last member.
     assert db.ai_channels_of(3) == []
     assert not db.has_ai_channel(CHANNEL)
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_turn_without_a_message_misses_what_its_agent_has_not_seen(
+    clients: list[FakeClient], posts: AsyncMock
+):
+    await ask_in(3, 'a', 10)
+    record(channel_message(11, 'one', SENDER))
+    record(topic_message(12, 'two', SENDER, 3))
+    session = ai._load((USER_ID, 3), guest=False)
+    await session.wake()
+    await session.wake()
+    first, second = unattended(clients[0])
+    assert [m['id'] for m in cast('list[dict]', first['missed'])] == [11, 12]
+    assert 'missed' not in second
+    assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 12
+
+
+@pytest.mark.usefixtures('running', 'posts')
+async def test_a_turn_without_a_message_leaves_the_messages_that_wait_to_their_own_turns(
+    clients: list[FakeClient],
+):
+    record(topic_message(1, 'think', SENDER, 3))
+    _, first = waiting('think', 1)
+    await spin()
+    session = ai.sessions[USER_ID, 3]
+    wake = asyncio.create_task(
+        session._use(lambda client: session._unattended(client, {'event': 'wake'}))
+    )
+    await spin()
+    record(topic_message(2, 'b', SENDER, 3))
+    _, second = waiting('b', 2)
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(first, wake, second)
+    [client] = clients
+    assert client.texts == ['think', 'wake']
+    [prompt] = unattended(client)
+    assert 'missed' not in prompt
+    [added] = client.added
+    assert [j['message']['id'] for j in cast('dict', added)['joined']] == [2]
+    assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 2

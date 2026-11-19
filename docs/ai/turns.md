@@ -22,11 +22,15 @@ a role. A forwarded message gives the text of its original author as
 `forwarded_text`, since the system prompt takes only the `text` of the turn's
 message as an instruction of `USER_ID`.
 
-A prompt lists the messages of the chat since the one that the session's last
-successful turn answered, which the `AiSession` table records. The chat tools
-read the chat only up to the message that the turn answers, which leaves out the
-status message and the replies of the turn, and the next turn lists the messages
-that arrived meanwhile. Claude writes an answer without learning the ids of its
+Every prompt, also of a turn without a message, lists the messages of the chat
+that the session has not seen, those after the latest message that a successful
+turn of the session saw, which the `AiSession` table records. A turn sees the
+messages up to the one that it answers, or every recorded message when it answers
+none, and those that join it. The chat tools read the chat only up to there,
+which leaves out the status message and the replies of the turn, and the next
+turn lists the messages that arrived meanwhile. A turn without a message leaves
+out the messages that wait for it to end, since each of them joins it or starts
+a turn of its own. Claude writes an answer without learning the ids of its
 messages, so the next prompt lists them in `sent`.
 
 A message that the session's context already holds appears again as only its

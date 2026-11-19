@@ -130,6 +130,7 @@ if TYPE_CHECKING:
         AsyncGenerator,
         Awaitable,
         Callable,
+        Collection,
         Generator,
         Iterable,
         Mapping,
@@ -225,7 +226,7 @@ def _guide(text: str, *, private: bool = False) -> str:
 - A `role` of `owner` or `bot` marks a sender by their Telegram account. Messages with \
 the role `bot` may also include the replies of the bot's other features.
 - `quote` is the part of the text of `reply_to` that the message quotes.
-- `missed` lists the messages of the chat since your last answer, at most the latest \
+- `missed` lists the messages that arrived since your last turn, at most the latest \
 {MISSED_LIMIT}. When there are more, the chat tool can read the rest after the id in \
 `more_missed_after`.
 - `sent` lists the ids of the messages containing the texts of your previous answer.
@@ -977,7 +978,8 @@ class _Call:
     '''What a tool call reads of its caller.'''
 
     out: Outbox
-    # The latest message that the chat tools read.
+    # The latest message that the caller has seen, up to which the chat tools
+    # read.
     latest: int
     allows_shell: bool
     # Whether the caller answers a message of `USER_ID`.
@@ -1016,8 +1018,6 @@ class _Turn:
 
     reply: Reply
     call: _Call
-    # The latest message of `USER_ID` that the turn holds.
-    answered: int | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1148,28 +1148,24 @@ class Session:
         ephemeral: bool = False,
     ):
         '''Answers `prompt` with `reply` about the messages whose ids are `shown`,
-        adding the messages missed since the one that the last turn answered. An
-        `ephemeral` turn runs in a copy of the session, which the session never
-        resumes. A turn that runs meanwhile in the private chat of `USER_ID` may
-        take the message after a tool call, which then starts no turn, and a
-        reaction marks the message that such a turn left.'''
+        adding the messages that the session has not seen. An `ephemeral` turn
+        runs in a copy of the session, which the session never resumes. A turn
+        that runs meanwhile in the private chat of `USER_ID` may take the
+        message after a tool call, which then starts no turn, and a reaction
+        marks the message that such a turn left.'''
         shown = frozenset(shown)
         latest = max(shown)
 
         async def turn(client: ClaudeSDKClient):
             known = await self.known()
-            fields = await self._asked(known, prompt, shown, self._answered_before())
+            fields = await self._asked(known, prompt, shown, self._seen())
             self._left = UNATTENDED_TURNS
             if ephemeral:
                 fields['ephemeral'] = True
             fields |= _sent(known)
             await self._converse(
-                client,
-                fields,
-                _Turn(reply, _Call(reply.out, latest, shell, attended=True), answered=latest),
+                client, fields, _Turn(reply, _Call(reply.out, latest, shell, attended=True))
             )
-            if not ephemeral:
-                db.set_ai_last_message(*self._key, latest)
 
         if ephemeral:
             async with self._lock, self._copy() as client:
@@ -1184,13 +1180,12 @@ class Session:
                     if joins:
                         await reply.unjoined()
                     return await self._serve(turn)
-                # The turn that took the message has stored its own.
-                db.set_ai_last_message(*self._key, latest)
         finally:
             if waiting in self._waiting:
                 self._waiting.remove(waiting)
 
-    def _answered_before(self) -> int | None:
+    def _seen(self) -> int | None:
+        '''The latest message that the session has seen.'''
         # `/clear` may have cleared the row while a turn waited.
         return row[2] if (row := db.get_ai_session(*self._key)) is not None else None
 
@@ -1202,19 +1197,26 @@ class Session:
         fields = known.trim(prompt)
         if (r := cast('Fields | None', prompt.get('reply_to'))) is not None:
             fields['reply_to'] = known.fold(r)
-        if self._history is not None and last is not None:
-            missed, more = await self._history.missed(last, max(shown))
-            me = agent_id(self._key[1]) if self._key[0] == USER_ID else None
-            if missed := [
-                known.fold(m)
-                for m in missed
-                if m['id'] not in shown
-                and (r is None or m['id'] != r['id'])
-                and not known.is_own(m, me)
-            ]:
-                fields['missed'] = missed
-            if more:
-                fields['more_missed_after'] = last
+            shown |= {cast('int', r['id'])}
+        return fields | await self._missed(known, last, max(shown), shown)
+
+    async def _missed(
+        self, known: Known, last: int | None, before: int, shown: Collection[int]
+    ) -> Fields:
+        '''The `missed` of a prompt that shows the messages `shown`: the messages
+        between `last` and `before` other than those and the session's own, with
+        `more_missed_after` when it leaves out older ones.'''
+        if self._history is None or last is None:
+            return {}
+        missed, more = await self._history.missed(last, before)
+        me = agent_id(self._key[1]) if self._key[0] == USER_ID else None
+        fields: Fields = {}
+        if missed := [
+            known.fold(m) for m in missed if m['id'] not in shown and not known.is_own(m, me)
+        ]:
+            fields['missed'] = missed
+        if more:
+            fields['more_missed_after'] = last
         return fields
 
     async def _join(
@@ -1233,19 +1235,18 @@ class Session:
             return {}
         # The CLI runs the hooks of parallel tool calls at once.
         waiting, self._waiting = sorted(self._waiting, key=lambda w: max(w.shown)), []
-        last = self._answered_before() if turn.answered is None else turn.answered
+        last = turn.call.latest
         joined: list[Fields] = []
         known = await self.known()
         try:
             for w in waiting:
                 joined.append(await self._asked(known, w.prompt, w.shown, last))
-                last = max(w.shown)
+                last = max(last, *w.shown)
         except BaseException:
             self._waiting += waiting
             raise
-        assert last is not None
         call = dataclasses.replace(turn.call, latest=max(turn.call.latest, last), attended=True)
-        self._now = dataclasses.replace(turn, call=call, answered=last)
+        self._now = dataclasses.replace(turn, call=call)
         self._left = UNATTENDED_TURNS
         for w in waiting:
             await w.reply.join()
@@ -1398,7 +1399,19 @@ class Session:
         message of `USER_ID` for `turns_left`. The page or the message that
         started the turn is its `source`.'''
         log.info('ai: %s: %s, %d turns left', self._id, fields.get('event', 'message'), self._left)
-        prompt: Fields = {**fields, 'date': stamp(datetime.now()), **_sent(await self.known())}
+        known = await self.known()
+        latest = db.last_message_id(self._key[0]) or 0
+        # The messages that wait for the lock come to Claude on their own.
+        shown = {id for w in self._waiting for id in w.shown}
+        match fields.get('message'):
+            case {'id': int(id)}:
+                shown.add(id)
+        prompt: Fields = {
+            **fields,
+            **await self._missed(known, self._seen(), latest + 1, shown),
+            'date': stamp(datetime.now()),
+            **_sent(known),
+        }
         if attended:
             self._left = UNATTENDED_TURNS
         else:
@@ -1406,7 +1419,6 @@ class Session:
             if (q := quota.fields()) is not None:
                 prompt['quota'] = q
         reply = Reply(*self._key, answers)
-        latest = db.last_message_id(self._key[0]) or 0
         await self._converse(
             client,
             prompt,
@@ -1417,8 +1429,15 @@ class Session:
         await reply.finish()
 
     async def _converse(self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn):
+        '''Runs the turn of `prompt`, after which the session has seen the
+        messages up to the latest one that the turn or a message that joined it
+        has seen, unless the turn fails or runs in a copy of the session.'''
         with self._running(turn):
             await self._turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
+            assert self._now is not None
+            latest = self._now.call.latest
+        if not prompt.get('ephemeral'):
+            db.set_ai_last_message(*self._key, latest)
 
     async def _turn(
         self,
