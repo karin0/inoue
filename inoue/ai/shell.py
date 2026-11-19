@@ -2,7 +2,6 @@ import asyncio
 import json
 import os
 import shlex
-import sys
 import time
 import uuid
 
@@ -268,8 +267,7 @@ def shell_tool(
         f'Run a bash command on the host in a new shell in {tilde(cwd)}, with stdin closed, '
         'and return its stdout and stderr. The turn waits for the command, which is killed after '
         f'`timeout` seconds, {DEFAULT_SECS} by default and at most {MAX_SECS}, and every '
-        f'process it leaves behind is killed when it exits. {tilde(sys.executable)} is the '
-        'interpreter running this bot, with its packages such as Pillow, NumPy and yt-dlp. '
+        'process it leaves behind is killed when it exits. '
         f'`{tool_socket.COMMAND} <tool>` in the command calls your `mcp__{tools.name}__<tool>` '
         f'tool.{note}',
         ShellArgs,
