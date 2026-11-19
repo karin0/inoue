@@ -75,8 +75,16 @@ channels like its own topic, since `missed` and the chat tools read both, where
 a message of a channel carries the id of the channel. A message of `USER_ID` in
 a channel asks each member in its own session as a message in the member's
 topic would, so it may join a turn that the member runs, or asks only the member
-whose post it replies to. The posts of agents start no turn. `/rewind` and
-`/forget` in a channel act on the session of each member.
+whose message it replies to. `/rewind` and `/forget` in a channel act on the
+session of each member.
+
+A message of a member starts a turn of each other member while `/discuss`
+has turned discussion on for the channel. The turns that these messages start take the
+turns left of the channel instead of those of their sessions, which a message
+of `USER_ID` in the channel restores, so that members that answer each other
+stop once the channel has used them up. A message of a member goes out without
+a turn left as well, since the channel holds what the member said, and only
+starts no turn.
 
 ## Agents of another bot
 

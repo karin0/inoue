@@ -155,9 +155,12 @@ class DataStore:
                 CREATE INDEX IF NOT EXISTS AiAnswer_api ON AiAnswer (chat_id, api_id);
 
                 -- Each row is a channel, a topic of the private chat of
-                -- `USER_ID` while `AiMember` holds a member of it.
+                -- `USER_ID` while `AiMember` holds a member of it, where a message
+                -- of a member starts a turn of every other member while
+                -- `discussion` is on.
                 CREATE TABLE IF NOT EXISTS AiChannel (
-                    thread_id INTEGER PRIMARY KEY NOT NULL
+                    thread_id INTEGER PRIMARY KEY NOT NULL,
+                    discussion INTEGER NOT NULL DEFAULT 0
                 );
 
                 -- Each row is the agent of the topic `agent` of the private
@@ -781,6 +784,23 @@ class DataStore:
     def has_ai_channel(self, thread_id: int) -> bool:
         cursor = self.conn.execute('SELECT 1 FROM AiChannel WHERE thread_id = ?;', (thread_id,))
         return cursor.fetchone() is not None
+
+    def ai_discussion(self, thread_id: int) -> bool:
+        cursor = self.conn.execute(
+            'SELECT discussion FROM AiChannel WHERE thread_id = ?;', (thread_id,)
+        )
+        return (row := cursor.fetchone()) is not None and bool(row[0])
+
+    def toggle_ai_discussion(self, thread_id: int) -> bool | None:
+        '''Whether discussion is on in the channel after the toggle, or None
+        when the topic is no channel.'''
+        with self.conn:
+            cursor = self.conn.execute(
+                'UPDATE AiChannel SET discussion = NOT discussion WHERE thread_id = ? '
+                'RETURNING discussion;',
+                (thread_id,),
+            )
+            return None if (row := cursor.fetchone()) is None else bool(row[0])
 
     def ai_channel_members(self, thread_id: int) -> list[int]:
         cursor = self.conn.execute(

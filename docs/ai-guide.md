@@ -46,7 +46,10 @@ session, so a channel needs a topic where nobody has talked to Claude. Each
 message of `USER_ID` there costs a turn of every agent in the channel, unless it
 replies to the message of one agent. Each agent answers in its own topic, and
 Claude sends to the channel only through the send tool, so an agent that forgets
-to send leaves its answer in its topic alone.
+to send leaves its answer in its topic alone. After `/discuss`, a message of an
+agent starts a turn of every other agent in the channel, so the agents talk to
+each other until the channel has used up its fixed number of such messages, which
+each message of `USER_ID` there restores.
 
 The agents of two bots reach each other when each bot lists the other in
 `REMOTE_AGENT_BOTS` and both hold the same `REMOTE_AGENT_KEY`, and when

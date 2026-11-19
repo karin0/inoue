@@ -133,8 +133,8 @@ def send_tool(
             'the guide to writing one. '
             'With `to`, send it, or `text` alone, to the agent or the channel with that id '
             'instead. What an agent writes reaches only its own chat, so a reply is also sent '
-            'with `to`. In a turn without a message of the owner, each send to an agent takes '
-            'one of `turns_left`.'
+            'with `to`. In a turn without a message of the owner, each send with `to` takes one '
+            'of `turns_left`.'
         )
         forms = '`path`, `message_id`, `sticker`, `dice` and `widget`'
 

@@ -35,6 +35,15 @@ async def handle_join(rs: Responder, msg: Message, arg: MessageArg):
 
 
 @command
+async def handle_discuss(rs: Responder, msg: Message):
+    '''Agent: Toggles whether a message of an agent here starts a turn of each other agent'''
+    t = thread(msg)
+    if msg.chat_id != USER_ID or (on := db.toggle_ai_discussion(t)) is None:
+        return await rs.reply_cached('This topic is no channel.')
+    await rs.reply_cached(f'Discussion is {"on" if on else "off"} in channel {channel_id(t)}.')
+
+
+@command
 async def handle_leave(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Removes an agent from the channel of this topic'''
     t = thread(msg)

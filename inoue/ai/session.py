@@ -984,6 +984,9 @@ class _Call:
     allows_shell: bool
     # Whether the caller answers a message of `USER_ID`.
     attended: bool
+    # The channel whose message of an agent started the caller, whose turns
+    # left it takes instead of those of its session.
+    channel: int | None = None
     # The page, the message of the widget or the message of another bot that
     # started the caller.
     source: pages.Source | remote.Wake | int | None = None
@@ -1148,12 +1151,14 @@ class Session:
         *,
         shell: bool,
         attended: bool = True,
+        channel: int | None = None,
         ephemeral: bool = False,
     ):
         '''Answers `prompt` with `reply` about the messages whose ids are `shown`,
         adding the messages that the session has not seen. A message that
         `USER_ID` did not send, which only another agent does, is not
-        `attended`. An `ephemeral` turn runs in a copy of the session, which the
+        `attended`, and takes the turns left of its `channel` when a message
+        there sent it. An `ephemeral` turn runs in a copy of the session, which the
         session never resumes. A turn that runs meanwhile in the private chat of
         `USER_ID` may take the message after a tool call, which then starts no
         turn, and a reaction marks the message that such a turn left.'''
@@ -1163,15 +1168,15 @@ class Session:
         async def turn(client: ClaudeSDKClient):
             known = await self.known()
             fields = await self._asked(known, prompt, shown, self._seen())
+            call = _Call(reply.out, latest, shell, attended=attended, channel=channel)
             if attended:
                 self._left = UNATTENDED_TURNS
             else:
-                log.info('ai: %s: message, %d turns left', self._id, self._left)
-                fields |= self._limits()
+                fields |= self._limits(call)
+                log.info('ai: %s: message, %d turns left', self._id, fields['turns_left'])
             if ephemeral:
                 fields['ephemeral'] = True
             fields |= _sent(known)
-            call = _Call(reply.out, latest, shell, attended=attended)
             await self._converse(client, fields, _Turn(reply, call))
 
         if ephemeral:
@@ -1191,10 +1196,10 @@ class Session:
             if waiting in self._waiting:
                 self._waiting.remove(waiting)
 
-    def _limits(self) -> Fields:
-        '''The fields of a prompt without a message of `USER_ID` that tell the
-        turns and the quota left.'''
-        fields: Fields = {'turns_left': self._left}
+    def _limits(self, call: _Call) -> Fields:
+        '''The fields of the prompt of `call`, which runs without a message of
+        `USER_ID`, that tell the turns and the quota left.'''
+        fields: Fields = {'turns_left': self._left_of(call)}
         if (q := quota.fields()) is not None:
             fields['quota'] = q
         return fields
@@ -1344,13 +1349,17 @@ class Session:
         of another agent under the button of its sender. The turn sends no
         status message, so the button shows the owner where the text comes
         from.'''
+        channel = None
         if (m := recorded(message_id)) is None:
             prompt: Fields = {'message': {'id': message_id}, 'date': stamp(datetime.now())}
         else:
             prompt = {'message': await entry(m), 'date': stamp(m.date)}
-        reply = Reply(*self._key, message_id)
+            if (t := thread(m)) != self._key[1]:
+                channel = t
+        # A reply goes to this topic, so it quotes no message of a channel.
+        reply = Reply(*self._key, message_id if channel is None else None)
         shell = _allows_shell(USER_ID, marked=False)
-        await self.ask(prompt, (message_id,), reply, shell=shell, attended=False)
+        await self.ask(prompt, (message_id,), reply, shell=shell, attended=False, channel=channel)
 
     async def notify(self, message_id: int, text: str):
         '''Runs a turn about a `notify` text that the `on_request` of the widget
@@ -1439,18 +1448,13 @@ class Session:
             'date': stamp(datetime.now()),
             **_sent(known),
         }
+        reply = Reply(*self._key, answers)
+        call = _Call(reply.out, latest, allows_shell=True, attended=attended, source=source)
         if attended:
             self._left = UNATTENDED_TURNS
         else:
-            prompt |= self._limits()
-        reply = Reply(*self._key, answers)
-        await self._converse(
-            client,
-            prompt,
-            _Turn(
-                reply, _Call(reply.out, latest, allows_shell=True, attended=attended, source=source)
-            ),
-        )
+            prompt |= self._limits(call)
+        await self._converse(client, prompt, _Turn(reply, call))
         await reply.finish()
 
     async def _converse(self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn):
@@ -1691,7 +1695,7 @@ class Session:
             case _:
                 writer = None
         counts = writer is not None and emoji is not None and not call.attended
-        if counts and not self._left:
+        if counts and not self._left_of(call):
             raise ValueError('No turn without a message of the owner is left.')
         await call.out.react(message_id, emoji)
         if not emoji:
@@ -1710,22 +1714,36 @@ class Session:
             case None:
                 return
         if counts:
-            self._left -= 1
+            self._take(call)
 
     def _answered(self) -> int:
         return self._current().latest
 
+    def _left_of(self, call: _Call) -> int:
+        '''The turns without a message of `USER_ID` that `call` may still start,
+        which those started by the messages of agents in a channel share.'''
+        if call.channel is None:
+            return self._left
+        return _channel_left.get(call.channel, UNATTENDED_TURNS)
+
+    def _take(self, call: _Call):
+        if call.channel is None:
+            self._left -= 1
+        else:
+            _channel_left[call.channel] = self._left_of(call) - 1
+
     def _unattended_turn(self) -> bool:
         '''Whether the caller runs without a message of `USER_ID`, which fails
         once no such turn is left.'''
-        if (unattended := not self._current().attended) and not self._left:
+        call = self._current()
+        if (unattended := not call.attended) and not self._left_of(call):
             raise ValueError('No turn without a message of the owner is left.')
         return unattended
 
     def add_task(self, at: int, note: str, *, ephemeral: bool) -> int:
         thread_id = self._key[1]
         if unattended := self._unattended_turn():
-            self._left -= 1
+            self._take(self._current())
         id = db.add_ai_task(thread_id, at, note, unattended, thread_id, None, ephemeral=ephemeral)
         _arm(Task(id, thread_id, at, note, unattended, thread_id, None, ephemeral=ephemeral), at)
         return id
@@ -1736,12 +1754,25 @@ class Session:
         '''Sends `media` with the caption `text`, or `text` alone, to the agent
         or the channel `to` as the send tool does with `args`, and returns the
         message that the bot posted, which an agent of another bot lacks. A send
-        to an agent starts a turn of that agent.'''
+        to an agent starts a turn of that agent, and so does a send to a channel
+        with discussion on for each other member. A send to a channel goes out
+        without a turn left as well, since the channel holds what the agent
+        said, and then starts no turn.'''
         await self._reached(SEND_TOOL, args)
+        call = self._current()
         if to.startswith('#'):
             if (channel := channel_of(to)) is None or to not in channels_of(self._key[1]):
                 raise ValueError(f'You are in no channel {to}.')
-            return await self._post_signed(channel, media, text)
+            m = await self._post_signed(channel, media, text)
+            if not call.attended:
+                if not self._left_of(call):
+                    return m
+                self._take(call)
+            if db.ai_discussion(channel):
+                for agent in db.ai_channel_members(channel):
+                    if agent != self._key[1]:
+                        _waits(agent, '', self._key[1], m.message_id, unattended=not call.attended)
+            return m
         unattended = self._unattended_turn()
         m = None
         if '@' in to:
@@ -1762,7 +1793,7 @@ class Session:
             m = await self._post_signed(thread_id, media, text)
             _waits(thread_id, '', self._key[1], m.message_id, unattended=unattended)
         if unattended:
-            self._left -= 1
+            self._take(call)
         return m
 
     async def _post_signed(
@@ -2062,6 +2093,10 @@ async def _connected(client: ClaudeSDKClient):
 sessions: dict[Key, Session] = {}
 # The timer of each task whose turn has not started, by its id.
 _timers: dict[int, asyncio.TimerHandle] = {}
+
+# The messages of agents in each channel, by its topic, that may still start
+# turns after the latest message of `USER_ID` there.
+_channel_left: dict[int, int] = {}
 
 
 def _tasks() -> list[Task]:
@@ -2498,6 +2533,7 @@ async def handle_channel(rs: Responder, msg: Message, text: str):
     if (gathered := await _gathered(rs, msg, text)) is None:
         return
     _, msg, text, album = gathered
+    _channel_left.pop(thread(msg), None)
     members = db.ai_channel_members(thread(msg))
     if (r := reply(msg)) is not None and isinstance(writer := author(r), int) and writer in members:
         members = [writer]

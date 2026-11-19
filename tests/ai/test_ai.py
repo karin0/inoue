@@ -293,6 +293,7 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
     monkeypatch.setattr(ai.bot.bot, 'first_name', 'Bo\u200bt')
     monkeypatch.setattr(ai.bot, 'username', 'the_bot')
     monkeypatch.setattr(ai, '_timers', {})
+    monkeypatch.setattr(ai, '_channel_left', {})
     monkeypatch.setattr(ai.quota, 'until', 0)
     gate.set()
     yield instances
@@ -5663,3 +5664,107 @@ async def test_a_text_of_another_agent_joins_the_running_turn_and_leaves_it_unat
     assert attended == [False]
     assert session.left == 5
     assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 30
+
+
+async def test_discussion_toggles_in_a_channel_alone(clients: list[FakeClient]):
+    db.add_ai_session(USER_ID, 3, 'three', cast('str', ai.CWD))
+    db.join_ai_channel(CHANNEL, 3)
+    replies: list[object] = []
+    for thread in (CHANNEL, CHANNEL, 3):
+        rs, msg = owner_chat('/discuss', thread)
+        await channels.handle_discuss(rs, msg)
+        replies.append(answer(rs))
+    assert replies == [
+        'Discussion is on in channel #8.',
+        'Discussion is off in channel #8.',
+        'This topic is no channel.',
+    ]
+
+
+async def send_as(
+    session: ai.Session, *, attended: bool = False, channel: int | None = None
+) -> TgMessage:
+    '''A send of the agent of `session` to the channel through the send tool, by
+    a caller that `attended` tells and that a send to `channel` started.'''
+    call = ai._Call(
+        ai.Outbox(USER_ID, 3, None), 0, allows_shell=True, attended=attended, channel=channel
+    )
+    token, command = ai._CALL.set(call), tool_socket.FROM_COMMAND.set(True)
+    try:
+        m = await session._forward({}, f'#{CHANNEL}', None, 'hi')
+    finally:
+        ai._CALL.reset(token)
+        tool_socket.FROM_COMMAND.reset(command)
+    assert m is not None
+    return m
+
+
+def woken() -> list[tuple[int, int | None]]:
+    '''The agent and the message of each turn that a send to a channel started.'''
+    return sorted(
+        (thread_id, message_id) for _, thread_id, _, _, _, _, message_id, *_ in db.ai_tasks()
+    )
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_send_in_a_discussion_runs_a_turn_of_each_other_member_while_one_is_left(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    monkeypatch.setattr(ai, '_arm', MagicMock())
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    db.add_ai_session(USER_ID, 4, str(uuid.uuid4()), cast('str', ai.CWD))
+    assert db.join_ai_channel(CHANNEL, 4)
+    session = ai._load((USER_ID, 3), guest=False)
+    # Each send of a turn without a message takes one of its turns, while a
+    # channel without discussion starts no turn.
+    await send_as(session)
+    assert woken() == []
+    assert session.left == 1
+    assert db.toggle_ai_discussion(CHANNEL)
+    first = await send_as(session)
+    assert session.left == 0
+    # A send goes out without a turn left, but starts none.
+    await send_as(session)
+    # A turn that a send started takes the turns of the channel.
+    second = await send_as(session, channel=CHANNEL)
+    third = await send_as(session, channel=CHANNEL)
+    await send_as(session, channel=CHANNEL)
+    assert ai._channel_left == {CHANNEL: 0}
+    # A send of a turn about a message of the owner takes no turn.
+    last = await send_as(session, attended=True, channel=CHANNEL)
+    assert woken() == sorted(
+        (agent, m.message_id) for agent in (4, 5) for m in (first, second, third, last)
+    )
+    assert len(posts.await_args_list) == 7
+    # A message of the owner in the channel gives it its turns again.
+    monkeypatch.setattr(ai, 'create_task', lambda coro: coro.close())
+    await heard('go on', 90)
+    assert ai._channel_left == {}
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_turn_that_a_send_to_a_channel_started_takes_the_turns_of_the_channel(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    schedule: Callable[[dict], Awaitable[dict]],
+):
+    monkeypatch.setattr(ai, '_arm', MagicMock())
+    ai._channel_left[CHANNEL] = 1
+    results: list[dict] = []
+
+    async def hook(_text: str):
+        results.extend([await schedule({'at': at(1), 'note': n}) for n in ('a', 'b')])
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    record(agent_message(5, 30, 'hi'))
+    session = ai._load((USER_ID, 3), guest=False)
+    await session._told(30)
+    [prompt] = [json.loads(p) for p in clients[0].prompts]
+    assert prompt['turns_left'] == 1
+    assert answers(results)[1] == (True, 'No turn without a message of the owner is left.')
+    assert ai._channel_left == {CHANNEL: 0}
+    assert session.left == ai.UNATTENDED_TURNS
+    # The turn answers in its own topic, in reply to no message of the channel.
+    [answered] = posts.await_args_list
+    assert (answered.kwargs['message_thread_id'], answered.kwargs['reply_parameters']) == (3, None)

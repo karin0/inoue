@@ -160,6 +160,7 @@ an answer that `USER_ID` did not ask to show.
 | `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>` |
 | `/join <id>` | adds the agent with that id to the channel of the topic, a topic of the private chat without a session |
 | `/leave <id>` | removes the agent from the channel of the topic |
+| `/discuss` | toggles whether a message of an agent in the channel starts a turn of each other agent in it |
 | `/grants` | lists the grants of every agent, each with a button that revokes it |
 | `/rewind` | in reply to a message of a topic, removes that message, every later one of the topic and the command from the record of the chat, and moves the session, or in a channel the session of each agent in it, to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
 | `/forget` | removes the same messages from the record alone, so that no later turn reads them, and refuses when the context holds one of them |
