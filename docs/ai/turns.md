@@ -9,8 +9,8 @@ turn reads and where its answer goes, in `inoue/ai/session.py`,
 A service message starts no turn, and the prompt of the next turn lists it. In a
 supergroup, once a message of an album mentions the bot or
 replies to it, the messages of the album that arrive after it go to Claude as
-well. Claude reads a message that joins a running turn as a message of
-`USER_ID`.
+well. A message of `USER_ID` that joins a running turn makes it a turn about a
+message of `USER_ID`, while a text of another agent leaves the turn as it was.
 
 ## Prompts
 

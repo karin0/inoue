@@ -217,7 +217,7 @@ def _guide(text: str, *, private: bool = False) -> str:
         '\n- A message from a channel, a chat where the owner and several agents talk '
         'together, has the id of that channel as its `channel`.'
         '\n- A system message after a tool result may carry a JSON object whose `joined` '
-        'lists the messages that the owner sent during the turn.'
+        'lists the messages that arrived during the turn.'
         if private
         else ''
     )
@@ -1022,12 +1022,14 @@ class _Turn:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _Waiting:
-    '''A message of `USER_ID` that waits for the turn that runs, with the ids of
-    the messages that its prompt shows and the reply of its own turn.'''
+    '''A message that waits for the turn that runs, with the ids of the
+    messages that its prompt shows, the reply of its own turn, and whether
+    `USER_ID` sent it.'''
 
     prompt: Fields
     shown: frozenset[int]
     reply: Reply
+    attended: bool
 
 
 class Session:
@@ -1145,32 +1147,37 @@ class Session:
         reply: Reply,
         *,
         shell: bool,
+        attended: bool = True,
         ephemeral: bool = False,
     ):
         '''Answers `prompt` with `reply` about the messages whose ids are `shown`,
-        adding the messages that the session has not seen. An `ephemeral` turn
-        runs in a copy of the session, which the session never resumes. A turn
-        that runs meanwhile in the private chat of `USER_ID` may take the
-        message after a tool call, which then starts no turn, and a reaction
-        marks the message that such a turn left.'''
+        adding the messages that the session has not seen. A message that
+        `USER_ID` did not send, which only another agent does, is not
+        `attended`. An `ephemeral` turn runs in a copy of the session, which the
+        session never resumes. A turn that runs meanwhile in the private chat of
+        `USER_ID` may take the message after a tool call, which then starts no
+        turn, and a reaction marks the message that such a turn left.'''
         shown = frozenset(shown)
         latest = max(shown)
 
         async def turn(client: ClaudeSDKClient):
             known = await self.known()
             fields = await self._asked(known, prompt, shown, self._seen())
-            self._left = UNATTENDED_TURNS
+            if attended:
+                self._left = UNATTENDED_TURNS
+            else:
+                log.info('ai: %s: message, %d turns left', self._id, self._left)
+                fields |= self._limits()
             if ephemeral:
                 fields['ephemeral'] = True
             fields |= _sent(known)
-            await self._converse(
-                client, fields, _Turn(reply, _Call(reply.out, latest, shell, attended=True))
-            )
+            call = _Call(reply.out, latest, shell, attended=attended)
+            await self._converse(client, fields, _Turn(reply, call))
 
         if ephemeral:
             async with self._lock, self._copy() as client:
                 return await turn(client)
-        waiting = _Waiting(prompt, shown, reply)
+        waiting = _Waiting(prompt, shown, reply, attended)
         joins = self._key[0] == USER_ID and self._now is not None
         self._waiting.append(waiting)
         try:
@@ -1183,6 +1190,14 @@ class Session:
         finally:
             if waiting in self._waiting:
                 self._waiting.remove(waiting)
+
+    def _limits(self) -> Fields:
+        '''The fields of a prompt without a message of `USER_ID` that tell the
+        turns and the quota left.'''
+        fields: Fields = {'turns_left': self._left}
+        if (q := quota.fields()) is not None:
+            fields['quota'] = q
+        return fields
 
     def _seen(self) -> int | None:
         '''The latest message that the session has seen.'''
@@ -1245,9 +1260,17 @@ class Session:
         except BaseException:
             self._waiting += waiting
             raise
-        call = dataclasses.replace(turn.call, latest=max(turn.call.latest, last), attended=True)
+        # A message of another agent leaves the turn and `turns_left` as they
+        # were, or else agents that send to each other would loop forever.
+        attended = any(w.attended for w in waiting)
+        call = dataclasses.replace(
+            turn.call,
+            latest=max(turn.call.latest, last),
+            attended=turn.call.attended or attended,
+        )
         self._now = dataclasses.replace(turn, call=call)
-        self._left = UNATTENDED_TURNS
+        if attended:
+            self._left = UNATTENDED_TURNS
         for w in waiting:
             await w.reply.join()
         context = json.dumps({'joined': joined, **_sent(known)}, ensure_ascii=False)
@@ -1298,7 +1321,7 @@ class Session:
         if (message_id := task.message_id) is not None:
             if task.reaction:
                 return await self._use(lambda client: self._reaction(client, task, message_id))
-            return await self._use(lambda client: self._told(client, message_id))
+            return await self._told(message_id)
         if task.source == task.thread_id:
             due: Fields = {'event': 'task', 'task': task.fields()}
             if not task.ephemeral:
@@ -1316,14 +1339,18 @@ class Session:
         }
         await self._use(lambda client: self._unattended(client, fields))
 
-    async def _told(self, client: ClaudeSDKClient, message_id: int):
-        '''Runs a turn about the message `message_id` of this topic, which holds
-        a text of another agent under the button of its sender. The turn sends no
+    async def _told(self, message_id: int):
+        '''Asks about the message `message_id` of this topic, which holds a text
+        of another agent under the button of its sender. The turn sends no
         status message, so the button shows the owner where the text comes
         from.'''
-        m = recorded(message_id)
-        message = {'id': message_id} if m is None else (await self.known()).fold(await entry(m))
-        await self._unattended(client, {'message': message}, message_id)
+        if (m := recorded(message_id)) is None:
+            prompt: Fields = {'message': {'id': message_id}, 'date': stamp(datetime.now())}
+        else:
+            prompt = {'message': await entry(m), 'date': stamp(m.date)}
+        reply = Reply(*self._key, message_id)
+        shell = _allows_shell(USER_ID, marked=False)
+        await self.ask(prompt, (message_id,), reply, shell=shell, attended=False)
 
     async def notify(self, message_id: int, text: str):
         '''Runs a turn about a `notify` text that the `on_request` of the widget
@@ -1415,9 +1442,7 @@ class Session:
         if attended:
             self._left = UNATTENDED_TURNS
         else:
-            prompt['turns_left'] = self._left
-            if (q := quota.fields()) is not None:
-                prompt['quota'] = q
+            prompt |= self._limits()
         reply = Reply(*self._key, answers)
         await self._converse(
             client,
@@ -2477,7 +2502,7 @@ async def handle_channel(rs: Responder, msg: Message, text: str):
     if (r := reply(msg)) is not None and isinstance(writer := author(r), int) and writer in members:
         members = [writer]
     shown = [m.message_id for m in (msg, *album)]
-    shell = _allows_shell(msg, marked=False)
+    shell = _allows_shell(msg.chat_id, marked=False)
     prompt = await _prompt(msg, text, album, shell=shell, agent=None)
     for agent in members:
         s = _load((USER_ID, agent), guest=False)
@@ -2486,11 +2511,11 @@ async def handle_channel(rs: Responder, msg: Message, text: str):
         )
 
 
-def _allows_shell(msg: Message, *, marked: bool) -> bool:
-    '''Whether the turn about `msg` allows the shell, which a `marked` message
-    does, and every message of the private chat, since nobody but the owner
-    writes there.'''
-    return marked or msg.chat_id == USER_ID
+def _allows_shell(chat_id: int, *, marked: bool) -> bool:
+    '''Whether a turn about a message of the chat `chat_id` allows the shell,
+    which a `marked` message does, and every message of the private chat of
+    `USER_ID`, since nobody but the owner and the agents write there.'''
+    return marked or chat_id == USER_ID
 
 
 async def _ask(
@@ -2504,7 +2529,7 @@ async def _ask(
     ephemeral: bool = False,
 ):
     '''Answers `msg` with `text` in `s`.'''
-    shell = _allows_shell(msg, marked=marked)
+    shell = _allows_shell(msg.chat_id, marked=marked)
     r, status = await _status_reply(rs, msg)
     async with _shows_error(status):
         with rs.keep_chat_action(ChatAction.TYPING):

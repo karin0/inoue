@@ -5629,3 +5629,37 @@ async def test_a_turn_without_a_message_leaves_the_messages_that_wait_to_their_o
     [added] = client.added
     assert [j['message']['id'] for j in cast('dict', added)['joined']] == [2]
     assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 2
+
+
+@pytest.mark.usefixtures('running', 'posts', 'members')
+async def test_a_text_of_another_agent_joins_the_running_turn_and_leaves_it_unattended(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    session = ai._load((USER_ID, 3), guest=False)
+    session._left = 5
+    attended: list[bool] = []
+    after_tool = FakeClient._after_tool
+
+    async def and_see(self: FakeClient):
+        await after_tool(self)
+        attended.append(session._current().attended)
+
+    monkeypatch.setattr(FakeClient, '_after_tool', and_see)
+    wake = asyncio.create_task(
+        session._use(lambda client: session._unattended(client, {'event': 'wake'}))
+    )
+    await spin()
+    record(agent_message(5, 30, 'hi', 3))
+    told = asyncio.create_task(session._told(30))
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(wake, told)
+    [client] = clients
+    assert client.texts == ['wake']
+    [added] = client.added
+    [joined] = cast('dict', added)['joined']
+    assert (joined['message']['id'], joined['message']['note']) == (30, 'hi')
+    assert 'turns_left' not in joined
+    assert attended == [False]
+    assert session.left == 5
+    assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 30

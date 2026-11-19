@@ -28,7 +28,9 @@ it is set. The count and the wakes live in memory, and inoue restarts the count
 when it starts. A task that a turn about a message
 of `USER_ID` sets carries the intent of `USER_ID`, so it counts against no
 limit, and when its turn fails, the bot reports the failure to the chat with its
-note.
+note. A text of another agent may join a running turn of its receiver, which
+keeps counting as before, so that agents that answer each other in running
+turns still use up the count.
 
 A turn without a message also tells Claude the quota while a quota window has
 less left than a reserve for the turns about messages of `USER_ID`, which

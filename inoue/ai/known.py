@@ -163,7 +163,8 @@ class Known:
         '''`prompt` without the `chat`, `bot` and sender that the context holds.'''
         fields = {k: v for k, v in prompt.items() if k not in self.context or self.context[k] != v}
         message = cast('Fields', prompt['message'])
-        if message['from'] == self.sender:
+        # A message that the record lost has no sender.
+        if 'from' in message and message['from'] == self.sender:
             fields['message'] = {k: v for k, v in message.items() if k != 'from'}
         return fields
 
