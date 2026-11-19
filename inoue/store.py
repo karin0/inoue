@@ -10,7 +10,7 @@ from bot import rich_text
 from .env import DB_FILE
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +153,20 @@ class DataStore:
                 );
 
                 CREATE INDEX IF NOT EXISTS AiAnswer_api ON AiAnswer (chat_id, api_id);
+
+                -- Each row is a channel, a topic of the private chat of
+                -- `USER_ID` while `AiMember` holds a member of it.
+                CREATE TABLE IF NOT EXISTS AiChannel (
+                    thread_id INTEGER PRIMARY KEY NOT NULL
+                );
+
+                -- Each row is the agent of the topic `agent` of the private
+                -- chat of `USER_ID` as a member of the channel `thread_id`.
+                CREATE TABLE IF NOT EXISTS AiMember (
+                    thread_id INTEGER NOT NULL,
+                    agent     INTEGER NOT NULL,
+                    PRIMARY KEY (thread_id, agent)
+                );
 
                 CREATE TABLE IF NOT EXISTS AiPage (
                     id         TEXT    PRIMARY KEY NOT NULL,
@@ -374,9 +388,11 @@ class DataStore:
             )
 
     def set_ai_last_message(self, chat_id: int, thread_id: int, message_id: int):
+        '''Moves the latest message that the session has seen up to `message_id`,
+        unless it lies there already.'''
         with self.conn:
             self.conn.execute(
-                '''UPDATE AiSession SET last_message_id = ?
+                '''UPDATE AiSession SET last_message_id = max(coalesce(last_message_id, 0), ?)
                    WHERE chat_id = ? AND thread_id = ?;''',
                 (message_id, chat_id, thread_id),
             )
@@ -762,6 +778,49 @@ class DataStore:
         )
         return cursor.fetchone()
 
+    def has_ai_channel(self, thread_id: int) -> bool:
+        cursor = self.conn.execute('SELECT 1 FROM AiChannel WHERE thread_id = ?;', (thread_id,))
+        return cursor.fetchone() is not None
+
+    def ai_channel_members(self, thread_id: int) -> list[int]:
+        cursor = self.conn.execute(
+            'SELECT agent FROM AiMember WHERE thread_id = ? ORDER BY agent;', (thread_id,)
+        )
+        return [agent for (agent,) in cursor]
+
+    def ai_channels_of(self, agent: int) -> list[int]:
+        cursor = self.conn.execute(
+            'SELECT thread_id FROM AiMember WHERE agent = ? ORDER BY thread_id;', (agent,)
+        )
+        return [thread_id for (thread_id,) in cursor]
+
+    def join_ai_channel(self, thread_id: int, agent: int) -> bool:
+        '''Adds the agent to the channel, which the topic becomes unless it is
+        one already. Returns whether the agent was no member.'''
+        with self.conn:
+            self.conn.execute(
+                'INSERT OR IGNORE INTO AiChannel (thread_id) VALUES (?);', (thread_id,)
+            )
+            r = self.conn.execute(
+                'INSERT OR IGNORE INTO AiMember (thread_id, agent) VALUES (?, ?);',
+                (thread_id, agent),
+            )
+            return r.rowcount > 0
+
+    def leave_ai_channel(self, thread_id: int, agent: int) -> bool:
+        '''Removes the agent from the channel, which stops being one once it has
+        no member. Returns whether the agent was a member.'''
+        with self.conn:
+            r = self.conn.execute(
+                'DELETE FROM AiMember WHERE thread_id = ? AND agent = ?;', (thread_id, agent)
+            )
+            self.conn.execute(
+                'DELETE FROM AiChannel WHERE thread_id = ? AND NOT EXISTS '
+                '(SELECT 1 FROM AiMember WHERE thread_id = ?);',
+                (thread_id, thread_id),
+            )
+            return r.rowcount > 0
+
     def messages_from(self, chat_id: int, thread_id: int, first: int) -> list[str]:
         '''The messages of the topic from the message `first` on.'''
         cursor = self.conn.execute(
@@ -779,17 +838,16 @@ class DataStore:
             return row[0]
         return None
 
-    def last_message_id(self, chat_id: int, thread_id: int) -> int | None:
+    def last_message_id(self, chat_id: int) -> int | None:
         cursor = self.conn.execute(
-            'SELECT max(message_id) FROM Message WHERE chat_id = ? AND thread_id = ?;',
-            (chat_id, thread_id),
+            'SELECT max(message_id) FROM Message WHERE chat_id = ?;', (chat_id,)
         )
         return cursor.fetchone()[0]
 
     def find_messages(
         self,
         chat_id: int,
-        thread_id: int,
+        threads: Collection[int],
         *,
         after: int = 0,
         before: int | None = None,
@@ -797,12 +855,14 @@ class DataStore:
         query: str | None = None,
         sender_id: int | None = None,
     ) -> list[str]:
-        '''The latest `limit` messages of the thread between the two ids, whose
-        text, caption or rich message contains `query`, ignoring the case of
-        ASCII letters, and whose sender is `sender_id`, newest first.'''
+        '''The latest `limit` messages of the topics `threads` between the two
+        ids, whose text, caption or rich message contains `query`, ignoring the
+        case of ASCII letters, and whose sender is `sender_id`, newest first.'''
         cursor = self.conn.execute(
             '''SELECT data FROM Message
-               WHERE chat_id = :chat AND thread_id = :thread AND message_id > :after
+               WHERE chat_id = :chat
+               AND thread_id IN (SELECT value FROM json_each(:threads))
+               AND message_id > :after
                AND (:before IS NULL OR message_id < :before)
                AND (:query IS NULL OR instr(
                    lower(coalesce(
@@ -817,7 +877,7 @@ class DataStore:
                ORDER BY message_id DESC LIMIT :limit;''',
             {
                 'chat': chat_id,
-                'thread': thread_id,
+                'threads': json.dumps(list(threads)),
                 'after': after,
                 'before': before,
                 'query': query,

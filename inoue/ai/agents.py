@@ -18,7 +18,7 @@ from inoue.log import log
 from inoue.text import visible
 
 from . import remote
-from .chat_tools import ToolResult, error
+from .chat_tools import Fields, ToolResult, error
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -29,6 +29,7 @@ NAME_CHARS = 64
 
 _ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,31}')
 _TOPIC = re.compile(r'topic-(\d+)')
+_CHANNEL = re.compile(r'#(\d+)')
 
 
 def agent_id(thread_id: int) -> str:
@@ -53,6 +54,23 @@ def thread_of(agent: str) -> int | None:
     t = int(m[1])
     row = db.get_ai_session(USER_ID, t)
     return t if row is not None and db.get_ai_agent_id(USER_ID, t) is None else None
+
+
+def channel_id(thread_id: int) -> str:
+    return f'#{thread_id}'
+
+
+def channel_of(id: str) -> int | None:
+    '''The topic of the channel with the id `id`.'''
+    if (m := _CHANNEL.fullmatch(id)) is None:
+        return None
+    t = int(m[1])
+    return t if db.has_ai_channel(t) else None
+
+
+def channels_of(agent: int) -> list[str]:
+    '''The ids of the channels of the agent of the topic `agent`.'''
+    return [channel_id(t) for t in db.ai_channels_of(agent)]
 
 
 def is_id(agent: str) -> bool:
@@ -110,7 +128,7 @@ def listed(threads: Iterable[int]) -> list[dict[str, str]]:
     return agents
 
 
-async def _remote(by: int, to: remote.Bot) -> list[dict[str, str]]:
+async def _remote(by: int, to: remote.Bot) -> list[Fields]:
     '''The open agents of the bot `to` as the agent `by` asks for them, with
     the ids that this bot gives them.'''
     try:
@@ -121,7 +139,7 @@ async def _remote(by: int, to: remote.Bot) -> list[dict[str, str]]:
     if not isinstance(found, list):
         log.warning('ai: bot %d: agents: not a list', to.id)
         return []
-    agents: list[dict[str, str]] = []
+    agents: list[Fields] = []
     for agent in found:
         match agent:
             case {'id': str(id), 'name': str(name)} if len(agent) == 2:
@@ -139,7 +157,10 @@ def agents_tool(by: int, threads: Callable[[], Iterable[int]]) -> SdkMcpTool[Age
 
     @tool('agents', 'List the agents.', AgentsArgs)
     async def agents(_: AgentsArgs) -> ToolResult:
-        found = listed(threads())
+        topics = sorted(threads())
+        found: list[Fields] = []
+        for t, agent in zip(topics, listed(topics), strict=True):
+            found.append({**agent, 'channels': ids} if (ids := channels_of(t)) else dict(agent))
         for others in await asyncio.gather(*(_remote(by, b) for b in remote.bots.values())):
             found += others
         return {'content': [{'type': 'text', 'text': json.dumps(found, ensure_ascii=False)}]}

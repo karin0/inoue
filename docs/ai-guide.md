@@ -40,6 +40,14 @@ first asks for it. That grant lasts until `USER_ID` revokes it with the button
 that replaces the first one or in `/grants`, or until the session ends with
 `/clear`.
 
+A channel lets `USER_ID` talk to several agents in one topic of the private
+chat, where `/join` adds an agent and `/leave` removes it. The topic must have no
+session, so a channel needs a topic where nobody has talked to Claude. Each
+message of `USER_ID` there costs a turn of every agent in the channel, unless it
+replies to the message of one agent. Each agent answers in its own topic, and
+Claude sends to the channel only through the send tool, so an agent that forgets
+to send leaves its answer in its topic alone.
+
 The agents of two bots reach each other when each bot lists the other in
 `REMOTE_AGENT_BOTS` and both hold the same `REMOTE_AGENT_KEY`, and when
 BotFather has Bot to Bot Communication Mode on and Restrict Bot Usage off for

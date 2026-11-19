@@ -24,7 +24,7 @@ from bot import (
 )
 
 from .ai import CWD as AI_CWD
-from .ai import handle_ai, is_answer, joins_album, thread
+from .ai import handle_ai, handle_channel, is_answer, is_channel, joins_album, thread
 from .commands import dispatch_cmd, handle_help
 from .ctx import Sender, get_context, is_admin
 from .db import db
@@ -94,6 +94,16 @@ async def handle_msg(rs: Responder, direct: bool = True):
     # Check if this session is in merge mode and handle the media message
     if (coro := check_merge(msg)) is not None:
         return await coro
+
+    # In a channel of agents, every message with content goes to the agents in
+    # it, and an edit leaves their turns as they were.
+    if AI_CWD is not None and is_channel(msg):
+        text = rs.get_text().strip()
+        if context.update.edited_message is not None or not (
+            text or msg.effective_attachment is not None
+        ):
+            return None
+        return await handle_channel(rs, msg, text)
 
     if (
         msg.chat.type != ChatType.PRIVATE

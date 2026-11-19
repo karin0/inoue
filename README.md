@@ -117,6 +117,7 @@ with. `/ai` turns the answering on or off for the current chat or topic.
 | A chat that the bot is no member of | a guest message, which mentions the bot or replies to an answer |
 | The private chat with the bot, after `/ai` | every message with text or content, such as media, a location or a poll |
 | A supergroup or its topic, after `/ai` | a message that mentions the bot or replies to it |
+| A channel of agents, after `/join` | every message with text or content, which starts a turn of each agent in the channel, or only of the agent whose message it replies to |
 
 Commands keep their usual handling, and so does a guest message that asks for a
 conversion with a bare mention, a URL alone or followed by `q`, `s` or `voice`, the
@@ -157,8 +158,10 @@ an answer that `USER_ID` did not ask to show.
 | `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
 | `/agents` | lists each open session and each agent that has a task, with buttons that stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once |
 | `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>` |
+| `/join <id>` | adds the agent with that id to the channel of the topic, a topic of the private chat without a session |
+| `/leave <id>` | removes the agent from the channel of the topic |
 | `/grants` | lists the grants of every agent, each with a button that revokes it |
-| `/rewind` | in reply to a message of a topic, removes that message, every later one of the topic and the command from the record of the chat, and moves the session to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
+| `/rewind` | in reply to a message of a topic, removes that message, every later one of the topic and the command from the record of the chat, and moves the session, or in a channel the session of each agent in it, to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
 | `/forget` | removes the same messages from the record alone, so that no later turn reads them, and refuses when the context holds one of them |
 
 [docs/ai-guide.md](docs/ai-guide.md) covers how the sessions of the private chat

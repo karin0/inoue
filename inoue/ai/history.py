@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
 from claude_agent_sdk import tool
 from telegram import (
+    Chat,
     Dice,
     Document,
     InlineKeyboardButton,
@@ -32,7 +33,7 @@ from telegram import (
     VideoNote,
     Voice,
 )
-from telegram.constants import MessageType
+from telegram.constants import ChatType, MessageType
 
 from bot import RICH_SOURCES, StickerPayload, bot, download
 from bot.payload import ALL_PAYLOAD
@@ -41,7 +42,7 @@ from inoue.env import USER_ID
 from inoue.text import visible
 
 from . import packs, pages
-from .agents import agent_id, agent_name, agent_of
+from .agents import agent_id, agent_name, agent_of, channel_id
 from .chat_tools import (
     HISTORY_LIMIT,
     MESSAGE_MEDIA,
@@ -68,7 +69,7 @@ from .remote import AGENT_KEY, Told, told
 from .screenshot import PAGE_SCREENSHOT, REFUSED, SCREENSHOT, page_screenshot, screenshot
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from datetime import timedelta
 
     from telegram import Animation, Audio, StickerSet, Video
@@ -222,6 +223,8 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
         case _:
             pass
     fields: Fields = {'id': m.message_id, 'from': person}
+    if m.chat.id == USER_ID and db.has_ai_channel(t := thread(m)):
+        fields['channel'] = channel_id(t)
     key = 'text'
     if (agent := _agent(m)) is not None:
         person['agent'] = agent_id(agent) if isinstance(agent, int) else agent.by.id
@@ -333,11 +336,22 @@ def forget(chat_id: int, message_id: int):
         db.delete_message(chat_id, message_id)
 
 
-async def _entries(rows: Iterable[str]) -> list[Fields]:
-    '''The entries of `rows`, which hold messages newest first, oldest first.'''
-    msgs = [_load(data) for data in rows][::-1]
+def loaded(rows: Iterable[str]) -> list[Message]:
+    '''The messages of `rows`, which hold them newest first, oldest first.'''
+    return [_load(data) for data in rows][::-1]
+
+
+async def entries(msgs: Sequence[Message]) -> list[Fields]:
+    '''`msgs` as the chat tool returns them.'''
     found = await packs_of(msgs)
     return [_entry(m, found) for m in msgs]
+
+
+def chat_fields(chat: Chat) -> Fields:
+    '''The `chat` of a prompt.'''
+    if chat.type == ChatType.PRIVATE:
+        return {'type': chat.type, 'peer': named(chat.full_name, chat.username, chat.id)}
+    return {'type': chat.type, 'title': visible(chat.title or '')}
 
 
 async def entry(m: Message) -> Fields:
@@ -373,8 +387,9 @@ def _load(data: str) -> Message:
 
 
 class Record:
-    '''The `History` of one topic of the recorded chat, where the `on_request`
-    of a page calls `tools` for a screenshot.'''
+    '''The `History` of the agent of one topic of the recorded chat, which reads
+    the messages of that topic and of the channels of the agent, and where the
+    `on_request` of a page calls `tools` for a screenshot.'''
 
     __slots__ = ('chat_id', 'thread_id', 'mtproto', 'agent_tools')
 
@@ -384,11 +399,14 @@ class Record:
         self.mtproto = mtproto
         self.agent_tools = tools
 
+    def _threads(self) -> list[int]:
+        return [self.thread_id, *db.ai_channels_of(self.thread_id)]
+
     async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
         rows = db.find_messages(
-            self.chat_id, self.thread_id, after=after, before=before, limit=MISSED_LIMIT + 1
+            self.chat_id, self._threads(), after=after, before=before, limit=MISSED_LIMIT + 1
         )
-        return await _entries(rows[:MISSED_LIMIT]), len(rows) > MISSED_LIMIT
+        return await entries(loaded(rows[:MISSED_LIMIT])), len(rows) > MISSED_LIMIT
 
     def _message(self, message_id: int) -> Message:
         if (data := db.get_message(self.chat_id, message_id)) is None:
@@ -439,13 +457,13 @@ class Record:
             end = latest() + 1
             rows = db.find_messages(
                 self.chat_id,
-                self.thread_id,
+                self._threads(),
                 before=min(args.get('before_id', end), end),
                 limit=min(args.get('limit', 50), HISTORY_LIMIT),
                 query=args.get('query'),
                 sender_id=sender_id,
             )
-            return {'content': [await listing(await _entries(rows), known)]}
+            return {'content': [await listing(await entries(loaded(rows)), known)]}
 
         @tool('media', LINK_MEDIA_DESCRIPTION, LinkMediaArgs)
         async def media(args: LinkMediaArgs) -> ToolResult:

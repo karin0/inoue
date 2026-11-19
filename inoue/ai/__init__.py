@@ -1,9 +1,11 @@
+from .channels import is_channel
 from .history import forget, record, thread
 from .remote import sender as agent_bot
 from .session import (
     CWD,
     agents,
     handle_ai,
+    handle_channel,
     handle_reaction,
     handle_remote,
     handle_widget_query,
@@ -19,10 +21,12 @@ __all__ = [
     'agents',
     'forget',
     'handle_ai',
+    'handle_channel',
     'handle_reaction',
     'handle_remote',
     'handle_widget_query',
     'is_answer',
+    'is_channel',
     'joins_album',
     'record',
     'start',

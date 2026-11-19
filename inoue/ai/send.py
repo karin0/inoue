@@ -68,9 +68,10 @@ type WidgetSender = Callable[
     [Mapping[str, object], str, str | None, str | None, str | None], Awaitable[Message | None]
 ]
 # Sends the media of a send call with its caption, or its text alone without a
-# media, to the agent of its `to`.
+# media, to the agent or the channel of its `to`, and returns the message that
+# the bot posted, which an agent of another bot lacks.
 type Forward = Callable[
-    [Mapping[str, object], str, MediaPayload | None, str | None], Awaitable[None]
+    [Mapping[str, object], str, MediaPayload | None, str | None], Awaitable[Message | None]
 ]
 
 
@@ -130,12 +131,10 @@ def send_tool(
             '`path` with the optional `data` and `on_request`, and an optional `text` beside '
             f'`widget` as its caption. `{COMMAND} {DOCS} widget` in a shell command prints '
             'the guide to writing one. '
-            'With `to`, send a `path`, a `message_id` or a `sticker`, or a `text` alone of at '
-            f'most {MessageLimit.MAX_TEXT_LENGTH} characters, to the agent with that id instead, '
-            'which gets it as a message in a turn of its own. What an agent writes reaches '
-            'only its own chat, so a reply to another agent is also sent this way and arrives '
-            'in a later turn. An agent of another bot takes only `text`. In a turn without a '
-            'message of the owner, each send with `to` takes one of `turns_left`.'
+            'With `to`, send it, or `text` alone, to the agent or the channel with that id '
+            'instead. What an agent writes reaches only its own chat, so a reply is also sent '
+            'with `to` and arrives in a later turn. In a turn without a message of the owner, '
+            'each send to an agent takes one of `turns_left`.'
         )
         forms = '`path`, `message_id`, `sticker`, `dice` and `widget`'
 
@@ -153,15 +152,13 @@ def send_tool(
             if to is None:
                 return await deliver(args, m, caption)
             assert agent is not None
-            await agent.forward(args, to, m, caption)
-            return None
+            return await agent.forward(args, to, m, caption)
 
         match args:
             case {'text': str(text)} if not given and to is not None and agent is not None:
                 if not text.strip():
                     return error('`text` is empty.')
-                await agent.forward(args, to, None, text)
-                sent = None
+                sent = await agent.forward(args, to, None, text)
             case {'path': str(name)} if given == 1:
                 if isinstance(m := media(name), StickerPayload) and caption is not None:
                     return error('A sticker takes no `text`.')
@@ -201,15 +198,15 @@ def send_tool(
             case _:
                 return error(f'Give one of {forms}.')
         log.info('send: %d: %s', chat_id, args)
-        if to is not None:
-            return {'content': [{'type': 'text', 'text': f'Sent to {to}.'}]}
         # Only an edit of an inline message, which the Bot API answers with no
-        # message, leaves none to describe.
+        # message, and a text for an agent of another bot leave none to
+        # describe.
         if sent is None:
-            return {'content': [{'type': 'text', 'text': 'Edited into the inline message.'}]}
+            done = 'Edited into the inline message.' if to is None else f'Sent to {to}.'
+            return {'content': [{'type': 'text', 'text': done}]}
         # The sender, the text and the media let a later prompt refer to the
         # message by its id.
-        fields = describe(sent, sent.caption or '', await packs_of((sent,)))
+        fields = describe(sent, sent.text or sent.caption or '', await packs_of((sent,)))
         return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 
     return send

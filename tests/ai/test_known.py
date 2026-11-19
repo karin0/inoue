@@ -82,12 +82,19 @@ def test_an_answer_of_the_bot_is_held_by_the_id_of_its_message(known: Known):
     rich = {'blocks': [{'type': 'heading', 'text': 'A', 'size': 1}]}
     assert known.fold({'id': 11, 'from': BOT, 'rich': rich}) == {'id': 11}
     assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12}
-    assert known.is_own({'id': 11, 'from': BOT, 'rich': rich})
+    assert known.is_own({'id': 11, 'from': BOT, 'rich': rich}, None)
     assert list(known.answers) == ['m', 'b', 'a']
     # Another message of the bot with the text of an answer is no answer.
     m = {'id': 13, 'from': BOT, 'text': 'A'}
     assert known.fold(m) == m
-    assert not known.is_own(m)
+    assert not known.is_own(m, None)
+
+
+def test_a_post_for_the_agent_of_the_session_is_its_own_and_one_for_another_is_not(known: Known):
+    post = {'id': 6, 'from': {**BOT, 'agent': 'claw'}, 'widget': WIDGET}
+    assert known.is_own(post, 'claw')
+    assert not known.is_own(post, 'lane')
+    assert not known.is_own(post, None)
 
 
 @pytest.mark.parametrize(
@@ -227,7 +234,7 @@ def test_the_answers_after_the_latest_prompt_are_told_in_their_order(
     known = Known.read(SESSION, str(tmp_path)).posted([(6, 'x'), (2, 'a'), (5, 'x'), (3, 'w')])
     assert known.told == (3, 5, 6)
     assert known.fold({'id': 2, 'from': BOT, 'text': 'A'}) == {'id': 2}
-    assert known.is_own({'id': 3, 'from': BOT, 'text': 'W'})
+    assert known.is_own({'id': 3, 'from': BOT, 'text': 'W'}, None)
 
 
 def test_a_message_that_joined_a_turn_is_held_and_starts_the_answers_to_tell(

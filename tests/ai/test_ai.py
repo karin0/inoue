@@ -58,7 +58,7 @@ from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
 from bot import MediaPayload, PhotoPayload, StickerPayload, disabled_button, tasks
-from inoue.ai import packs, remote, tool_socket
+from inoue.ai import channels, packs, remote, tool_socket
 from inoue.ai import session as ai
 from inoue.ai.history import agent_markup, record
 from inoue.ai.known import Known
@@ -110,6 +110,8 @@ OPTIONS = ai._options
 OWNER = {'name': 'Host', 'username': 'host', 'role': 'owner'}
 CHAT = {'type': 'private', 'peer': {'name': 'Alice', 'username': 'alice'}}
 BOT = {'name': 'Bot', 'username': 'the_bot'}
+# The sender of a post of the agent of the general topic.
+SIGNED = {'name': 'Bot', 'role': 'bot', 'agent': 'topic-0'}
 DATE = '2026-11-04 13:10 +0900'
 SUMMARY = '<analysis>\nA\n</analysis>\n\n<summary>\nS\n</summary>'
 DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
@@ -301,6 +303,8 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
         db.conn.execute('DELETE FROM Message;')
         db.conn.execute('DELETE FROM AiWidget;')
         db.conn.execute('DELETE FROM AiAnswer;')
+        db.conn.execute('DELETE FROM AiChannel;')
+        db.conn.execute('DELETE FROM AiMember;')
 
 
 def guest(text: str) -> tuple[FakeResponder, MagicMock]:
@@ -2007,8 +2011,13 @@ async def test_agents_lists_the_state_of_each_open_agent(
     assert db.set_ai_agent(USER_ID, 5, '/ai/unused', 'claw', 'The Claw')
     idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
     assert ai.agents() == [f'topic-3: wakes at {clock(idle[USER_ID, 3])}', 'claw: running']
+    assert db.join_ai_channel(8, 5)
+    assert db.join_ai_channel(7, 5)
     [listed] = (await call_tool(ai.agents_tool(3, ai._open), {}))['content']
-    assert json.loads(listed['text']) == [{'id': 'topic-3'}, {'id': 'claw', 'name': 'The Claw'}]
+    assert json.loads(listed['text']) == [
+        {'id': 'topic-3'},
+        {'id': 'claw', 'name': 'The Claw', 'channels': ['#7', '#8']},
+    ]
     FakeClient.gate.set()
     await running
 
@@ -3543,7 +3552,8 @@ async def test_a_text_sent_to_another_agent_goes_to_its_topic_and_runs_a_turn_th
     monkeypatch.setattr(FakeClient, 'hook', hook)
     before = int(time.time())
     await owner('a')
-    assert answers(results) == [(False, 'Sent to claw.')]
+    # The result describes the post, whose button names the sender.
+    assert answers(results) == [(False, json.dumps({'id': 100, 'from': SIGNED, 'note': 'hi'}))]
     await spin()
     await asyncio.gather(*fired)
     [prompt] = [json.loads(p) for p in clients[1].prompts]
@@ -3598,8 +3608,9 @@ async def test_a_media_sent_to_another_agent_carries_its_caption_under_the_butto
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
-    assert answers(results) == [
-        (False, 'Sent to topic-3.'),
+    sent_text, *refused = answers(results)
+    assert json.loads(cast('tuple[bool, str]', sent_text)[1])['note'] == 'look'
+    assert refused == [
         (True, 'With `to`, give `text` alone or one of `path`, `message_id` and `sticker`.'),
         (True, 'Give one of `path`, `message_id`, `sticker`, `dice` and `widget`.'),
     ]
@@ -3675,7 +3686,7 @@ async def test_a_text_sent_to_an_agent_without_a_message_takes_a_turn(
     await owner('a')
     await settle()
     assert answers(results) == [
-        (False, 'Sent to topic-3.'),
+        (False, json.dumps({'id': 100, 'from': SIGNED, 'note': 'hi'})),
         (True, 'No turn without a message of the owner is left.'),
     ]
 
@@ -4454,7 +4465,8 @@ async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
             True,
             'This turn answers no message, so give a `message_id`.',
         )
-        assert await command(directory, 'send', told) == (False, 'Sent to topic-3.')
+        failed, sent = await command(directory, 'send', told)
+        assert (failed, json.loads(cast('str', sent))['note']) == (False, 'hi')
         # The calls count as those of a turn without a message of the owner.
         assert await command(directory, 'send', told) == (
             True,
@@ -4464,9 +4476,8 @@ async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
     [(_, thread_id, _, note, unattended, source, message_id, _, _)] = db.ai_tasks()
     assert (thread_id, note, unattended, source, message_id) == (3, '', True, 5, 100)
     sid = ai.sessions[USER_ID, 5].id
-    assert f'ai: {sid}: on_request: [inoue send {json.dumps(told)}: "Sent to topic-3."]' in (
-        caplog.messages
-    )
+    logged = f'ai: {sid}: on_request: [inoue send {json.dumps(told)}: "{{'
+    assert any(m.startswith(logged) for m in caplog.messages)
 
 
 async def test_an_on_request_calls_no_tool_that_waits_for_an_on_request(
@@ -5304,3 +5315,278 @@ async def test_a_request_of_an_agent_of_another_bot_goes_to_the_page_or_widget_t
         {'result': 'r44', 'error': 'Data is too long'},
         *({'result': f'r{id}', 'error': refused} for id in range(45, 49)),
     ]
+
+
+CHANNEL = 8
+
+
+def channel_message(id: int, text: str, sender: dict[str, object], **fields: object) -> TgMessage:
+    '''The message `id` of the channel in topic `CHANNEL` of the private chat.'''
+    return TgMessage.de_json({**topic_message(id, text, sender, CHANNEL).to_dict(), **fields}, None)
+
+
+def agent_message(agent: int, id: int, text: str, thread: int = CHANNEL) -> TgMessage:
+    '''The message `id` that the bot posted for the agent of the topic `agent`.'''
+    m = topic_message(id, text, BOT_SENDER, thread).to_dict()
+    return TgMessage.de_json({**m, 'reply_markup': agent_markup(agent).to_dict()}, None)
+
+
+@pytest.fixture
+def members(monkeypatch: pytest.MonkeyPatch) -> None:
+    '''Agents 3 and `claw` of topic 5 in the channel of topic `CHANNEL`.'''
+    monkeypatch.setattr(ai.bot.bot, 'id', 7)
+    db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
+    assert db.set_ai_agent(USER_ID, 5, cast('str', ai.CWD), 'claw', None)
+    for agent in (3, 5):
+        assert db.join_ai_channel(CHANNEL, agent)
+
+
+def prompts_of(clients: list[FakeClient]) -> dict[str, list[dict[str, object]]]:
+    '''The prompts of each agent by its id.'''
+    prompts: dict[str, list[dict[str, object]]] = {}
+    for c in clients:
+        for p in map(json.loads, c.prompts):
+            prompts.setdefault(cast('dict', p['bot'])['agent'], []).append(p)
+    return prompts
+
+
+def heard(text: str, id: int, replied: TgMessage | None = None) -> Awaitable[None]:
+    '''The message `id` of the owner in the channel, which the record keeps.'''
+    record(channel_message(id, text, SENDER))
+    rs, msg = owner_chat(text, CHANNEL)
+    msg.message_id = id
+    msg.media_group_id = None
+    msg.reply_to_message = replied
+    return ai.handle_channel(rs, msg, text)
+
+
+async def hear(fired: list[asyncio.Task], text: str, replied: TgMessage | None = None):
+    '''A message of the owner in the channel, after the turns that it starts.'''
+    await heard(text, 20, replied)
+    await asyncio.gather(*fired)
+    fired.clear()
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_message_of_the_owner_in_a_channel_runs_a_turn_of_each_member_in_its_topic(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    await hear(fired, 'hi all')
+    prompts = prompts_of(clients)
+    assert sorted(prompts) == ['claw', 'topic-3']
+    for [p] in prompts.values():
+        message = cast('dict', p['message'])
+        assert (message['channel'], message['text']) == ('#8', 'hi all')
+        assert 'turns_left' not in p
+        assert 'shell' not in p
+    # Each agent answers in its own topic, in reply to no message, and the
+    # channel gets no status.
+    assert sorted(c.kwargs['message_thread_id'] for c in posts.await_args_list) == [3, 5]
+    assert {c.kwargs['reply_parameters'] for c in posts.await_args_list} == {None}
+    for agent in (3, 5):
+        assert cast('tuple', db.get_ai_session(USER_ID, agent))[2] == 20
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_reply_of_the_owner_to_a_member_runs_a_turn_of_that_member_alone(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    record(message := agent_message(5, 15, 'mine'))
+    await hear(fired, 'you', message)
+    [[prompt]] = prompts_of(clients).values()
+    assert cast('dict', prompt['bot'])['agent'] == 'claw'
+    assert cast('dict', cast('dict', prompt['reply_to'])['from'])['agent'] == 'claw'
+    # A reply to the message of no member reaches every member.
+    await hear(fired, 'all', channel_message(16, 'other', SENDER))
+    texts = {
+        agent: [cast('dict', p['message'])['text'] for p in prompts]
+        for agent, prompts in prompts_of(clients).items()
+    }
+    assert texts == {'claw': ['you', 'all'], 'topic-3': ['all']}
+
+
+async def ask_in(thread: int, text: str, id: int):
+    '''The message `id` of the owner in the topic of an agent.'''
+    rs, msg = owner_chat(text, thread)
+    msg.message_id = id
+    msg.media_group_id = None
+    await handle_ai(rs, msg, text)
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_turn_misses_the_messages_of_its_topic_and_its_channels_but_its_own_messages(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    # The context of each agent holds the message of claw, which the send tool
+    # described.
+    held = Known((), {12: ('by claw', None, None)}, {}, None)
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=held))
+    await ask_in(5, 'x', 9)
+    await ask_in(3, 'a', 10)
+    for m in (
+        channel_message(11, 'one', SENDER),
+        agent_message(5, 12, 'by claw'),
+        topic_message(13, 'there', SENDER, 3),
+        # The bot answered a command in the channel without a button.
+        channel_message(14, 'Agent claw joined channel #8.', BOT_SENDER),
+    ):
+        record(m)
+    await ask_in(3, 'b', 15)
+    await ask_in(5, 'c', 16)
+    prompts = prompts_of(clients)
+    _, b = prompts['topic-3']
+    assert [(m['id'], m.get('channel')) for m in cast('list[dict]', b['missed'])] == [
+        (11, '#8'),
+        (12, None),
+        (13, None),
+        (14, '#8'),
+    ]
+    # Claw misses no message of its own and no message of another topic.
+    _, c = prompts['claw']
+    assert [m['id'] for m in cast('list[dict]', c['missed'])] == [11, 14]
+
+
+@pytest.mark.usefixtures('members', 'running')
+async def test_a_message_of_the_owner_in_a_channel_joins_the_running_turn_of_a_member(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    _, first = waiting('a', 1)
+    await spin()
+    await heard('hi all', 20)
+    await spin()
+    FakeClient.gate.set()
+    await asyncio.gather(first, *fired)
+    texts = {c.options.session_id or c.options.resume: c.texts for c in clients}
+    assert sorted(texts.values()) == [['a'], ['hi all']]
+    [added] = [a for c in clients for a in c.added if c.texts == ['a']]
+    [joined] = cast('dict', added)['joined']
+    assert joined['message']['channel'] == '#8'
+    assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 20
+
+
+@pytest.mark.usefixtures('members')
+async def test_send_to_a_channel_posts_under_the_button_and_starts_no_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    recorded_posts: AsyncMock,
+    send: Callable[[dict], Awaitable[dict]],
+):
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    db.join_ai_channel(9, 5)
+    results: list[dict] = []
+
+    async def hook(text: str):
+        if text == 'wake':
+            results.extend([await send({'to': to, 'text': 'hello'}) for to in ('#8', '#9', '#x')])
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    session = ai._load((USER_ID, 3), guest=False)
+    await session.wake()
+    sent, *refused = results
+    assert answers(refused) == [
+        (True, 'You are in no channel #9.'),
+        (True, 'You are in no channel #x.'),
+    ]
+    assert json.loads(sent['content'][0]['text']) == {
+        'id': 100,
+        'from': {'name': 'Bot', 'role': 'bot', 'agent': 'topic-3'},
+        'channel': '#8',
+        'note': 'hello',
+    }
+    [channel] = recorded_posts.await_args_list[:1]
+    assert (channel.args, channel.kwargs['message_thread_id']) == ((USER_ID, 'hello'), CHANNEL)
+    assert channel.kwargs['reply_markup'].to_dict() == agent_markup(3).to_dict()
+    # A send to a channel takes no turn without a message of the owner.
+    assert session.left == 0
+    assert db.ai_tasks() == []
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_reaction_of_the_owner_in_a_channel_runs_a_turn_of_the_member_that_posted(
+    clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
+):
+    record(agent_message(5, 15, 'mine'))
+    record(channel_message(16, 'theirs', SENDER))
+    for id in (15, 16):
+        ai.handle_reaction(reacted(id, '👍'))
+    await spin()
+    await asyncio.gather(*fired)
+    [[prompt]] = prompts_of_events(clients).values()
+    assert prompt['event'] == 'reaction'
+    assert prompt['reaction'] == ['👍']
+    message = cast('dict', prompt['message'])
+    assert (message['id'], message['channel']) == (15, '#8')
+    assert 'turns_left' not in prompt
+    assert db.ai_tasks() == []
+
+
+def prompts_of_events(clients: list[FakeClient]) -> dict[int, list[dict[str, object]]]:
+    '''The prompts of the events of each client by its position.'''
+    return {i: unattended(c) for i, c in enumerate(clients) if unattended(c)}
+
+
+@pytest.mark.usefixtures('members')
+async def test_rewind_in_a_channel_rewinds_each_member_that_holds_its_messages(
+    clients: list[FakeClient], tmp_path: Path
+):
+    record(channel_message(20, 'hi all', SENDER))
+    old = write_turns(
+        tmp_path,
+        *TURNS[:2],
+        ('user', prompt_of(20, 'hi all')),
+        ('assistant', {'id': 'C', 'content': [{'type': 'text', 'text': 'C'}]}),
+    )
+    rs, msg = rewind_to(channel_message(20, 'hi all', SENDER), 21, '/forget')
+    await handle_forget(rs, msg)
+    assert rs.replies == [('The context holds some of them, which /rewind removes.', None, None)]
+    rs, msg = rewind_to(channel_message(20, 'hi all', SENDER), 21)
+    await handle_rewind(rs, msg)
+    assert rs.replies == []
+    row = cast('tuple', db.get_ai_session(USER_ID, 3))
+    assert row[0] != old
+    assert row[2] == 1
+    assert recorded(CHANNEL) == []
+
+
+async def test_join_and_leave_change_the_members_of_the_channel_of_a_topic(
+    clients: list[FakeClient],
+):
+    db.add_ai_session(USER_ID, 3, 'three', cast('str', ai.CWD))
+
+    async def command(handle: Callable, text: str, thread: int, chat_id: int = USER_ID) -> str:
+        rs, msg = owner_chat(text, thread)
+        msg.chat_id = msg.chat.id = chat_id
+        await handle(rs, msg, text)
+        return cast('str', answer(rs))
+
+    join, leave = channels.handle_join, channels.handle_leave
+    assert await command(join, 'topic-3', 3) == (
+        'This topic has a session, so a channel needs another topic.'
+    )
+    assert await command(join, 'topic-3', CHANNEL, CHAT_ID) == (
+        'A channel is a topic of the private chat.'
+    )
+    assert await command(join, 'nobody', CHANNEL) == 'No agent nobody.'
+    assert await command(join, '', CHANNEL) == 'Give the id of an agent.'
+    assert await command(join, 'topic-3', CHANNEL) == 'Agent topic-3 joined channel #8.'
+    assert await command(join, 'topic-3', CHANNEL) == 'Agent topic-3 is in channel #8 already.'
+    assert db.ai_channels_of(3) == [CHANNEL]
+    # A channel takes no session.
+    rs, msg = owner_chat('/clear', CHANNEL)
+    await handle_clear(rs, msg, '')
+    assert answer(rs) == 'This topic is a channel, which has no session.'
+    rs, msg = owner_chat('/name lane', CHANNEL)
+    await handle_name(rs, msg)
+    assert answer(rs) == 'This topic is a channel, which has no session.'
+    rs, msg = owner_chat('/ai', CHANNEL)
+    msg.chat.type = ChatType.PRIVATE
+    await handle_mode(rs, msg)
+    assert answer(rs) == 'This topic is a channel, which has no session.'
+    assert db.get_ai_session(USER_ID, CHANNEL) is None
+    assert not db.is_ai_chat(USER_ID, CHANNEL)
+
+    assert await command(leave, 'claw', CHANNEL) == 'No agent claw in this topic.'
+    assert await command(leave, 'topic-3', CHANNEL) == 'Agent topic-3 left channel #8.'
+    # The topic stops being a channel with its last member.
+    assert db.ai_channels_of(3) == []
+    assert not db.has_ai_channel(CHANNEL)

@@ -95,7 +95,8 @@ async def test_send_with_to_forwards_a_text_alone_or_a_media_but_no_dice_or_widg
     tmp_path: Path,
 ):
     (tmp_path / 'a.png').write_bytes(b'png')
-    forward = AsyncMock()
+    # An agent of another bot gets no message of this bot.
+    forward = AsyncMock(return_value=None)
     tool = send_tool(
         str(tmp_path),
         42,

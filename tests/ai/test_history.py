@@ -75,6 +75,8 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
         db.conn.execute('DELETE FROM Message;')
         db.conn.execute('DELETE FROM AiStickerNote;')
         db.conn.execute('DELETE FROM AiSession;')
+        db.conn.execute('DELETE FROM AiChannel;')
+        db.conn.execute('DELETE FROM AiMember;')
 
 
 def message(
@@ -389,6 +391,30 @@ async def test_missed_keeps_the_latest_messages_of_the_topic_between_the_ids():
     missed, more = await history.Record(USER_ID, 10, None, agent_tools).missed(25, 31)
     assert [m['id'] for m in missed] == list(range(26, 31))
     assert not more
+
+
+async def test_the_record_of_an_agent_reads_its_channels_with_their_ids():
+    db.join_ai_channel(20, 10)
+    db.join_ai_channel(30, 11)
+    receive(
+        message(1, 'a', thread=10),
+        message(2, 'b', thread=20),
+        message(3, 'c', thread=30),
+        message(4, 'd', thread=10),
+        message(5, 'e', thread=20),
+    )
+    missed, _ = await history.Record(USER_ID, 10, None, agent_tools).missed(1, 5)
+    assert [(m['id'], m.get('channel')) for m in missed] == [(2, '#20'), (4, None)]
+    listed = await read({}, thread=10)
+    assert [(m['id'], m.get('channel')) for m in listed] == [
+        (1, None),
+        (2, '#20'),
+        (4, None),
+        (5, '#20'),
+    ]
+    assert [m['id'] for m in await read({'query': 'b'}, thread=10)] == [2]
+    [one] = await read({'message_id': 3}, thread=10)
+    assert one['channel'] == '#30'
 
 
 @pytest.fixture

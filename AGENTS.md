@@ -23,8 +23,8 @@ under `docs/` record the design, each for the code it covers:
   `/rewind` and `/forget`, in `inoue/ai/mtproto.py`, `history.py`,
   `chat_tools.py` and `known.py`.
 - [docs/ai/agents.md](docs/ai/agents.md): ids, tasks, texts between agents,
-  the agents of another bot and grants, in `inoue/ai/agents.py`, `schedule.py`,
-  `peers.py` and `remote.py`.
+  channels, the agents of another bot and grants, in `inoue/ai/agents.py`,
+  `schedule.py`, `channels.py`, `peers.py` and `remote.py`.
 
 ## Layout
 

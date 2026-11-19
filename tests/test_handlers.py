@@ -566,3 +566,32 @@ async def test_a_silent_link_downloads_without_a_status(monkeypatch: pytest.Monk
     monkeypatch.setattr(handlers, 'download', download := AsyncMock())
     await handle_msg(rs := _private(f'{URL} s'))
     download.assert_awaited_once_with(rs, URL, quiet=True)
+
+
+@pytest.fixture
+def channel(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    '''Makes every chat a channel, and returns the handler of its messages.'''
+    monkeypatch.setattr(handlers, 'is_channel', lambda _: True)
+    monkeypatch.setattr(handlers, 'handle_channel', heard := AsyncMock())
+    return heard
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_host_text_in_a_channel_goes_to_its_agents(claude: AsyncMock, channel: AsyncMock):
+    rs = _private('what is this')
+    await handle_msg(rs)
+    channel.assert_awaited_once_with(rs, rs.get_message(), 'what is this')
+    claude.assert_not_called()
+
+
+@pytest.mark.usefixtures('ai_mode')
+async def test_a_service_message_or_an_edit_in_a_channel_goes_to_no_agent(
+    claude: AsyncMock, channel: AsyncMock
+):
+    rs = _private('')
+    rs.get_message().pinned_message = MagicMock(name='pinned')
+    await handle_msg(rs)
+    with use_context(MagicMock(name='update'), None, HOST):
+        await handle_msg(_private('what is this'))
+    channel.assert_not_called()
+    claude.assert_not_called()

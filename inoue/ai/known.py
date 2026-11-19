@@ -183,16 +183,17 @@ class Known:
         id = cast('int', m['id'])
         return {'id': id} if id in self.sent or self.messages.get(id) == _content(m) else m
 
-    def is_own(self, m: Fields) -> bool:
+    def is_own(self, m: Fields, agent: str | None) -> bool:
         '''Whether `m` is an answer of the session or a message that it sent,
-        which the context holds since the send tool described it. A text of
-        another agent that the bot posted has an `agent`.'''
+        which the context holds since the send tool described it. A message
+        that the bot posted for an agent, the agent `agent` of the session or
+        another, has the id of that agent.'''
         if m['id'] in self.sent:
             return True
         if m['id'] not in self.messages:
             return False
         sender = cast('Fields', m['from'])
-        return sender.get('role') == 'bot' and 'agent' not in sender
+        return sender.get('role') == 'bot' and sender.get('agent') in (None, agent)
 
 
 def _objects(content: str | list[dict]) -> Iterator[tuple[object, bool]]:

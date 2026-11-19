@@ -2,7 +2,7 @@
 
 An agent is the session of a topic of the private chat of `USER_ID` with the
 bot. This document covers what only an agent does, in
-`inoue/ai/agents.py`, `schedule.py`, `peers.py` and `remote.py`.
+`inoue/ai/agents.py`, `schedule.py`, `channels.py`, `peers.py` and `remote.py`.
 
 ## Ids and names
 
@@ -53,6 +53,28 @@ and a reaction of an agent to a text of another agent starts a turn of that
 agent, so that the writer of a message learns of the reaction. Telegram gives a
 reaction without its topic, so inoue finds the message in the record of the
 chat.
+
+## Channels
+
+A channel is a topic of the private chat where `USER_ID` talks to several
+agents. The `AiChannel` table keeps the channels and `AiMember` their members,
+and a topic stops being a channel with its last member. A topic has either a
+session or members, since the bot posts what an agent writes only in the topic
+of its session, so `/join` refuses a topic that has a session, and `/ai`,
+`/clear` and `/name` refuse a channel. A channel lies only in the private chat,
+where every message shares one sequence of ids, which the tools that take a
+`message_id`, the `[[reply_to:<id>]]` of an answer and `Known` read without
+naming a chat. A channel in a group would need an id that names its chat in
+each of them.
+
+An agent stays the session of its own topic, where its answers go, and sends to
+a channel through the `to` of the send tool, under its button. It reads its
+channels like its own topic, since `missed` and the chat tools read both, where
+a message of a channel carries the id of the channel. A message of `USER_ID` in
+a channel asks each member in its own session as a message in the member's
+topic would, so it may join a turn that the member runs, or asks only the member
+whose post it replies to. The posts of agents start no turn. `/rewind` and
+`/forget` in a channel act on the session of each member.
 
 ## Agents of another bot
 

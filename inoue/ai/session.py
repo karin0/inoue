@@ -73,6 +73,8 @@ from .agents import (
     agent_name,
     agent_of,
     agents_tool,
+    channel_of,
+    channels_of,
     is_id,
     is_name,
     listed,
@@ -80,6 +82,7 @@ from .agents import (
     thread_of,
     valid,
 )
+from .channels import is_channel
 from .chat_tools import (
     IMAGE_LIMIT,
     MISSED_LIMIT,
@@ -90,7 +93,6 @@ from .chat_tools import (
     Tool,
     ToolResult,
     error,
-    named,
     stamp,
     strict,
 )
@@ -99,6 +101,7 @@ from .history import (
     Record,
     agent_markup,
     author,
+    chat_fields,
     describe,
     entry,
     link,
@@ -204,14 +207,17 @@ RICH_BYTES = 35000
 UNJOINED = ReactionEmoji.ALIEN_MONSTER
 
 
-def _guide(text: str, *, joined: bool = False) -> str:
+def _guide(text: str, *, private: bool = False) -> str:
     '''The part of the prompt that every chat shares, where `text` qualifies the
-    plain text that Claude writes, and `joined` is whether a message joins the
-    turn that runs.'''
+    plain text that Claude writes, and `private` is whether the chat is the
+    private chat of `USER_ID`, where a message may come from a channel or join
+    the turn that runs.'''
     fields = (
+        '\n- A message from a channel, a chat where the owner and several agents talk '
+        'together, has the id of that channel as its `channel`.'
         '\n- A system message after a tool result may carry a JSON object whose `joined` '
         'lists the messages that the owner sent during the turn.'
-        if joined
+        if private
         else ''
     )
     return f'''A turn starts with a JSON object, usually about a message from the owner. In it:
@@ -294,7 +300,7 @@ subscription that pays for your turns has little quota left.'''
 
 _PRIVATE = f'''You answer the owner in your private chat through a Telegram bot.
 
-{_guide(_TEXT, joined=True)}
+{_guide(_TEXT, private=True)}
 
 {_REPLIES}
 
@@ -840,9 +846,10 @@ class Reply:
         await self.step('joined the running turn')
 
     async def unjoined(self):
-        '''Marks the message of this reply as one that the turn running at its
-        arrival did not take.'''
-        assert self.out.answers is not None
+        '''Marks the message that this reply answers, if any, as one that the
+        turn running at its arrival did not take.'''
+        if self.out.answers is None:
+            return
         try:
             await bot.set_message_reaction(self.out.chat_id, self.out.answers, UNJOINED)
         except TelegramError as e:
@@ -1197,12 +1204,13 @@ class Session:
             fields['reply_to'] = known.fold(r)
         if self._history is not None and last is not None:
             missed, more = await self._history.missed(last, max(shown))
+            me = agent_id(self._key[1]) if self._key[0] == USER_ID else None
             if missed := [
                 known.fold(m)
                 for m in missed
                 if m['id'] not in shown
                 and (r is None or m['id'] != r['id'])
-                and not known.is_own(m)
+                and not known.is_own(m, me)
             ]:
                 fields['missed'] = missed
             if more:
@@ -1398,7 +1406,7 @@ class Session:
             if (q := quota.fields()) is not None:
                 prompt['quota'] = q
         reply = Reply(*self._key, answers)
-        latest = db.last_message_id(*self._key) or 0
+        latest = db.last_message_id(self._key[0]) or 0
         await self._converse(
             client,
             prompt,
@@ -1564,7 +1572,7 @@ class Session:
         a turn without a message of `USER_ID`.'''
         # `_options` gives every session its tools as a server of the SDK.
         tools = cast('dict[str, McpSdkServerConfig]', self._options.mcp_servers)[SERVER]
-        latest = db.last_message_id(*self._key) or 0
+        latest = db.last_message_id(self._key[0]) or 0
         call = _Call(Outbox(*self._key, None), latest, allows_shell=True, attended=False)
         token = _CALL.set(call)
         try:
@@ -1680,12 +1688,18 @@ class Session:
 
     async def _forward(
         self, args: Mapping[str, object], to: str, media: MediaPayload | None, text: str | None
-    ):
+    ) -> Message | None:
         '''Sends `media` with the caption `text`, or `text` alone, to the agent
-        `to` as the send tool does with `args`, which starts a turn of that
-        agent.'''
+        or the channel `to` as the send tool does with `args`, and returns the
+        message that the bot posted, which an agent of another bot lacks. A send
+        to an agent starts a turn of that agent.'''
         await self._reached(SEND_TOOL, args)
+        if to.startswith('#'):
+            if (channel := channel_of(to)) is None or to not in channels_of(self._key[1]):
+                raise ValueError(f'You are in no channel {to}.')
+            return await self._post_signed(channel, media, text)
         unattended = self._unattended_turn()
+        m = None
         if '@' in to:
             if (far := remote_of(to)) is None:
                 raise ValueError(f'No agent {to}.')
@@ -1701,19 +1715,26 @@ class Session:
                 raise ValueError(f'No agent {to}.')
             if thread_id == self._key[1]:
                 raise ValueError(f'You are agent {to}.')
-            markup = agent_markup(self._key[1])
-            if media is None:
-                assert text is not None
-                m = await bot.send_message(
-                    USER_ID, text, message_thread_id=thread_id or None, reply_markup=markup
-                )
-            else:
-                m = await media.send(
-                    USER_ID, caption=text, message_thread_id=thread_id or None, reply_markup=markup
-                )
+            m = await self._post_signed(thread_id, media, text)
             _waits(thread_id, '', self._key[1], m.message_id, unattended=unattended)
         if unattended:
             self._left -= 1
+        return m
+
+    async def _post_signed(
+        self, thread_id: int, media: MediaPayload | None, text: str | None
+    ) -> Message:
+        '''Posts `media` with the caption `text`, or `text` alone, in the topic
+        of the private chat under the button of this agent.'''
+        markup = agent_markup(self._key[1])
+        if media is not None:
+            return await media.send(
+                USER_ID, caption=text, message_thread_id=thread_id or None, reply_markup=markup
+            )
+        assert text is not None
+        return await bot.send_message(
+            USER_ID, text, message_thread_id=thread_id or None, reply_markup=markup
+        )
 
     def tasks(self) -> list[Task]:
         return [
@@ -1739,7 +1760,7 @@ class Session:
 
         async def compact(client: ClaudeSDKClient) -> tuple[int, int]:
             before = (await client.get_context_usage())['totalTokens']
-            latest = db.last_message_id(*self._key) or 0
+            latest = db.last_message_id(self._key[0]) or 0
             call = _Call(reply.out, latest, allows_shell=False, attended=True)
             with self._running(_Turn(reply, call)):
                 result = await self._compact(client, 'command')
@@ -2301,13 +2322,6 @@ def is_answer(m: Message | None) -> bool:
     return m is not None and db.ai_answer(m.chat_id, m.message_id) is not None
 
 
-def _chat(msg: Message) -> Fields:
-    chat = msg.chat
-    if chat.type == ChatType.PRIVATE:
-        return {'type': chat.type, 'peer': named(chat.full_name, chat.username, chat.id)}
-    return {'type': chat.type, 'title': visible(chat.title or '')}
-
-
 def _sent(known: Known) -> Fields:
     '''The field of a prompt that tells Claude the ids of the messages that its
     texts since the prompt before went out as, which it learns nowhere else.'''
@@ -2329,7 +2343,22 @@ async def _preview(m: Message) -> Fields | None:
     return None if w is None else page(w)
 
 
-async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: bool) -> Fields:
+def _me(agent: int | None) -> Fields:
+    '''The `bot` of a prompt of the agent of the topic `agent`, or of a session
+    of another chat without it.'''
+    me: Fields = {'name': visible(agent_name(agent))}
+    if agent is None:
+        me['username'] = bot.username
+    else:
+        me['agent'] = agent_id(agent)
+    return me
+
+
+async def _prompt(
+    msg: Message, text: str, album: Sequence[Message], *, shell: bool, agent: int | None
+) -> Fields:
+    '''The prompt of a turn of the agent of the topic `agent`, or of a session
+    of another chat without it, about `msg` with `text` and its `album`.'''
     r = reply(msg)
     texts = [(msg, text), *((m, m.caption or '') for m in album)]
     if r is not None:
@@ -2341,15 +2370,9 @@ async def _prompt(msg: Message, text: str, album: Sequence[Message], *, shell: b
         if p is not None:
             fields['preview'] = p
     message, *rest = described
-    agent = agent_of(*key(msg))
-    me: Fields = {'name': visible(agent_name(agent))}
-    if agent is None:
-        me['username'] = bot.username
-    else:
-        me['agent'] = agent_id(agent)
     prompt: Fields = {
-        'chat': _chat(msg),
-        'bot': me,
+        'chat': chat_fields(msg.chat),
+        'bot': _me(agent),
         'date': stamp(msg.date),
         'message': message,
     }
@@ -2395,22 +2418,60 @@ def joins_album(msg: Message) -> bool:
     return msg.media_group_id in _albums
 
 
+async def _gathered(
+    rs: Responder, msg: Message, text: str
+) -> tuple[Responder, Message, str, list[Message]] | None:
+    '''The first message of the album of `msg`, with its responder and text, and
+    the rest of the album, once the album has arrived, or `msg` alone. A message
+    of an album other than the last to arrive gets None.'''
+    if (group := msg.media_group_id) is None:
+        return rs, msg, text, []
+    items = _albums.setdefault(group, [])
+    items.append((rs, msg, text))
+    await asyncio.sleep(ALBUM_SECS)
+    if items[-1][1] is not msg:
+        return None
+    del _albums[group]
+    (rs, msg, text), *rest = sorted(items, key=lambda i: i[1].message_id)
+    return rs, msg, text, [m for _, m, _ in rest]
+
+
 async def handle_ai(rs: Responder, msg: Message, text: str):
-    album: list[Message] = []
-    if (group := msg.media_group_id) is not None:
-        items = _albums.setdefault(group, [])
-        items.append((rs, msg, text))
-        await asyncio.sleep(ALBUM_SECS)
-        if items[-1][1] is not msg:
-            return
-        del _albums[group]
-        (rs, msg, text), *rest = sorted(items, key=lambda i: i[1].message_id)
-        album = [m for _, m, _ in rest]
+    if (gathered := await _gathered(rs, msg, text)) is None:
+        return
+    rs, msg, text, album = gathered
     if marked := text.startswith(SHELL_MARKS):
         text = text[1:].lstrip()
     s = _session(msg, create=True)
     assert s is not None
     await _ask(rs, msg, s, text, album, marked=marked)
+
+
+async def handle_channel(rs: Responder, msg: Message, text: str):
+    '''Asks each member of the channel of `msg` about it, or only the member
+    whose message it replies to. Each member answers in its own topic, so the
+    channel gets no status message.'''
+    if (gathered := await _gathered(rs, msg, text)) is None:
+        return
+    _, msg, text, album = gathered
+    members = db.ai_channel_members(thread(msg))
+    if (r := reply(msg)) is not None and isinstance(writer := author(r), int) and writer in members:
+        members = [writer]
+    shown = [m.message_id for m in (msg, *album)]
+    shell = _allows_shell(msg, marked=False)
+    prompt = await _prompt(msg, text, album, shell=shell, agent=None)
+    for agent in members:
+        s = _load((USER_ID, agent), guest=False)
+        create_task(
+            s.ask({**prompt, 'bot': _me(agent)}, shown, Reply(USER_ID, agent, None), shell=shell)
+        )
+
+
+def _allows_shell(msg: Message, *, marked: bool) -> bool:
+    '''Whether the turn about `msg` allows the shell, which a `marked` message
+    does, and every message of the private chat, since nobody but the owner
+    writes there.'''
+    return marked or msg.chat_id == USER_ID
 
 
 async def _ask(
@@ -2423,16 +2484,13 @@ async def _ask(
     marked: bool,
     ephemeral: bool = False,
 ):
-    '''Answers `msg` with `text` in `s`, where a `marked` message allows the
-    shell.'''
-    # Nobody but the owner writes in the private chat, so every turn there
-    # allows the shell.
-    shell = marked or msg.chat_id == USER_ID
+    '''Answers `msg` with `text` in `s`.'''
+    shell = _allows_shell(msg, marked=marked)
     r, status = await _status_reply(rs, msg)
     async with _shows_error(status):
         with rs.keep_chat_action(ChatAction.TYPING):
             await s.ask(
-                await _prompt(msg, text, album, shell=shell),
+                await _prompt(msg, text, album, shell=shell, agent=agent_of(*key(msg))),
                 (m.message_id for m in (msg, *album)),
                 r,
                 shell=shell,
@@ -2501,6 +2559,10 @@ async def stop():
         await _pages.stop()
 
 
+# The reply of a command that would give a channel a session.
+_CHANNEL = 'This topic is a channel, which has no session.'
+
+
 @command('ai')
 async def handle_mode(rs: Responder, msg: Message):
     '''Agent: Toggles AI mode in this chat'''
@@ -2509,6 +2571,8 @@ async def handle_mode(rs: Responder, msg: Message):
         ChatType.SUPERGROUP,
     ):
         return await rs.reply_cached('AI mode works only in a private chat or a supergroup.')
+    if is_channel(msg):
+        return await rs.reply_cached(_CHANNEL)
     on = db.toggle_ai_chat(msg.chat_id, thread(msg))
     await rs.reply_cached(f'AI mode is {"on" if on else "off"}.')
 
@@ -2529,6 +2593,8 @@ def _directory(msg: Message, arg: str) -> str:
 async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Clears the session'''
     k = key(msg)
+    if is_channel(msg):
+        return await rs.reply_cached(_CHANNEL)
     if arg:
         try:
             cwd = _directory(msg, arg)
@@ -2587,6 +2653,8 @@ async def handle_name(rs: Responder, msg: Message):
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat names its agents.')
     thread_id = key(msg)[1]
+    if is_channel(msg):
+        return await rs.reply_cached(_CHANNEL)
     if arg := rs.get_arg():
         id, *rest = arg.split(None, 1)
         name = rest[0] if rest else None
@@ -2770,15 +2838,21 @@ async def _remove(
 ):
     '''Removes from the record the message that `msg` replies to, every later one
     of its topic and `msg`, once `prepare` has readied the session of the topic,
-    unless it raises ValueError.'''
+    or the session of each member of a channel, unless it raises ValueError.'''
     if (target := reply(msg)) is None:
         return await rs.reply_cached('Reply to the earliest message to remove.')
     gone = since(*key(msg), target.message_id)
-    if (s := _session(msg, create=False)) is not None:
-        try:
+    if is_channel(msg):
+        found = [
+            _load((USER_ID, agent), guest=False) for agent in db.ai_channel_members(thread(msg))
+        ]
+    else:
+        found = [] if (s := _session(msg, create=False)) is None else [s]
+    try:
+        for s in found:
             await prepare(s, target.message_id, gone)
-        except ValueError as e:
-            return await rs.reply_cached(str(e))
+    except ValueError as e:
+        return await rs.reply_cached(str(e))
     db.delete_messages(USER_ID, {m.message_id for m in gone} | {msg.message_id})
     await msg.set_reaction(ReactionEmoji.RED_HEART)
 
