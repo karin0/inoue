@@ -4,8 +4,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from telegram import PhotoSize, Sticker
+from telegram.request import RequestData
+from telegram.request._requestparameter import RequestParameter
 
-from bot import PhotoPayload, StickerPayload, VoicePayload, payload
+from bot import PhotoPayload, StickerPayload, VideoPayload, VoicePayload, payload
 
 
 def sticker(*, animated: bool = False, video: bool = False, thumbnail: bool = True) -> Sticker:
@@ -71,3 +73,10 @@ async def test_sent_media_replies_to_the_message_it_names(
     quote = send.call_args.kwargs['reply_parameters']
     assert (None if quote is None else quote.message_id) == reply_to
     assert send.call_args.kwargs['message_thread_id'] == 3
+
+
+def test_the_input_media_of_a_video_uploads_its_files():
+    video = VideoPayload(b'video', thumbnail=b'thumbnail', cover=b'cover').as_input_now()
+    data = RequestData([RequestParameter.from_input('media', video)])
+    assert data.json_parameters
+    assert len(data.multipart_data) == 2

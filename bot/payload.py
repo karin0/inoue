@@ -406,11 +406,13 @@ class VideoPayload[T: Content](MediaPayloadWithInput[T]):
     def _as_input(
         self, c: ContentInput | Video, caption: str | None = None, parse_mode: str | None = None
     ) -> InputMediaVideo:
+        # PTB uploads only the `media` and the `thumbnail` of an `InputMedia`
+        # and fails to encode a `cover` of bytes, until
+        # https://github.com/python-telegram-bot/python-telegram-bot/pull/5403.
         return InputMediaVideo(
             c,
             duration=self.duration,
             thumbnail=self.thumbnail,
-            cover=self.cover,
             caption=caption,
             parse_mode=parse_mode,
             supports_streaming=True,
