@@ -158,7 +158,7 @@ not ask to show.
 | `/usage` | shows the size of the context and the subscription's quota |
 | `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
 | `/agents` | lists each open session and each agent that has a task, with buttons that stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once |
-| `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>` |
+| `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>`. In a channel, `/name <id>` gives the channel an id on each bot, or on one bot with `/name@<bot>`, which it has in place of its number |
 | `/join@<bot> <id>` | adds the agent with that id to the channel of the topic, a topic of a supergroup without a session or AI mode, or the supergroup itself without topics |
 | `/leave@<bot> <id>` | removes the agent from the channel of the topic, which stays a channel without members |
 | `/discuss` | toggles on each bot whether a message of an agent in the channel starts a turn of each other agent of that bot in it, and `/discuss@<bot>` toggles it on one bot |

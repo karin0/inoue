@@ -2,7 +2,8 @@
 or a supergroup without topics, where the owner and the agents of the bots of
 `REMOTE_AGENT_BOTS` talk. Each bot keeps only its own agents as members, so the
 owner addresses `/join` and `/leave` to one bot, as in `/join@<bot>`, while
-`/discuss` without a bot toggles discussion on each bot. A topic is either a
+`/discuss` without a bot toggles discussion on each bot, and `/name` without a
+bot names the channel on each bot. A topic is either a
 channel, which stays one after its last member leaves, or the topic of a
 session, since the session of a group sees the ids from Telegram, and the record
 gives the messages of a channel its own.'''
@@ -14,7 +15,7 @@ from bot import MessageArg, Responder, bot, command
 from inoue.db import db
 
 from . import remote
-from .agents import channel_id, thread_of
+from .agents import channel_id, is_id, thread_of
 from .history import thread
 
 
@@ -66,6 +67,20 @@ async def handle_discuss(rs: Responder, msg: Message):
     await rs.reply_cached(
         f'Discussion is {"on" if on else "off"} in channel {channel_id(channel)}.'
     )
+
+
+async def name_channel(rs: Responder, channel: int):
+    '''Gives the channel the id that `/name` holds, or shows its id. `/name`
+    without a bot names the channel on each bot, so the bots give it one id.'''
+    if arg := rs.get_arg():
+        if not is_id(arg):
+            return await rs.reply_cached(
+                'A channel id has up to 32 letters, digits, underscores and hyphens, and '
+                'starts with a letter.'
+            )
+        if not db.set_ai_channel_id(channel, arg):
+            return await rs.reply_cached(f'Another channel is #{arg}.')
+    await rs.reply_cached(f'This channel is {channel_id(channel)}.')
 
 
 @command

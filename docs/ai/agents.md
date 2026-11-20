@@ -62,12 +62,15 @@ A channel is a topic of a supergroup, or a supergroup without topics, where
 `USER_ID` talks to several agents, including those of the bots of
 `REMOTE_AGENT_BOTS`. The `AiChannel` table keeps the channels and `AiMember` the
 local agents in them, so each bot keeps the members among its own agents, and
-`/join` and `/leave` there must name the bot that they are for. A topic stays a
-channel after its last member leaves, since the record keeps its messages under
-the ids of the record, which the context of an agent may still hold with the id
-of the channel. A topic is either a channel or the topic of a session, since a
-session of a group sees the ids from Telegram, so `/join` refuses a topic that
-has a session or AI mode, and `/ai` refuses a channel.
+`/join` and `/leave` there must name the bot that they are for. A channel has
+its number as its id until `/name <id>` there gives it an id of letters, digits,
+underscores and hyphens that starts with a letter, which a `/name` without a bot
+gives it on each bot, so that the agents of every bot see one id. A topic stays
+a channel after its last member leaves, since the record keeps its messages
+under the ids of the record, which the context of an agent may still hold with
+the id of the channel. A topic is either a channel or the topic of a session,
+since a session of a group sees the ids from Telegram, so `/join` refuses a
+topic that has a session or AI mode, and `/ai` refuses a channel.
 
 An agent stays the session of its own topic, where its answers go, and sends to
 a channel through the `to` of the send tool, under its button, which holds the

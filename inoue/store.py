@@ -162,13 +162,19 @@ class DataStore:
                 -- `discussion` is on. A row stays after its last member leaves,
                 -- since the record keeps the messages of the topic under its own
                 -- ids, which the context of an agent may hold with the `id`.
+                -- `/name` gives the channel the `channel_id` that the agents see
+                -- in place of the `id`, alike on every bot.
                 CREATE TABLE IF NOT EXISTS AiChannel (
                     id         INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                     chat_id    INTEGER NOT NULL,
                     thread_id  INTEGER NOT NULL,
                     discussion INTEGER NOT NULL DEFAULT 0,
+                    channel_id TEXT,
                     UNIQUE (chat_id, thread_id)
                 );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS AiChannel_channel_id
+                ON AiChannel (channel_id);
 
                 -- Each row is the agent of the topic `agent` of the private
                 -- chat of `USER_ID` as a member of the channel `channel`.
@@ -811,12 +817,18 @@ class DataStore:
         )
         return None if (row := cursor.fetchone()) is None else row[0]
 
-    def ai_channel_place(self, channel: int) -> tuple[int, int] | None:
-        '''The chat and the topic of the channel.'''
-        cursor = self.conn.execute(
-            'SELECT chat_id, thread_id FROM AiChannel WHERE id = ?;', (channel,)
-        )
-        return cursor.fetchone()
+    def get_ai_channel_id(self, channel: int) -> str | None:
+        cursor = self.conn.execute('SELECT channel_id FROM AiChannel WHERE id = ?;', (channel,))
+        return None if (row := cursor.fetchone()) is None else row[0]
+
+    def set_ai_channel_id(self, channel: int, channel_id: str) -> bool:
+        '''Gives the channel the channel id. Returns whether no other channel
+        has it.'''
+        with self.conn:
+            r = self.conn.execute(
+                'UPDATE OR IGNORE AiChannel SET channel_id = ? WHERE id = ?;', (channel_id, channel)
+            )
+        return r.rowcount > 0
 
     def ai_discussion(self, channel: int) -> bool:
         cursor = self.conn.execute('SELECT discussion FROM AiChannel WHERE id = ?;', (channel,))

@@ -56,7 +56,8 @@ def thread_of(agent: str) -> int | None:
 
 
 def channel_id(channel: int) -> str:
-    return f'#{channel}'
+    '''The id of the channel, or its number without one.'''
+    return f'#{db.get_ai_channel_id(channel) or channel}'
 
 
 def channels_of(agent: int) -> list[str]:

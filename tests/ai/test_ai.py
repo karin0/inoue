@@ -5743,6 +5743,43 @@ async def test_join_and_leave_change_the_members_of_the_channel_of_a_topic(
 
 
 @pytest.mark.usefixtures('members')
+async def test_name_gives_a_channel_the_id_that_its_agents_see(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    send: Callable[[dict], Awaitable[dict]],
+):
+    async def name(arg: str, thread: int = CHANNEL) -> str:
+        rs, msg = in_group(f'/name {arg}'.strip(), thread)
+        await handle_name(rs, msg)
+        return cast('str', answer(rs))
+
+    assert await name('') == 'This channel is #1.'
+    assert await name('1dev') == (
+        'A channel id has up to 32 letters, digits, underscores and hyphens, and starts with a '
+        'letter.'
+    )
+    assert await name('dev') == 'This channel is #dev.'
+    assert await name('dev') == 'This channel is #dev.'
+    assert db.join_ai_channel(GROUP, 9, 3) == (2, True)
+    assert await name('dev', 9) == 'Another channel is #dev.'
+    assert await name('', 9) == 'This channel is #2.'
+    assert await name('dev', 7) == 'Only the private chat names its agents.'
+
+    results: list[dict] = []
+
+    async def hook(text: str):
+        if text == 'wake':
+            results.extend([await send({'to': to, 'text': 'hello'}) for to in ('#dev', '#1')])
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    await ai._load((USER_ID, 3), guest=False).wake()
+    sent, refused = results
+    assert answers([refused]) == [(True, 'You are in no channel #1.')]
+    assert json.loads(sent['content'][0]['text'])['channel'] == '#dev'
+
+
+@pytest.mark.usefixtures('members')
 async def test_a_turn_without_a_message_misses_what_its_agent_has_not_seen(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
 ):

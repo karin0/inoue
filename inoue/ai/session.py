@@ -81,7 +81,7 @@ from .agents import (
     thread_of,
     valid,
 )
-from .channels import channel_of
+from .channels import channel_of, name_channel
 from .chat_tools import (
     IMAGE_LIMIT,
     MISSED_LIMIT,
@@ -2867,7 +2867,9 @@ async def handle_session(rs: Responder, msg: Message):
 
 @command
 async def handle_name(rs: Responder, msg: Message):
-    '''Agent: Sets or shows the agent id and name'''
+    '''Agent: Sets or shows the agent id and name, or the channel id'''
+    if (channel := channel_of(msg)) is not None:
+        return await name_channel(rs, channel)
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat names its agents.')
     thread_id = key(msg)[1]
