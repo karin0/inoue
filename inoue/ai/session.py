@@ -273,8 +273,8 @@ with `{MARKDOWN}` turns the message into a rich message, which Telegram shows fo
 cuts after about {RICH_BYTES} bytes. {_DIALECT} A rich message cannot carry a media, so a \
 text that starts with `{MARKDOWN}` after a media appears as plain text.'''
 
-_UNATTENDED = '''A turn may also come without a message of the owner, with the `message` of \
-another agent or with one of these as its `event`:
+_UNATTENDED = '''An unattended turn comes without a message of the owner, with the `message` \
+of another agent or with one of these as its `event`:
 - `wake`: no turn has run for a while.
 - `reaction`: the owner, or the agent whose id is `agent`, reacted with the emoji of \
 `reaction` to `message`, a message of your chat or a text that you sent another agent.
@@ -295,7 +295,7 @@ directory, when it exists. Each compaction saves its summary in `compactions/` o
 working directory. \
 A `wake` with `cwd` moves your working directory there, where your shell commands start \
 from then on. \
-`turns_left` counts the turns that may still run before the owner \
+`turns_left` counts the unattended turns that may still run before the owner \
 writes or reacts again. Such a turn also carries `quota` while the \
 subscription that pays for your turns has little quota left.'''
 
@@ -1696,7 +1696,7 @@ class Session:
                 writer = None
         counts = writer is not None and emoji is not None and not call.attended
         if counts and not self._left_of(call):
-            raise ValueError('No turn without a message of the owner is left.')
+            raise ValueError('No unattended turn is left.')
         await call.out.react(message_id, emoji)
         if not emoji:
             return
@@ -1737,7 +1737,7 @@ class Session:
         once no such turn is left.'''
         call = self._current()
         if (unattended := not call.attended) and not self._left_of(call):
-            raise ValueError('No turn without a message of the owner is left.')
+            raise ValueError('No unattended turn is left.')
         return unattended
 
     def add_task(self, at: int, note: str, *, ephemeral: bool) -> int:

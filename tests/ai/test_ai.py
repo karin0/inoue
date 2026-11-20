@@ -3522,7 +3522,7 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     assert (note, by_bot) == ('first', True)
     assert answers(results) == [
         (False, f'Set task {id}.'),
-        (True, 'No turn without a message of the owner is left.'),
+        (True, 'No unattended turn is left.'),
     ]
 
 
@@ -3688,7 +3688,7 @@ async def test_a_text_sent_to_an_agent_without_a_message_takes_a_turn(
     await settle()
     assert answers(results) == [
         (False, json.dumps({'id': 100, 'from': SIGNED, 'note': 'hi'})),
-        (True, 'No turn without a message of the owner is left.'),
+        (True, 'No unattended turn is left.'),
     ]
 
 
@@ -4471,7 +4471,7 @@ async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
         # The calls count as those of a turn without a message of the owner.
         assert await command(directory, 'send', told) == (
             True,
-            'No turn without a message of the owner is left.',
+            'No unattended turn is left.',
         )
     dice.assert_awaited_once_with(USER_ID, emoji='🎲', message_thread_id=5, reply_parameters=None)
     [(_, thread_id, _, note, unattended, source, message_id, _, _)] = db.ai_tasks()
@@ -4660,7 +4660,7 @@ async def test_a_reaction_of_an_agent_without_a_message_takes_a_turn(
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await handle_ai(*owner_chat('a', 3), 'a')
     await settle()
-    assert errors == ['No turn without a message of the owner is left.']
+    assert errors == ['No unattended turn is left.']
     [prompt] = [p for c in clients for p in unattended(c) if p['event'] == 'reaction']
     assert (prompt['agent'], prompt['reaction']) == ('topic-3', ['👍'])
     set_reaction.assert_awaited_once_with(USER_ID, 51, '👍')
@@ -4853,7 +4853,7 @@ async def test_a_text_sent_to_an_agent_of_another_bot_without_a_message_takes_a_
     assert answers(told) == [
         (True, 'No agent far@Other_Bot.'),
         (False, 'Sent to far@other_bot.'),
-        (True, 'No turn without a message of the owner is left.'),
+        (True, 'No unattended turn is left.'),
     ]
     assert len(calls(posts)) == 2
 
@@ -5079,7 +5079,7 @@ async def test_a_reaction_to_a_text_of_an_agent_of_another_bot_goes_to_that_bot(
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await handle_ai(*owner_chat('a', 3), 'a')
     await settle()
-    assert errors == ['No turn without a message of the owner is left.']
+    assert errors == ['No unattended turn is left.']
     assert [c.args for c in set_reaction.await_args_list] == [
         (USER_ID, 54, e) for e in ('👍', None, '🔥')
     ]
@@ -5765,7 +5765,7 @@ async def test_a_turn_that_a_send_to_a_channel_started_takes_the_turns_of_the_ch
     await session._told(30)
     [prompt] = [json.loads(p) for p in clients[0].prompts]
     assert prompt['turns_left'] == 1
-    assert answers(results)[1] == (True, 'No turn without a message of the owner is left.')
+    assert answers(results)[1] == (True, 'No unattended turn is left.')
     assert ai._channel_left == {CHANNEL: 0}
     assert session.left == ai.UNATTENDED_TURNS
     # The turn answers in its own topic, in reply to no message of the channel.

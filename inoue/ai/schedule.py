@@ -116,10 +116,9 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
         'Set, list or cancel your tasks, each of which starts a turn of its own with the '
         'event `task` at its time. With `at`, `note` or `ephemeral`, set a task at `at`, '
         "a time in the form of a message's `date`, or now without it, with the `note` if "
-        'given, whose turn is ephemeral when `ephemeral` is true. In a turn without a '
-        'message, each task you set takes one of `turns_left`. Without arguments, list '
-        'your tasks, where `unattended` marks a task set in a turn without a message of '
-        'the owner. With `cancel`, cancel your task with that id.',
+        'given, whose turn is ephemeral when `ephemeral` is true. In an unattended '
+        'turn, each task you set takes one of `turns_left`. Without arguments, list your '
+        'tasks. With `cancel`, cancel your task with that id.',
         ScheduleArgs,
     )
     async def schedule(args: ScheduleArgs) -> ToolResult:

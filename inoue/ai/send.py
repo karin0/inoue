@@ -135,8 +135,8 @@ def send_tool(
             'With `to`, send to another agent or to a channel instead of this chat, by its id, '
             'where `text` can also be sent alone, and `widget` is unsupported. What you write in '
             'a turn reaches only your own chat, so a reply to another agent or in a channel is '
-            'also sent with `to`. In a turn without a message of the owner, each send with `to` '
-            'takes one of `turns_left`.'
+            'also sent with `to`. In an unattended turn, each send with `to` takes one of '
+            '`turns_left`.'
         )
         forms = '`path`, `message_id`, `sticker`, `dice` and `widget`'
 
@@ -220,8 +220,8 @@ def send_tool(
 
 
 _AGENT_REACTION = (
-    ' A reaction to a message of another agent starts a turn of that agent, and in a '
-    'turn without a message of the owner it takes one of `turns_left`.'
+    ' A reaction to a message of another agent starts a turn of that agent, and in an '
+    'unattended turn it takes one of `turns_left`.'
 )
 
 

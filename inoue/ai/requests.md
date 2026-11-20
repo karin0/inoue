@@ -15,5 +15,5 @@ applies from the next request on.
   command, except the edit, media and request tools. Be aware that a call
   with no arguments from the command line reads them from stdin, which may
   hold the incoming request, so use `inoue <tool> '{}'` to pass none. A call
-  that starts a turn takes one of `turns_left` as in a turn without a message
-  of the owner, even for a request triggered by the owner.
+  that starts a turn takes one of `turns_left` as in an unattended turn, even
+  for a request triggered by the owner.
