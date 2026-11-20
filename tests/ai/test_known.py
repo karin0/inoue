@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from inoue.ai.chat_tools import Ref
 from inoue.ai.known import Known, Marked, Rewind, marked, read, rewind_point
 from tests.fakes import COMPACT, transcript
 
@@ -101,10 +102,10 @@ def test_a_post_for_the_agent_of_the_session_is_its_own_and_one_for_another_is_n
     ('text', 'answer'),
     [
         ('hi', Marked('hi', None, False)),
-        (' [[reply_to:5]] hi', Marked('hi', 5, False)),
+        (' [[reply_to:5]] hi', Marked('hi', Ref(5), False)),
         ('[[markdown]]\n# hi', Marked('# hi', None, True)),
-        ('[[markdown]] [[reply_to:5]]hi', Marked('hi', 5, True)),
-        ('[[reply_to:5]][[markdown]]', Marked('', 5, True)),
+        ('[[markdown]] [[reply_to:5]]hi', Marked('hi', Ref(5), True)),
+        ('[[reply_to:5]][[markdown]]', Marked('', Ref(5), True)),
         ('hi [[markdown]]', Marked('hi [[markdown]]', None, False)),
     ],
 )

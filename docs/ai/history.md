@@ -20,6 +20,18 @@ misses the messages of a downtime longer than a day, for which Telegram keeps no
 updates, and a message that the bot copies, since `copyMessage` returns only the
 id of the copy.
 
+The record numbers the messages in the order of their arrival with an `id` of
+its own, which a message keeps through an edit and which no later message takes
+again. A session of the private chat sees only these ids, in its prompts and in
+the results and the arguments of its tools, and inoue looks up the id from
+Telegram where it calls Telegram, such as for a reply or a reaction. An id names
+a message without its chat, and the ids follow the order of arrival, so a record
+that keeps several chats still orders their messages in one sequence for
+`missed`, `before_id` and `more_missed_after`. A message of the private chat
+that the record lacks, such as one that a reply quotes from before the record
+began, has no id. A session of another chat reads its chat over MTProto and
+sees the ids from Telegram.
+
 Telegram returns a rich message as blocks alone, so the request layer adds the
 markdown or the HTML of the call to the message that it records. The tools show
 that source for a rich message whose record holds it, and the blocks of every

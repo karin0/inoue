@@ -20,7 +20,7 @@ from bot import (
 from inoue.log import log
 
 from . import packs, shell
-from .chat_tools import ToolResult, error
+from .chat_tools import Ref, ToolResult, error
 from .history import describe, packs_of
 from .tool_socket import COMMAND, DOCS
 
@@ -172,7 +172,7 @@ def send_tool(
                     return error('A sticker takes no `text`.')
                 sent = await out(m, caption)
             case {'message_id': int(id)} if given == 1 and caption is None and history is not None:
-                match await history.payload(id):
+                match await history.payload(Ref(id)):
                     case Dice(emoji=emoji):
                         sent = await roll(emoji)
                     case m:
@@ -226,7 +226,7 @@ _AGENT_REACTION = (
 
 
 def react_tool(
-    chat_id: int, react: Callable[[int | None, str | None], Awaitable[None]], *, agents: bool
+    chat_id: int, react: Callable[[Ref | None, str | None], Awaitable[None]], *, agents: bool
 ) -> SdkMcpTool[ReactArgs]:
     @tool(
         'react',
@@ -238,7 +238,7 @@ def react_tool(
     async def react_(args: ReactArgs) -> ToolResult:
         if (emoji := args.get('emoji')) is not None and emoji not in ReactionEmoji:
             return error(f'Telegram takes only these emoji: {" ".join(ReactionEmoji)}')
-        await react(args.get('message_id'), emoji)
+        await react(None if (id := args.get('message_id')) is None else Ref(id), emoji)
         log.info('react: %d: %s', chat_id, args)
         return {'content': [{'type': 'text', 'text': 'Done.'}]}
 

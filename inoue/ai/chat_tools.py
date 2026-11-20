@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import (
     TYPE_CHECKING,
     Any,
+    NewType,
     NotRequired,
     Protocol,
     TypedDict,
@@ -82,6 +83,11 @@ def media_description(source: str) -> str:
 MESSAGE_MEDIA = 'a message or of its link preview by `message_id`'
 MEDIA_DESCRIPTION = media_description(MESSAGE_MEDIA)
 
+# The id of a message as a session sees it: the `id` of the record for a message
+# of the private chat of `USER_ID`, and the id from Telegram for one of another
+# chat.
+Ref = NewType('Ref', int)
+
 type ToolResult = dict[str, Any]
 type Fields = dict[str, object]
 # `create_sdk_mcp_server` takes tools of every argument type as `SdkMcpTool[Any]`.
@@ -111,19 +117,19 @@ class History(Protocol):
     '''The messages of one chat, which a session reads through the tools of its
     server and through the messages that each prompt carries.'''
 
-    def missed(self, after: int, before: int) -> Awaitable[tuple[list[Fields], bool]]:
+    def missed(self, after: Ref, before: Ref) -> Awaitable[tuple[list[Fields], bool]]:
         '''The latest `MISSED_LIMIT` messages between the two ids, oldest first,
         and whether earlier ones were left out.'''
         ...
 
     def tools(
-        self, cwd: str, known: Callable[[], Awaitable[Known]], latest: Callable[[], int]
+        self, cwd: str, known: Callable[[], Awaitable[Known]], latest: Callable[[], Ref]
     ) -> list[Tool]:
         '''The tools that read the chat up to the message `latest` returns, which
         the turn answers, so a turn reads none of its own replies.'''
         ...
 
-    def payload(self, message_id: int) -> Awaitable[MediaPayload | Dice]:
+    def payload(self, message_id: Ref) -> Awaitable[MediaPayload | Dice]:
         '''The media of a message, which the send tool sends again, or its
         dice, which the send tool rolls again.'''
         ...
@@ -195,11 +201,11 @@ def full(entries: Iterable[Fields]) -> Fields:
     return {'type': 'text', 'text': json.dumps(list(entries), ensure_ascii=False)}
 
 
-def alone(args: ChatArgs) -> int | None:
+def alone(args: ChatArgs) -> Ref | None:
     '''The `message_id` of `args`, which excludes every other argument.'''
     if (id := args.get('message_id')) is not None and len(args) > 1:
         raise ValueError('`message_id` cannot be combined with another argument.')
-    return id
+    return None if id is None else Ref(id)
 
 
 async def show(

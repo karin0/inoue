@@ -24,6 +24,7 @@ from bot.message_responder import MessageEditHandle
 from bot.request import Request
 from inoue.ai import chat_tools, frames, history, packs, screenshot, tool_socket
 from inoue.ai.agents import agent_id, agent_name, name_tool
+from inoue.ai.chat_tools import Ref
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
 from inoue.ai.send import send_tool
@@ -72,7 +73,6 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     monkeypatch.setattr(packs.bot, 'get_sticker_set', AsyncMock(return_value=PACK))
     yield
     with db.conn:
-        db.conn.execute('DELETE FROM Message;')
         db.conn.execute('DELETE FROM AiStickerNote;')
         db.conn.execute('DELETE FROM AiSession;')
         db.conn.execute('DELETE FROM AiChannel;')
@@ -131,7 +131,7 @@ def tools(
 
     tools = cast(
         'list[SdkMcpTool[Any]]',
-        history.Record(USER_ID, thread, None, agent_tools).tools(cwd, read, lambda: latest),
+        history.Record(USER_ID, thread, None, agent_tools).tools(cwd, read, lambda: Ref(latest)),
     )
     return {t.name: t for t in tools}
 
@@ -168,6 +168,35 @@ async def test_the_record_keeps_what_the_owner_and_the_bot_send_in_their_private
             'reply_to': 1,
         },
     ]
+
+
+async def test_the_record_numbers_the_messages_in_the_order_of_their_arrival():
+    receive(message(10, 'hi'))
+    await respond(message(11, 'hello', sender=BOT, reply_to_message=message(10, 'hi')))
+    receive(message(10, 'hi again', edit_date=1_762_229_500), message(12, 'later'))
+    assert [(m['id'], m['text'], m.get('reply_to')) for m in await read({})] == [
+        (1, 'hi again', None),
+        (2, 'hello', 1),
+        (3, 'later', None),
+    ]
+
+
+async def test_the_record_gives_no_id_twice():
+    receive(message(10, 'a'), message(11, 'b'))
+    db.delete_message(USER_ID, 11)
+    receive(message(12, 'c'))
+    assert [m['id'] for m in await read({})] == [1, 3]
+
+
+async def test_the_record_numbers_new_messages_after_the_ids_that_it_holds():
+    with db.conn:
+        db.conn.execute(
+            'INSERT INTO Message (id, chat_id, message_id, thread_id, data) '
+            'VALUES (500, ?, 500, 0, ?);',
+            (USER_ID, json.dumps(message(500, 'old'))),
+        )
+    receive(message(501, 'new'))
+    assert [m['id'] for m in await read({}, latest=1000)] == [500, 501]
 
 
 async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic():
@@ -385,10 +414,10 @@ async def test_the_chat_tool_fails_on_a_missing_message():
 
 async def test_missed_keeps_the_latest_messages_of_the_topic_between_the_ids():
     receive(*(message(i, str(i), thread=10) for i in range(1, 31)), message(31, 'x'))
-    missed, more = await history.Record(USER_ID, 10, None, agent_tools).missed(5, 31)
+    missed, more = await history.Record(USER_ID, 10, None, agent_tools).missed(Ref(5), Ref(31))
     assert [m['id'] for m in missed] == list(range(31 - chat_tools.MISSED_LIMIT, 31))
     assert more
-    missed, more = await history.Record(USER_ID, 10, None, agent_tools).missed(25, 31)
+    missed, more = await history.Record(USER_ID, 10, None, agent_tools).missed(Ref(25), Ref(31))
     assert [m['id'] for m in missed] == list(range(26, 31))
     assert not more
 
@@ -403,7 +432,7 @@ async def test_the_record_of_an_agent_reads_its_channels_with_their_ids():
         message(4, 'd', thread=10),
         message(5, 'e', thread=20),
     )
-    missed, _ = await history.Record(USER_ID, 10, None, agent_tools).missed(1, 5)
+    missed, _ = await history.Record(USER_ID, 10, None, agent_tools).missed(Ref(1), Ref(5))
     assert [(m['id'], m.get('channel')) for m in missed] == [(2, '#20'), (4, None)]
     listed = await read({}, thread=10)
     assert [(m['id'], m.get('channel')) for m in listed] == [
@@ -809,9 +838,17 @@ LOCATION = {'latitude': 35.7, 'longitude': 139.7}
 def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
     extra: dict[str, object], shown: dict[str, object]
 ):
-    fields = history.describe(Message.de_json(message(3) | extra, None), '', {})
+    receive(m := message(3) | extra)
+    fields = history.describe(Message.de_json(m, None), '', {})
     del fields['from']
-    assert fields == {'id': 3, **shown}
+    assert fields == {'id': 1, **shown}
+
+
+def test_a_message_outside_the_record_has_no_id():
+    fields = history.describe(Message.de_json(message(3, 'hi'), None), 'hi', {})
+    assert 'id' not in fields
+    other = history.describe(Message.de_json(message(3, 'hi', chat_id=-5), None), 'hi', {})
+    assert other['id'] == 3
 
 
 @pytest.mark.parametrize(
@@ -852,9 +889,11 @@ async def test_the_profile_tool_resolves_the_author_over_mtproto(
     )
     entity = AsyncMock(return_value=InputPeerUser(11, 0))
     monkeypatch.setattr(Mtproto, 'entity', entity)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools('/ai', AsyncMock(), lambda: 3)
+    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+        '/ai', AsyncMock(), lambda: Ref(1)
+    )
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
-    await profile.handler({'message_id': 3})
+    await profile.handler({'message_id': 1})
     entity.assert_awaited_once_with(*peer)
 
 
@@ -868,10 +907,12 @@ async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author():
     origin = {'type': 'hidden_user', 'date': 1, 'sender_user_name': 'B'}
     receive(message(3, 'hi', forward_origin=origin))
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools('/ai', AsyncMock(), lambda: 3)
+    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+        '/ai', AsyncMock(), lambda: Ref(1)
+    )
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
-    with pytest.raises(ValueError, match='message 3 is hidden'):
-        await profile.handler({'message_id': 3})
+    with pytest.raises(ValueError, match='message 1 is hidden'):
+        await profile.handler({'message_id': 1})
 
 
 RICH = {'blocks': [{'type': 'paragraph', 'text': ['A ', {'type': 'bold', 'text': 'Cat'}]}]}
@@ -932,7 +973,7 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     )
     result = await tool.handler({'path': 'a.webp'})
     described = json.loads(result['content'][0]['text'])
-    assert await read({}, known=holding(described)) == [{'id': 2}]
+    assert await read({}, known=holding(described)) == [{'id': 1}]
 
 
 async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes():
@@ -1009,7 +1050,7 @@ async def test_the_media_of_a_message_is_sent_again_by_its_file_id(
     extra: dict[str, object], kind: type, file_id: str
 ):
     receive(message(1) | extra)
-    media = await history.Record(USER_ID, 0, None, agent_tools).payload(1)
+    media = await history.Record(USER_ID, 0, None, agent_tools).payload(Ref(1))
     assert type(media) is kind
     assert not isinstance(media, Dice)
     assert media.content == file_id
@@ -1017,7 +1058,7 @@ async def test_the_media_of_a_message_is_sent_again_by_its_file_id(
 
 async def test_a_sticker_is_sent_again_with_its_pack_and_its_unique_id():
     receive(message(1) | {'sticker': STICKER | {'set_name': 'cats_by_bot'}})
-    media = await history.Record(USER_ID, 0, None, agent_tools).payload(1)
+    media = await history.Record(USER_ID, 0, None, agent_tools).payload(Ref(1))
     assert isinstance(media, StickerPayload)
     assert isinstance(s := media.content, Sticker)
     assert (s.file_id, s.file_unique_id, s.set_name) == ('s', 's', 'cats_by_bot')
@@ -1025,7 +1066,7 @@ async def test_a_sticker_is_sent_again_with_its_pack_and_its_unique_id():
 
 async def test_the_dice_of_a_message_is_rolled_again():
     receive(message(1) | {'dice': {'emoji': '🎯', 'value': 6}})
-    assert await history.Record(USER_ID, 0, None, agent_tools).payload(1) == Dice(6, '🎯')
+    assert await history.Record(USER_ID, 0, None, agent_tools).payload(Ref(1)) == Dice(6, '🎯')
 
 
 async def test_only_media_that_the_bot_api_sends_by_its_file_id_is_sent_again():
@@ -1033,9 +1074,9 @@ async def test_only_media_that_the_bot_api_sends_by_its_file_id_is_sent_again():
     receive(message(1, 'a'), message(2, animation=animation, document=animation))
     record = history.Record(USER_ID, 0, None, agent_tools)
     with pytest.raises(ValueError, match='Message 1 has no media'):
-        await record.payload(1)
+        await record.payload(Ref(1))
     with pytest.raises(ValueError, match='animation of message 2 cannot be sent'):
-        await record.payload(2)
+        await record.payload(Ref(2))
 
 
 def link_entity(offset: int, length: int, **extra: object) -> dict[str, object]:
@@ -1075,9 +1116,11 @@ async def test_the_media_tool_shows_the_media_of_the_link_preview_of_a_text(
     page_media = AsyncMock(return_value=shown)
     monkeypatch.setattr(Mtproto, 'page_media', page_media)
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools('/ai', AsyncMock(), lambda: 3)
+    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+        '/ai', AsyncMock(), lambda: Ref(1)
+    )
     media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
-    assert await media.handler({'message_id': 3, 'frames': 2}) is shown
+    assert await media.handler({'message_id': 1, 'frames': 2}) is shown
     page_media.assert_awaited_once_with('https://a.co/xy', 2, None)
 
 
@@ -1092,7 +1135,7 @@ async def test_the_media_tool_takes_a_link_in_place_of_a_message(
     monkeypatch.setattr(Mtproto, 'page_media', page_media)
     reader = object.__new__(Mtproto)
     server = history.Record(USER_ID, 0, reader, agent_tools).tools(
-        str(tmp_path), AsyncMock(), lambda: 3
+        str(tmp_path), AsyncMock(), lambda: Ref(3)
     )
     media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
 
@@ -1117,9 +1160,11 @@ async def test_the_media_tool_takes_a_link_in_place_of_a_message(
 async def test_the_media_tool_fails_on_a_text_without_a_link():
     receive(message(3, 'hi'))
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools('/ai', AsyncMock(), lambda: 3)
+    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+        '/ai', AsyncMock(), lambda: Ref(1)
+    )
     media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
-    assert await media.handler({'message_id': 3}) == {
+    assert await media.handler({'message_id': 1}) == {
         'content': [{'type': 'text', 'text': 'The message has no media.'}],
         'is_error': True,
     }

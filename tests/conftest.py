@@ -38,6 +38,18 @@ def _runtime():
     db.close()
 
 
+@pytest.fixture(autouse=True)
+def _record():
+    '''Empties the record after each test, whose next one numbers its messages
+    from 1 again.'''
+    yield
+    from inoue.db import db
+
+    with db.conn:
+        db.conn.execute('DELETE FROM Message;')
+        db.conn.execute("DELETE FROM sqlite_sequence WHERE name = 'Message';")
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_pyfunc_call(pyfuncitem: pytest.Function) -> bool | None:
     # Each coroutine test is the main task of its own loop, so `fakes.settle` can

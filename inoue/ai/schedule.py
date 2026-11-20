@@ -18,7 +18,7 @@ from claude_agent_sdk import tool
 
 from inoue.log import log
 
-from .chat_tools import Fields, ToolResult, error, stamp
+from .chat_tools import Fields, Ref, ToolResult, error, stamp
 
 if TYPE_CHECKING:
     from claude_agent_sdk import RateLimitInfo, SdkMcpTool
@@ -63,9 +63,9 @@ class Task:
     # topic of the task under the button of its sender, or the message that a
     # reaction is to, whose emoji the note holds. A reaction of `USER_ID` has
     # its own topic as `source`, and that of another agent the topic of that
-    # agent. A reaction of an agent of another bot is to a message of the chat
-    # with that bot.
-    message_id: int | None
+    # agent. A reaction of an agent of another bot is to a text that the record
+    # lacks, which `peer` holds.
+    message_id: Ref | None
     peer: Peer | None = None
     # Whether the turn of the task runs in a copy of the session.
     ephemeral: bool = False
@@ -73,7 +73,10 @@ class Task:
     @property
     def reaction(self) -> bool:
         '''Whether the task is a reaction, which always has an emoji, rather than
-        a text, whose note is empty.'''
+        a text, whose note is empty, or an undelivered `notify`, whose note
+        holds its text.'''
+        if (peer := self.peer) is not None and peer.text is not None:
+            return True
         return self.message_id is not None and bool(self.note)
 
     def fields(self) -> Fields:

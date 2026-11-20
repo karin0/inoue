@@ -12,7 +12,8 @@ from inoue.env import USER_ID
 from inoue.log import log
 
 from . import notify, shell
-from .history import record, recorded, thread
+from .chat_tools import Ref
+from .history import record, recorded, ref_at, thread
 
 if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
@@ -39,7 +40,7 @@ def edit_tool() -> SdkMcpTool[EditArgs]:
         EditArgs,
     )
     async def edit(args: EditArgs) -> ToolResult:
-        message_id, data = args['message_id'], args['data']
+        message_id, data = Ref(args['message_id']), args['data']
         async with _lock:
             if (m := recorded(message_id)) is None or 'widget' not in m.api_kwargs:
                 raise ValueError(f'Message {message_id} is no widget of this chat.')
@@ -53,7 +54,7 @@ def edit_tool() -> SdkMcpTool[EditArgs]:
     return edit
 
 
-async def answer(query: object, tools: notify.Tools) -> tuple[int, dict[notify.Agent, str]]:
+async def answer(query: object, tools: notify.Tools) -> tuple[Ref, dict[notify.Agent, str]]:
     '''Answers a request of a widget of the private chat of `USER_ID` through
     its `on_request` from the send tool, which calls `tools`, and returns the
     id of the widget's message with the `notify` texts of `on_request` as
@@ -63,11 +64,13 @@ async def answer(query: object, tools: notify.Tools) -> tuple[int, dict[notify.A
             'id': str(id),
             'from': {'id': int(sender)},
             'chat': {'id': int(chat_id)},
-            'message_id': int(message_id),
+            'message_id': int(telegram_id),
             'data': str(request),
         } if (
             sender == chat_id == USER_ID
-            and (on_request := db.ai_widget(USER_ID, message_id)) is not None
+            and (on_request := db.ai_widget(USER_ID, telegram_id)) is not None
+            # The record of a message keeps the `AiWidget` row of its widget.
+            and (message_id := ref_at(USER_ID, telegram_id)) is not None
         ):
             pass
         case _:
@@ -86,21 +89,23 @@ async def answer(query: object, tools: notify.Tools) -> tuple[int, dict[notify.A
 
 
 async def request(
-    message_id: int, text: str, by: notify.Agent, tools: notify.Tools
+    message_id: Ref, text: str, by: notify.Agent, tools: notify.Tools
 ) -> dict[notify.Agent, str]:
     '''Sends the request `text` of the agent `by` to the `on_request` of the
     widget of a message, which calls `tools` and whose `data` becomes the chat
     data, and returns the `notify` texts for the other agents.'''
     notify.admit(message_id, by)
     async with _lock:
-        if (on_request := db.ai_widget(USER_ID, message_id)) is None:
+        if (m := recorded(message_id)) is None or (
+            on_request := db.ai_widget(m.chat_id, m.message_id)
+        ) is None:
             raise ValueError('This widget takes no requests.')
         _, woken = await _run(message_id, on_request, text, by, tools)
     return notify.started(message_id, woken, by)
 
 
 async def _run(
-    message_id: int, on_request: str, request: str, by: notify.Agent | None, tools: notify.Tools
+    message_id: Ref, on_request: str, request: str, by: notify.Agent | None, tools: notify.Tools
 ) -> tuple[str | None, dict[notify.Agent, str]]:
     '''The `result` and the `notify` texts of `on_request` for `request` of
     `by`, whose `data` becomes the chat data.'''

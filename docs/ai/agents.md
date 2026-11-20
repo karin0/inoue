@@ -64,10 +64,7 @@ and a topic stops being a channel with its last member. A topic has either a
 session or members, since the bot posts what an agent writes only in the topic
 of its session, so `/join` refuses a topic that has a session, and `/ai`,
 `/clear` and `/name` refuse a channel. A channel lies only in the private chat,
-where every message shares one sequence of ids, which the tools that take a
-`message_id`, the `[[reply_to:<id>]]` of an answer and `Known` read without
-naming a chat. A channel in a group would need an id that names its chat in
-each of them.
+the only chat that the record keeps, where its members read it.
 
 An agent stays the session of its own topic, where its answers go, and sends to
 a channel through the `to` of the send tool, under its button. It reads its

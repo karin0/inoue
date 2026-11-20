@@ -123,16 +123,18 @@ class DataStore:
                     ephemeral  INTEGER NOT NULL DEFAULT 0
                 );
 
+                -- `id` numbers the messages in the order of their arrival
+                -- across every chat, and never comes again.
                 CREATE TABLE IF NOT EXISTS Message (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                     chat_id    INTEGER NOT NULL,
                     message_id INTEGER NOT NULL,
                     thread_id  INTEGER NOT NULL,
                     data       TEXT    NOT NULL,
-                    PRIMARY KEY (chat_id, message_id)
+                    UNIQUE(chat_id, message_id)
                 );
 
-                CREATE INDEX IF NOT EXISTS Message_thread
-                ON Message (chat_id, thread_id, message_id);
+                CREATE INDEX IF NOT EXISTS Message_thread ON Message (chat_id, thread_id, id);
 
                 -- `on_request` is the executable that answers the requests of
                 -- the widget of the message.
@@ -698,24 +700,36 @@ class DataStore:
             return r.rowcount > 0
 
     def save_message(self, chat_id: int, message_id: int, thread_id: int, data: str):
+        '''Records a message, which keeps its `id` through an edit.'''
+        # An upsert would take an `id` from the sequence even for an edit.
         with self.conn:
-            self.conn.execute(
-                '''INSERT INTO Message (chat_id, message_id, thread_id, data) VALUES (?, ?, ?, ?)
-                   ON CONFLICT(chat_id, message_id)
-                   DO UPDATE SET thread_id = excluded.thread_id, data = excluded.data;''',
-                (chat_id, message_id, thread_id, data),
+            r = self.conn.execute(
+                'UPDATE Message SET thread_id = ?, data = ? WHERE chat_id = ? AND message_id = ?;',
+                (thread_id, data, chat_id, message_id),
             )
+            if not r.rowcount:
+                self.conn.execute(
+                    'INSERT INTO Message (chat_id, message_id, thread_id, data) '
+                    'VALUES (?, ?, ?, ?);',
+                    (chat_id, message_id, thread_id, data),
+                )
 
     def delete_message(self, chat_id: int, message_id: int):
-        self.delete_messages(chat_id, (message_id,))
+        if (row := self.message_at(chat_id, message_id)) is not None:
+            self.delete_messages((row[0],))
 
-    def delete_messages(self, chat_id: int, message_ids: Iterable[int]):
-        keys = [(chat_id, id) for id in message_ids]
+    def delete_messages(self, ids: Iterable[int]):
+        '''Deletes the recorded messages `ids` with the `AiWidget` rows of their
+        widgets.'''
         with self.conn:
-            self.conn.executemany('DELETE FROM Message WHERE chat_id = ? AND message_id = ?;', keys)
-            self.conn.executemany(
-                'DELETE FROM AiWidget WHERE chat_id = ? AND message_id = ?;', keys
-            )
+            for id in ids:
+                cursor = self.conn.execute(
+                    'DELETE FROM Message WHERE id = ? RETURNING chat_id, message_id;', (id,)
+                )
+                if (row := cursor.fetchone()) is not None:
+                    self.conn.execute(
+                        'DELETE FROM AiWidget WHERE chat_id = ? AND message_id = ?;', row
+                    )
 
     def add_ai_widget(self, chat_id: int, message_id: int, on_request: str):
         with self.conn:
@@ -751,11 +765,17 @@ class DataStore:
         )
         return row[0] if (row := cursor.fetchone()) else None
 
-    def ai_answers(self, chat_id: int, api_ids: Iterable[str]) -> list[tuple[int, str]]:
+    def ai_answers(
+        self, chat_id: int, api_ids: Iterable[str], *, recorded: bool
+    ) -> list[tuple[int, str]]:
         '''The id of each chat message that is an answer of one of the messages
-        `api_ids` of Claude, with that message.'''
+        `api_ids` of Claude, with that message, where the `id` of the record
+        stands for the message of a `recorded` chat.'''
         return self.conn.execute(
-            '''SELECT message_id, api_id FROM AiAnswer
+            '''SELECT m.id, a.api_id FROM AiAnswer a JOIN Message m USING (chat_id, message_id)
+               WHERE a.chat_id = ? AND a.api_id IN (SELECT value FROM json_each(?));'''
+            if recorded
+            else '''SELECT message_id, api_id FROM AiAnswer
                WHERE chat_id = ? AND api_id IN (SELECT value FROM json_each(?));''',
             (chat_id, json.dumps(list(api_ids))),
         ).fetchall()
@@ -841,28 +861,30 @@ class DataStore:
             )
             return r.rowcount > 0
 
-    def messages_from(self, chat_id: int, thread_id: int, first: int) -> list[str]:
-        '''The messages of the topic from the message `first` on.'''
+    def messages_from(self, chat_id: int, thread_id: int, first: int) -> list[tuple[int, str]]:
+        '''The `id` and the data of each message of the topic from the message
+        `first` on.'''
         cursor = self.conn.execute(
-            '''SELECT data FROM Message
-               WHERE chat_id = ? AND thread_id = ? AND message_id >= ?;''',
+            '''SELECT id, data FROM Message
+               WHERE chat_id = ? AND thread_id = ? AND id >= ? ORDER BY id;''',
             (chat_id, thread_id, first),
         )
-        return [data for (data,) in cursor]
+        return cursor.fetchall()
 
-    def get_message(self, chat_id: int, message_id: int) -> str | None:
-        cursor = self.conn.execute(
-            'SELECT data FROM Message WHERE chat_id = ? AND message_id = ?;', (chat_id, message_id)
-        )
-        if row := cursor.fetchone():
-            return row[0]
-        return None
+    def get_message(self, id: int) -> str | None:
+        cursor = self.conn.execute('SELECT data FROM Message WHERE id = ?;', (id,))
+        return row[0] if (row := cursor.fetchone()) else None
 
-    def last_message_id(self, chat_id: int) -> int | None:
+    def message_at(self, chat_id: int, message_id: int) -> tuple[int, str] | None:
+        '''The `id` and the data of the message `message_id` of the chat.'''
         cursor = self.conn.execute(
-            'SELECT max(message_id) FROM Message WHERE chat_id = ?;', (chat_id,)
+            'SELECT id, data FROM Message WHERE chat_id = ? AND message_id = ?;',
+            (chat_id, message_id),
         )
-        return cursor.fetchone()[0]
+        return cursor.fetchone()
+
+    def last_message_id(self) -> int | None:
+        return self.conn.execute('SELECT max(id) FROM Message;').fetchone()[0]
 
     def find_messages(
         self,
@@ -874,16 +896,17 @@ class DataStore:
         limit: int,
         query: str | None = None,
         sender_id: int | None = None,
-    ) -> list[str]:
-        '''The latest `limit` messages of the topics `threads` between the two
-        ids, whose text, caption or rich message contains `query`, ignoring the
-        case of ASCII letters, and whose sender is `sender_id`, newest first.'''
+    ) -> list[tuple[int, str]]:
+        '''The `id` and the data of each of the latest `limit` messages of the
+        topics `threads` between the two ids, whose text, caption or rich message
+        contains `query`, ignoring the case of ASCII letters, and whose sender is
+        `sender_id`, newest first.'''
         cursor = self.conn.execute(
-            '''SELECT data FROM Message
+            '''SELECT id, data FROM Message
                WHERE chat_id = :chat
                AND thread_id IN (SELECT value FROM json_each(:threads))
-               AND message_id > :after
-               AND (:before IS NULL OR message_id < :before)
+               AND id > :after
+               AND (:before IS NULL OR id < :before)
                AND (:query IS NULL OR instr(
                    lower(coalesce(
                        data ->> '$.text',
@@ -894,7 +917,7 @@ class DataStore:
                    lower(:query)
                ))
                AND (:sender IS NULL OR data ->> '$.from.id' = :sender)
-               ORDER BY message_id DESC LIMIT :limit;''',
+               ORDER BY id DESC LIMIT :limit;''',
             {
                 'chat': chat_id,
                 'threads': json.dumps(list(threads)),
@@ -905,4 +928,4 @@ class DataStore:
                 'limit': limit,
             },
         )
-        return [row[0] for row in cursor]
+        return cursor.fetchall()

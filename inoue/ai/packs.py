@@ -21,7 +21,7 @@ from inoue.log import log
 from inoue.text import visible
 
 from .agents import agent_id
-from .chat_tools import IMAGE_SIDE, ToolResult, error, image, stamp
+from .chat_tools import IMAGE_SIDE, Ref, ToolResult, error, image, stamp
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -208,7 +208,7 @@ def stickers_tool(history: History | None, agent: int | None) -> SdkMcpTool[Stic
     async def of_message(message_id: int) -> Sticker:
         if history is None:
             raise ValueError('This chat has no history to read.')
-        match await history.payload(message_id):
+        match await history.payload(Ref(message_id)):
             case StickerPayload(content=Sticker() as s):
                 return s
             case _:

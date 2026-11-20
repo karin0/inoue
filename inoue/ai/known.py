@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import SessionMessage, get_session_messages, project_key_for_directory
 
+from .chat_tools import Ref
+
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
@@ -25,7 +27,7 @@ class Marked:
 
     text: str
     # The message that `[[reply_to:<id>]]` replies to.
-    quote: int | None
+    quote: Ref | None
     # Whether `[[markdown]]` makes the text a rich message.
     rich: bool
 
@@ -36,7 +38,7 @@ def marked(text: str) -> Marked:
         if m[1] is None:
             rich = True
         else:
-            quote = int(m[1])
+            quote = Ref(int(m[1]))
         text = text[m.end() :]
     return Marked(text, quote, rich)
 
@@ -180,8 +182,10 @@ class Known:
         )
 
     def fold(self, m: Fields) -> Fields:
-        '''`m` by reference when the context holds it, or else `m` itself.'''
-        id = cast('int', m['id'])
+        '''`m` by reference when the context holds it, or else `m` itself, such
+        as a message without an id, which the record lacks.'''
+        if (id := cast('int | None', m.get('id'))) is None:
+            return m
         return {'id': id} if id in self.sent or self.messages.get(id) == _content(m) else m
 
     def is_own(self, m: Fields, agent: str | None) -> bool:

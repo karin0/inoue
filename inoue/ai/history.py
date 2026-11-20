@@ -4,7 +4,7 @@
 The Bot API reads no history, and in a private chat each account numbers the
 messages on its own, so the ids that `USER_ID` sees over MTProto differ from the
 bot's. inoue records every message of that chat as the bot sees it, and the
-tools of a session there read the record, whose ids are the bot's.'''
+tools of a session there read the record, whose ids are the record's own.'''
 
 import hashlib
 import json
@@ -50,6 +50,7 @@ from .chat_tools import (
     SAVE_DIR,
     ChatArgs,
     Fields,
+    Ref,
     Tool,
     ToolResult,
     alone,
@@ -222,7 +223,9 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
             person = named(far.shown, None, None)
         case _:
             pass
-    fields: Fields = {'id': m.message_id, 'from': person}
+    # A message that the record lacks has no id that the tools take.
+    fields: Fields = {} if (id := ref(m)) is None else {'id': id}
+    fields['from'] = person
     if m.chat.id == USER_ID and db.has_ai_channel(t := thread(m)):
         fields['channel'] = channel_id(t)
     key = 'text'
@@ -258,13 +261,9 @@ def _sourced(m: Message, rich: Fields) -> Fields:
     '''`rich`, the rich message of `m`, with the source that the record of `m`
     holds. Telegram returns a rich message without it, as in the message that
     another one replies to and after an edit of the buttons alone.'''
-    if (
-        any(k in rich for k in RICH_SOURCES)
-        or m.chat_id != USER_ID
-        or (kept := recorded(m.message_id)) is None
-    ):
+    if any(k in rich for k in RICH_SOURCES) or (kept := _at(m.chat_id, m.message_id)) is None:
         return rich
-    old = kept.api_kwargs.get('rich_message', {})
+    old = kept[1].api_kwargs.get('rich_message', {})
     return rich | {k: old[k] for k in RICH_SOURCES if k in old}
 
 
@@ -323,8 +322,12 @@ def reply(m: Message) -> Message | None:
     return r
 
 
+def _recorded_chat(chat_id: int) -> bool:
+    return chat_id == USER_ID
+
+
 def record(m: Message):
-    if m.chat.id == USER_ID:
+    if _recorded_chat(m.chat.id):
         data = m.to_dict()
         if (rich := data.get('rich_message')) is not None:
             data['rich_message'] = _sourced(m, rich)
@@ -332,13 +335,40 @@ def record(m: Message):
 
 
 def forget(chat_id: int, message_id: int):
-    if chat_id == USER_ID:
+    if _recorded_chat(chat_id):
         db.delete_message(chat_id, message_id)
 
 
-def loaded(rows: Iterable[str]) -> list[Message]:
+def _at(chat_id: int, message_id: int) -> tuple[Ref, Message] | None:
+    '''The id and the record of the message `message_id` of the chat.'''
+    if (row := db.message_at(chat_id, message_id)) is None:
+        return None
+    return Ref(row[0]), _load(row[1])
+
+
+def ref_at(chat_id: int, message_id: int) -> Ref | None:
+    '''The id that a session sees of the message `message_id` of the chat, which
+    a message of the private chat of `USER_ID` lacks outside the record.'''
+    if not _recorded_chat(chat_id):
+        return Ref(message_id)
+    return None if (kept := _at(chat_id, message_id)) is None else kept[0]
+
+
+def ref(m: Message) -> Ref | None:
+    return ref_at(m.chat_id, m.message_id)
+
+
+def telegram_id(chat_id: int, id: Ref) -> int | None:
+    '''The id from Telegram of the message `id` of the chat, as a session of
+    that chat sees it, or None when the chat has no such message.'''
+    if not _recorded_chat(chat_id):
+        return id
+    return None if (m := recorded(id)) is None or m.chat_id != chat_id else m.message_id
+
+
+def loaded(rows: Iterable[tuple[int, str]]) -> list[Message]:
     '''The messages of `rows`, which hold them newest first, oldest first.'''
-    return [_load(data) for data in rows][::-1]
+    return [_load(data) for _, data in rows][::-1]
 
 
 async def entries(msgs: Sequence[Message]) -> list[Fields]:
@@ -362,19 +392,20 @@ async def entry(m: Message) -> Fields:
 def _entry(m: Message, found: Packs) -> Fields:
     fields = describe(m, m.text or m.caption or '', found)
     fields['date'] = stamp(m.date)
-    if (r := reply(m)) is not None:
-        fields['reply_to'] = r.message_id
+    if (r := reply(m)) is not None and (id := ref(r)) is not None:
+        fields['reply_to'] = id
     return fields
 
 
-def since(chat_id: int, thread_id: int, first: int) -> list[Message]:
-    '''The recorded messages of the topic from the message `first` on.'''
-    return [_load(data) for data in db.messages_from(chat_id, thread_id, first)]
+def since(chat_id: int, thread_id: int, first: Ref) -> list[tuple[Ref, Message]]:
+    '''The recorded messages of the topic from the message `first` on, with
+    their ids.'''
+    return [(Ref(id), _load(data)) for id, data in db.messages_from(chat_id, thread_id, first)]
 
 
-def recorded(message_id: int) -> Message | None:
-    '''The recorded message of the private chat of `USER_ID` with that id.'''
-    return None if (data := db.get_message(USER_ID, message_id)) is None else _load(data)
+def recorded(id: Ref) -> Message | None:
+    '''The recorded message with that id.'''
+    return None if (data := db.get_message(id)) is None else _load(data)
 
 
 def text_of(m: Message) -> str | None:
@@ -402,25 +433,25 @@ class Record:
     def _threads(self) -> list[int]:
         return [self.thread_id, *db.ai_channels_of(self.thread_id)]
 
-    async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
+    async def missed(self, after: Ref, before: Ref) -> tuple[list[Fields], bool]:
         rows = db.find_messages(
             self.chat_id, self._threads(), after=after, before=before, limit=MISSED_LIMIT + 1
         )
         return await entries(loaded(rows[:MISSED_LIMIT])), len(rows) > MISSED_LIMIT
 
-    def _message(self, message_id: int) -> Message:
-        if (data := db.get_message(self.chat_id, message_id)) is None:
+    def _message(self, message_id: Ref) -> Message:
+        if (m := recorded(message_id)) is None or m.chat_id != self.chat_id:
             raise ValueError(f'No message {message_id} in this chat.')
-        return _load(data)
+        return m
 
-    async def _author(self, mtproto: Mtproto, message_id: int) -> EntityLike:
+    async def _author(self, mtproto: Mtproto, message_id: Ref) -> EntityLike:
         m = self._message(message_id)
         _, username, id = _sender(m) if (o := m.forward_origin) is None else _origin(o)
         if id is None:
             raise ValueError(f'The original author of message {message_id} is hidden.')
         return await mtproto.entity(id, username)
 
-    async def payload(self, message_id: int) -> MediaPayload | Dice:
+    async def payload(self, message_id: Ref) -> MediaPayload | Dice:
         m = self._message(message_id)
         if m.dice is not None:
             return m.dice
@@ -435,7 +466,7 @@ class Record:
         return cls(f.file_id)
 
     def tools(
-        self, cwd: str, known: Callable[[], Awaitable[Known]], latest: Callable[[], int]
+        self, cwd: str, known: Callable[[], Awaitable[Known]], latest: Callable[[], Ref]
     ) -> list[Tool]:
         save_dir = Path(cwd, SAVE_DIR)
 
@@ -453,7 +484,7 @@ class Record:
                 return {'content': [full([await entry(self._message(id))])]}
             sender_id = None
             if (id := args.get('from_message_id')) is not None:
-                _, _, sender_id = _sender(self._message(id))
+                _, _, sender_id = _sender(self._message(Ref(id)))
             end = latest() + 1
             rows = db.find_messages(
                 self.chat_id,
@@ -469,7 +500,7 @@ class Record:
         async def media(args: LinkMediaArgs) -> ToolResult:
             match args:
                 case {'message_id': int(id)} if 'link' not in args:
-                    m, name = self._message(id), str(id)
+                    m, name = self._message(Ref(id)), str(id)
                     url = link(m)
                 case {'link': str(url)} if 'message_id' not in args:
                     m, name = None, hashlib.sha256(url.encode()).hexdigest()[:16]
@@ -531,5 +562,5 @@ class Record:
 
         tools: list[Tool] = [chat, media]
         if (mtproto := self.mtproto) is not None:
-            tools.append(mtproto.profile_tool(lambda id: self._author(mtproto, id)))
+            tools.append(mtproto.profile_tool(lambda id: self._author(mtproto, Ref(id))))
         return tools

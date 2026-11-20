@@ -8,7 +8,7 @@ from inoue.log import log
 
 from . import pages, remote, widgets
 from .agents import agent_id
-from .chat_tools import ToolResult, error
+from .chat_tools import Ref, ToolResult, error
 from .history import link, recorded
 from .pages import Source
 from .remote import Wake
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 # Runs a turn of an agent about a `notify` text that the `on_request` of a
 # page or of the widget of a message returned.
-type Turn = Callable[[Agent, str, Source | int], Coroutine[object, object, None]]
+type Turn = Callable[[Agent, str, Source | Ref], Coroutine[object, object, None]]
 
 
 class RequestArgs(TypedDict):
@@ -32,7 +32,7 @@ class RequestArgs(TypedDict):
     message_id: NotRequired[int]
 
 
-def _target(message_id: int, thread_id: int) -> Source | int | None:
+def _target(message_id: Ref, thread_id: int) -> Source | Ref | None:
     '''The page that a message links for the agent of the topic, or the
     widget of the message.'''
     if (m := recorded(message_id)) is None:
@@ -42,13 +42,13 @@ def _target(message_id: int, thread_id: int) -> Source | int | None:
     return None if (url := link(m)) is None else pages.source(url, thread_id)
 
 
-async def send(target: Source | int, query: object, by: Agent, turn: Turn, tools: Tools):
+async def send(target: Source | Ref, query: object, by: Agent, turn: Turn, tools: Tools):
     '''Sends the request `query` of the agent `by` to the `on_request` of the
     page or of the widget of the message `target`, which calls `tools`, and
     runs `turn` about each `notify` text for another agent.'''
     match target, query:
         case int(), str():
-            woken = await widgets.request(target, query, by, tools)
+            woken = await widgets.request(Ref(target), query, by, tools)
         case int(), _:
             raise ValueError('The `request` of a widget is a string.')
         case Source(), _:
@@ -60,7 +60,7 @@ async def send(target: Source | int, query: object, by: Agent, turn: Turn, tools
 
 
 def request_tool(
-    thread_id: int, source: Callable[[], Source | Wake | int | None], turn: Turn, tools: Tools
+    thread_id: int, source: Callable[[], Source | Wake | Ref | None], turn: Turn, tools: Tools
 ) -> SdkMcpTool[RequestArgs]:
     '''The request tool of the agent of a topic, where `source` gives the page,
     the message of the widget or the message of another bot that started the
@@ -78,7 +78,7 @@ def request_tool(
         if (message_id := args.get('message_id')) is None:
             if (target := source()) is None:
                 return error('No page or widget started this turn, so give a `message_id`.')
-        elif (target := _target(message_id, thread_id)) is None:
+        elif (target := _target(Ref(message_id), thread_id)) is None:
             return error(f'Message {message_id} links no page and has no widget.')
         if isinstance(target, Wake):
             await remote.call(
