@@ -13,7 +13,7 @@ from inoue.log import log
 
 from . import notify, shell
 from .chat_tools import Ref
-from .history import record, recorded, ref_at, thread
+from .history import record, recorded, recorded_at, thread
 
 if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
@@ -70,9 +70,9 @@ async def answer(query: object, tools: notify.Tools) -> tuple[Ref, dict[notify.A
             sender == chat_id == USER_ID
             and (on_request := db.ai_widget(USER_ID, telegram_id)) is not None
             # The record of a message keeps the `AiWidget` row of its widget.
-            and (message_id := ref_at(USER_ID, telegram_id)) is not None
+            and (found := recorded_at(USER_ID, telegram_id)) is not None
         ):
-            pass
+            message_id = found[0]
         case _:
             raise ValueError(f'Unknown widget query: {query}')
     notify.admit(message_id, None)

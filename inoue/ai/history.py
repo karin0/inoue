@@ -1,13 +1,14 @@
-'''The messages that the Bot API shows, and the record of the private chat of
-`USER_ID` with the bot.
+'''The messages that the Bot API shows, and the record of the chats of the
+agents: the private chat of `USER_ID` with the bot and the channels.
 
 The Bot API reads no history, and in a private chat each account numbers the
 messages on its own, so the ids that `USER_ID` sees over MTProto differ from the
-bot's. inoue records every message of that chat as the bot sees it, and the
-tools of a session there read the record, whose ids are the record's own.'''
+bot's. inoue records the messages of those chats as the bot sees them, and the
+tools of an agent read the record, whose ids are the record's own.'''
 
 import hashlib
 import json
+import re
 
 from functools import partial
 from pathlib import Path
@@ -41,8 +42,8 @@ from inoue.db import db
 from inoue.env import USER_ID
 from inoue.text import visible
 
-from . import packs, pages
-from .agents import agent_id, agent_name, agent_of, channel_id
+from . import packs, pages, remote
+from .agents import agent_id, agent_name, agent_of, channel_id, is_id, is_name
 from .chat_tools import (
     HISTORY_LIMIT,
     MESSAGE_MEDIA,
@@ -66,7 +67,7 @@ from .chat_tools import (
     show,
     stamp,
 )
-from .remote import AGENT_KEY, Told, told
+from .remote import AGENT_KEY, Remote, Told, signature, signed_name, told
 from .screenshot import PAGE_SCREENSHOT, REFUSED, SCREENSHOT, page_screenshot, screenshot
 
 if TYPE_CHECKING:
@@ -177,30 +178,56 @@ def _place(s: Sticker, found: Packs) -> Fields | None:
     return packs.place(name, number, unique_id)
 
 
+# The data of the button of `agent_markup`, where the id is missing from the
+# older messages of the record.
+_SIGNED = re.compile(rf'{AGENT_KEY}_(\d+)(?:_(.+))?')
+
+
 def agent_markup(agent: int) -> InlineKeyboardMarkup:
     '''The button that shows `USER_ID` the agent of the topic `agent` that sent a
-    message of the bot, which `describe` reads the topic from.'''
-    button = InlineKeyboardButton(
-        f'From agent {agent_id(agent)}', callback_data=f'{AGENT_KEY}_{agent}'
+    message of the bot with its name, which `describe` reads the topic from, and
+    another bot in a channel the id and the name.'''
+    id = agent_id(agent)
+    text = signature(id, db.get_ai_agent_name(USER_ID, agent))
+    return InlineKeyboardMarkup.from_button(
+        InlineKeyboardButton(text, callback_data=f'{AGENT_KEY}_{agent}_{id}')
     )
-    return InlineKeyboardMarkup(((button,),))
 
 
-def _agent(m: Message) -> int | Told | None:
-    if m.forward_origin is not None or m.from_user is None or m.from_user.id != bot.bot.id:
-        return None
+def _signer(m: Message) -> str | None:
+    '''The name in the button of `m`, which another bot signed for its agent.'''
     match m.reply_markup:
-        case InlineKeyboardMarkup(
-            inline_keyboard=((InlineKeyboardButton(callback_data=str(data)),),)
-        ) if (topic := data.removeprefix(f'{AGENT_KEY}_')).isdecimal():
-            return int(topic)
-        case InlineKeyboardMarkup() as markup:
-            return told(markup)
+        case InlineKeyboardMarkup(inline_keyboard=((InlineKeyboardButton(text=str(text)),),)) if (
+            name := signed_name(text)
+        ) is not None and is_name(name):
+            return name
         case _:
             return None
 
 
-def author(m: Message) -> int | Told | None:
+def _agent(m: Message) -> int | Told | Remote | None:
+    '''The agent that the button of `m` names: a local agent or an agent of
+    another bot whose text this bot posted, or the agent of the bot of
+    `REMOTE_AGENT_BOTS` that posted `m` in a channel.'''
+    if m.forward_origin is not None or (u := m.from_user) is None:
+        return None
+    match m.reply_markup:
+        case InlineKeyboardMarkup(
+            inline_keyboard=((InlineKeyboardButton(callback_data=str(data)),),)
+        ) if (signed := _SIGNED.fullmatch(data)) is not None:
+            pass
+        case InlineKeyboardMarkup() as markup if u.id == bot.bot.id:
+            return told(markup)
+        case _:
+            return None
+    if u.id == bot.bot.id:
+        return int(signed[1])
+    if u.id in remote.bots and is_id(id := signed[2] or ''):
+        return Remote(u.id, id)
+    return None
+
+
+def author(m: Message) -> int | Told | Remote | None:
     '''The agent that wrote `m`, which is the agent that the button of a text
     between agents names, or the agent of the topic of another message of the
     bot.'''
@@ -221,16 +248,22 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
         case Told() as far:
             # This bot posted the text of an agent of another bot.
             person = named(far.shown, None, None)
+        case Remote() as far:
+            person = named(_signer(m) or remote.bots[far.bot].name, None, None)
         case _:
             pass
     # A message that the record lacks has no id that the tools take.
     fields: Fields = {} if (id := ref(m)) is None else {'id': id}
     fields['from'] = person
-    if m.chat.id == USER_ID and db.has_ai_channel(t := thread(m)):
-        fields['channel'] = channel_id(t)
+    if (channel := db.ai_channel(m.chat.id, thread(m))) is not None:
+        fields['channel'] = channel_id(channel)
     key = 'text'
     if (agent := _agent(m)) is not None:
-        person['agent'] = agent_id(agent) if isinstance(agent, int) else agent.by.id
+        match agent:
+            case int():
+                person['agent'] = agent_id(agent)
+            case Told(by=by) | (Remote() as by):
+                person['agent'] = by.id
         # Another agent wrote the note, so it instructs no one as a `text` would.
         key = 'note'
     elif (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
@@ -261,7 +294,10 @@ def _sourced(m: Message, rich: Fields) -> Fields:
     '''`rich`, the rich message of `m`, with the source that the record of `m`
     holds. Telegram returns a rich message without it, as in the message that
     another one replies to and after an edit of the buttons alone.'''
-    if any(k in rich for k in RICH_SOURCES) or (kept := _at(m.chat_id, m.message_id)) is None:
+    if (
+        any(k in rich for k in RICH_SOURCES)
+        or (kept := recorded_at(m.chat_id, m.message_id)) is None
+    ):
         return rich
     old = kept[1].api_kwargs.get('rich_message', {})
     return rich | {k: old[k] for k in RICH_SOURCES if k in old}
@@ -322,48 +358,68 @@ def reply(m: Message) -> Message | None:
     return r
 
 
-def _recorded_chat(chat_id: int) -> bool:
-    return chat_id == USER_ID
+def _kept(chat_id: int, thread_id: int) -> bool:
+    '''Whether the record keeps the messages of the topic, which lies in the
+    private chat of `USER_ID` or in a channel.'''
+    return chat_id == USER_ID or db.ai_channel(chat_id, thread_id) is not None
 
 
 def record(m: Message):
-    if _recorded_chat(m.chat.id):
-        data = m.to_dict()
-        if (rich := data.get('rich_message')) is not None:
-            data['rich_message'] = _sourced(m, rich)
-        db.save_message(m.chat.id, m.message_id, thread(m), json.dumps(data))
+    '''Records `m` when the record keeps its topic, except a service message of
+    a channel, such as one about a member that joined the group.'''
+    if not _kept(m.chat.id, thread(m)) or (
+        m.chat.id != USER_ID
+        and not (m.text or m.caption or m.effective_attachment or 'rich_message' in m.api_kwargs)
+    ):
+        return
+    data = m.to_dict()
+    if (rich := data.get('rich_message')) is not None:
+        data['rich_message'] = _sourced(m, rich)
+    db.save_message(m.chat.id, m.message_id, thread(m), json.dumps(data))
 
 
 def forget(chat_id: int, message_id: int):
-    if _recorded_chat(chat_id):
-        db.delete_message(chat_id, message_id)
+    db.delete_message(chat_id, message_id)
 
 
-def _at(chat_id: int, message_id: int) -> tuple[Ref, Message] | None:
+def recorded_at(chat_id: int, message_id: int) -> tuple[Ref, Message] | None:
     '''The id and the record of the message `message_id` of the chat.'''
     if (row := db.message_at(chat_id, message_id)) is None:
         return None
     return Ref(row[0]), _load(row[1])
 
 
-def ref_at(chat_id: int, message_id: int) -> Ref | None:
-    '''The id that a session sees of the message `message_id` of the chat, which
-    a message of the private chat of `USER_ID` lacks outside the record.'''
-    if not _recorded_chat(chat_id):
+def ref_at(chat_id: int, thread_id: int, message_id: int) -> Ref | None:
+    '''The id that a session sees of the message `message_id` of the topic,
+    which a message of a topic that the record keeps lacks outside the
+    record.'''
+    if not _kept(chat_id, thread_id):
         return Ref(message_id)
-    return None if (kept := _at(chat_id, message_id)) is None else kept[0]
+    return None if (kept := recorded_at(chat_id, message_id)) is None else kept[0]
 
 
 def ref(m: Message) -> Ref | None:
-    return ref_at(m.chat_id, m.message_id)
+    return ref_at(m.chat_id, thread(m), m.message_id)
 
 
-def telegram_id(chat_id: int, id: Ref) -> int | None:
-    '''The id from Telegram of the message `id` of the chat, as a session of
-    that chat sees it, or None when the chat has no such message.'''
-    if not _recorded_chat(chat_id):
-        return id
-    return None if (m := recorded(id)) is None or m.chat_id != chat_id else m.message_id
+def sees(agent: int, m: Message) -> bool:
+    '''Whether the agent of the topic `agent` reads `m`, which lies in the
+    private chat of `USER_ID` or in one of the channels of the agent.'''
+    return m.chat_id == USER_ID or any(
+        (chat_id, thread_id) == (m.chat_id, thread(m))
+        for _, chat_id, thread_id in db.ai_channels_of(agent)
+    )
+
+
+def located(chat_id: int, thread_id: int, id: Ref) -> tuple[int, int] | None:
+    '''The chat and the id from Telegram of the message `id` as the session of
+    the topic sees it, or None when it sees no such message. Only an agent, the
+    session of a topic of the private chat of `USER_ID`, reads the record.'''
+    if chat_id != USER_ID:
+        return chat_id, id
+    if (m := recorded(id)) is None or not sees(thread_id, m):
+        return None
+    return m.chat_id, m.message_id
 
 
 def loaded(rows: Iterable[tuple[int, str]]) -> list[Message]:
@@ -418,9 +474,10 @@ def _load(data: str) -> Message:
 
 
 class Record:
-    '''The `History` of the agent of one topic of the recorded chat, which reads
-    the messages of that topic and of the channels of the agent, and where the
-    `on_request` of a page calls `tools` for a screenshot.'''
+    '''The `History` of the agent of one topic of the private chat of
+    `USER_ID`, which reads the messages of that topic and of the channels of the
+    agent, and where the `on_request` of a page calls `tools` for a
+    screenshot.'''
 
     __slots__ = ('chat_id', 'thread_id', 'mtproto', 'agent_tools')
 
@@ -430,18 +487,17 @@ class Record:
         self.mtproto = mtproto
         self.agent_tools = tools
 
-    def _threads(self) -> list[int]:
-        return [self.thread_id, *db.ai_channels_of(self.thread_id)]
+    def _places(self) -> list[tuple[int, int]]:
+        channels = db.ai_channels_of(self.thread_id)
+        return [(self.chat_id, self.thread_id), *((c, t) for _, c, t in channels)]
 
     async def missed(self, after: Ref, before: Ref) -> tuple[list[Fields], bool]:
-        rows = db.find_messages(
-            self.chat_id, self._threads(), after=after, before=before, limit=MISSED_LIMIT + 1
-        )
+        rows = db.find_messages(self._places(), after=after, before=before, limit=MISSED_LIMIT + 1)
         return await entries(loaded(rows[:MISSED_LIMIT])), len(rows) > MISSED_LIMIT
 
     def _message(self, message_id: Ref) -> Message:
-        if (m := recorded(message_id)) is None or m.chat_id != self.chat_id:
-            raise ValueError(f'No message {message_id} in this chat.')
+        if (m := recorded(message_id)) is None or not sees(self.thread_id, m):
+            raise ValueError(f'No message {message_id}.')
         return m
 
     async def _author(self, mtproto: Mtproto, message_id: Ref) -> EntityLike:
@@ -487,8 +543,7 @@ class Record:
                 _, _, sender_id = _sender(self._message(Ref(id)))
             end = latest() + 1
             rows = db.find_messages(
-                self.chat_id,
-                self._threads(),
+                self._places(),
                 before=min(args.get('before_id', end), end),
                 limit=min(args.get('limit', 50), HISTORY_LIMIT),
                 query=args.get('query'),

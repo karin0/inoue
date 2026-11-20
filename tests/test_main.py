@@ -1,6 +1,6 @@
 import atexit
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -9,10 +9,13 @@ from telegram import Update
 
 from inoue import __main__ as main
 from inoue.ai import remote
+from inoue.db import db
 from inoue.env import CHAN_ID, GROUP_ID, LOCK_FILE, USER_ID
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from telegram import Message
 
 
 def widget_query(sender: int) -> Update:
@@ -87,6 +90,41 @@ async def test_a_message_of_another_bot_in_a_group_is_dropped_silently(
     assert len(caplog.messages) == 2
     assert all(m.startswith('Drop unauthorized update') for m in caplog.messages)
     handle_msg.assert_not_awaited()
+
+
+# A supergroup without topics.
+AGENTS: dict[str, object] = {'id': -1005, 'type': 'supergroup', 'title': 'Agents'}
+
+
+async def test_only_the_owner_and_the_bots_of_agent_bots_write_in_a_channel(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(remote, 'bots', {900: remote.Bot(900, 'other_bot', 'Other')})
+    monkeypatch.setattr(main, 'VISITOR_USER_IDS', {902})
+    monkeypatch.setattr(main, 'handle_msg', handle_msg := AsyncMock())
+    monkeypatch.setattr(main, 'handle_bot_message', heard := MagicMock())
+    monkeypatch.setattr(main, 'record', record := MagicMock())
+    assert db.join_ai_channel(-1005, 0, 3) == (1, True)
+    await main.handle_update(bot_message(901, AGENTS), MagicMock())
+    await main.handle_update(bot_message(902, AGENTS, bot=False), MagicMock())
+    assert len(caplog.messages) == 2
+    assert all(m.startswith('Drop unauthorized update') for m in caplog.messages)
+    record.assert_not_called()
+    await main.handle_update(update := bot_message(900, AGENTS), MagicMock())
+    message = cast('Message', update.message)
+    record.assert_called_once_with(message)
+    heard.assert_called_once_with(message, 1)
+    # An edit of a bot leaves the turns as they were.
+    edit = {'update_id': 2, 'edited_message': {**message.to_dict(), 'edit_date': 1}}
+    await main.handle_update(Update.de_json(edit, None), MagicMock())
+    assert record.call_count == 2
+    heard.assert_called_once()
+    handle_msg.assert_not_awaited()
+    await main.handle_update(bot_message(USER_ID, AGENTS, bot=False), MagicMock())
+    handle_msg.assert_awaited_once()
+    # A visitor writes in a group that holds no channel.
+    await main.handle_update(bot_message(902, GROUP, bot=False), MagicMock())
+    assert handle_msg.await_count == 2
 
 
 CHANNEL: dict[str, object] = {'id': CHAN_ID, 'type': 'channel', 'title': 'Channel'}

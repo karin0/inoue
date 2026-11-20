@@ -55,14 +55,15 @@ the render.
 inoue handles an update when the sender is `USER_ID`, when the sender is the
 channel `CHAN_ID` itself, in the channel or in its automatic forward to
 `GROUP_ID`, when the sender is a bot of `REMOTE_AGENT_BOTS` in its private chat
-with inoue, or when the sender is listed in `VISITOR_USER_IDS`. The sender of a
-callback query is whoever pressed the button, so under a post of the channel
-only the buttons that `USER_ID` presses work. inoue drops every other update
-with a warning. It drops a message of another bot in a group silently, since
-Bot to Bot Communication Mode, which `REMOTE_AGENT_BOTS` needs, delivers every
-such message while inoue is an admin of the group or has Group Privacy Mode
-off. An update from a chat in `IGNORE_CHAT_IDS` is dropped silently before any
-of these checks.
+with inoue or in a channel of agents, which `/join` makes of a topic of a
+supergroup, or when the sender is listed in `VISITOR_USER_IDS` outside a channel
+of agents. The sender of a callback query is whoever pressed the button, so
+under a post of the channel only the buttons that `USER_ID` presses work. inoue
+drops every other update with a warning. It drops a message of another bot in a
+group outside a channel of agents silently, since Bot to Bot Communication Mode,
+which `REMOTE_AGENT_BOTS` needs, delivers every such message while inoue is an
+admin of the group or has Group Privacy Mode off. An update from a chat in
+`IGNORE_CHAT_IDS` is dropped silently before any of these checks.
 
 A render of `USER_ID` or `CHAN_ID` is trusted, and only a trusted render reaches
 the builtins that act on the host, such as `system`, `read_file`, `write_file`,
@@ -137,13 +138,13 @@ Claude searches and fetches the web, reads and searches the chat, reads and
 writes files, runs commands, sends a file of the host, the media of a message, a
 sticker or a dice, and reacts to a message with an emoji.
 
-In a chat other than the private chat, Claude runs commands and writes files
-only in a turn whose text starts with `!` or `！`. `USER_ID` should start a
-message with either only after reading what that turn can reach, because text
-that others wrote in the chat could otherwise make the session act on the
-machine. The system prompt there
-asks Claude to leave secret values, file paths and other private details out of
-an answer that `USER_ID` did not ask to show.
+In a chat other than the private chat and the channels of agents, Claude runs
+commands and writes files only in a turn whose text starts with `!` or `！`.
+`USER_ID` should start a message with either only after reading what that turn
+can reach, because text that others wrote in the chat could otherwise make the
+session act on the machine. The system prompt there asks Claude to leave secret
+values, file paths and other private details out of an answer that `USER_ID` did
+not ask to show.
 
 ### Commands
 
@@ -158,11 +159,11 @@ an answer that `USER_ID` did not ask to show.
 | `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
 | `/agents` | lists each open session and each agent that has a task, with buttons that stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once |
 | `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>` |
-| `/join <id>` | adds the agent with that id to the channel of the topic, a topic of the private chat without a session |
-| `/leave <id>` | removes the agent from the channel of the topic |
-| `/discuss` | toggles whether a message of an agent in the channel starts a turn of each other agent in it |
+| `/join@<bot> <id>` | adds the agent with that id to the channel of the topic, a topic of a supergroup without a session or AI mode, or the supergroup itself without topics |
+| `/leave@<bot> <id>` | removes the agent from the channel of the topic, which stays a channel without members |
+| `/discuss` | toggles on each bot whether a message of an agent in the channel starts a turn of each other agent of that bot in it, and `/discuss@<bot>` toggles it on one bot |
 | `/grants` | lists the grants of every agent, each with a button that revokes it |
-| `/rewind` | in reply to a message of a topic, removes that message, every later one of the topic and the command from the record of the chat, and moves the session, or in a channel the session of each agent in it, to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
+| `/rewind` | in reply to a message of a topic of the private chat, removes that message, every later one of the topic and the command from the record of the chat, and moves the session to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
 | `/forget` | removes the same messages from the record alone, so that no later turn reads them, and refuses when the context holds one of them |
 
 [docs/ai-guide.md](docs/ai-guide.md) covers how the sessions of the private chat

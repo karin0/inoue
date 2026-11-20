@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from inoue.ai.chat_tools import Ref
-from inoue.ai.known import Known, Marked, Rewind, marked, read, rewind_point
+from inoue.ai.known import Known, Marked, marked, read, rewind_point
 from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
@@ -299,17 +299,17 @@ def turns(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 
 def test_a_rewind_drops_the_turn_of_a_prompt_from_the_first_message_on(turns: list):
-    assert rewind_point(turns, 7, {7: 'b'}, (), 7) == Rewind(turns[4].uuid, 1)
+    assert rewind_point(turns, 7, {7: 'b'}, (), 7) == turns[4].uuid
 
 
 def test_a_rewind_drops_the_turn_that_wrote_an_answer_it_removes(turns: list):
-    assert rewind_point(turns, 6, {6: 'W'}, {'w'}, 7) == Rewind(turns[1].uuid, 1)
+    assert rewind_point(turns, 6, {6: 'W'}, {'w'}, 7) == turns[1].uuid
 
 
 def test_a_rewind_drops_the_turn_whose_tool_result_held_a_message_it_removes(turns: list):
-    assert rewind_point(turns, 5, {5: 'hi'}, (), 7) == Rewind(turns[1].uuid, 1)
+    assert rewind_point(turns, 5, {5: 'hi'}, (), 7) == turns[1].uuid
     # The message of another chat with the same id has another text.
-    assert rewind_point(turns, 5, {5: 'other'}, (), 7) == Rewind(turns[4].uuid, 1)
+    assert rewind_point(turns, 5, {5: 'other'}, (), 7) == turns[4].uuid
 
 
 def test_a_rewind_drops_the_turn_that_a_message_it_removes_joined(
@@ -328,8 +328,7 @@ def test_a_rewind_drops_the_turn_that_a_message_it_removes_joined(
         ('assistant', answer('C')),
         ('user', prompt(message={'id': 8, 'text': 'e'})),
     )
-    # The session answered the message that joined the turn before.
-    assert rewind_point(ms, 6, {6: 'd'}, (), 8) == Rewind(ms[3].uuid, 2)
+    assert rewind_point(ms, 6, {6: 'd'}, (), 8) == ms[3].uuid
 
 
 def test_a_rewind_takes_no_tool_result_for_the_start_of_a_turn(
@@ -345,7 +344,7 @@ def test_a_rewind_takes_no_tool_result_for_the_start_of_a_turn(
         ('user', tool_result({'message': {'id': 2}})),
         ('assistant', said('w', *answer('W'))),
     )
-    assert rewind_point(ms, 5, {}, {'w'}, 4) == Rewind(ms[1].uuid, 1)
+    assert rewind_point(ms, 5, {}, {'w'}, 4) == ms[1].uuid
 
 
 def test_a_rewind_of_messages_that_no_turn_holds_keeps_the_context(turns: list):
@@ -368,7 +367,7 @@ def test_a_rewind_after_a_compaction_may_keep_only_its_summary(
         ('user', prompt(message={'id': 10, 'from': OWNER, 'text': 'x'})),
         ('assistant', answer('X')),
     )
-    assert rewind_point(ms, 10, {10: 'x'}, (), 10) == Rewind(ms[0].uuid, 9)
+    assert rewind_point(ms, 10, {10: 'x'}, (), 10) == ms[0].uuid
     with pytest.raises(ValueError, match='before its last compaction'):
         rewind_point(ms, 5, {}, (), 10)
 
@@ -386,4 +385,4 @@ def test_a_rewind_past_the_messages_that_a_summary_may_hold_fails(
     )
     with pytest.raises(ValueError, match='before its last compaction'):
         rewind_point(ms, 3, {}, (), 3)
-    assert rewind_point(ms, 4, {4: 'W'}, {'w'}, 3) == Rewind(ms[0].uuid, 3)
+    assert rewind_point(ms, 4, {4: 'W'}, {'w'}, 3) == ms[0].uuid

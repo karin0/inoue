@@ -118,23 +118,34 @@ class Told:
         return self.name or (None if (b := bots.get(self.by.bot)) is None else b.name)
 
     def markup(self) -> InlineKeyboardMarkup:
-        '''The buttons that show `USER_ID` the agent and its name under the text
+        '''The button that shows `USER_ID` the agent and its name under the text
         as the bot posts it, which `told` reads back.'''
         data = f'{AGENT_KEY}_{self.by.agent}@{self.by.bot}:{self.message_id}'
-        rows = [(InlineKeyboardButton(f'From agent {self.by.id}', callback_data=data),)]
-        if self.name is not None:
-            rows.append((disabled_button(self.name),))
-        return InlineKeyboardMarkup(rows)
+        return InlineKeyboardMarkup.from_button(
+            InlineKeyboardButton(signature(self.by.id, self.name), callback_data=data)
+        )
 
 
 def told(markup: InlineKeyboardMarkup) -> Told | None:
     match markup.inline_keyboard:
-        case ((InlineKeyboardButton(callback_data=str(data)),), *rest) if (
+        case ((InlineKeyboardButton(text=str(text), callback_data=str(data)),),) if (
             t := _TOLD.fullmatch(data.removeprefix(f'{AGENT_KEY}_'))
         ) is not None:
-            return Told(Remote(int(t[2]), t[1]), int(t[3]), rest[0][0].text if rest else None)
+            return Told(Remote(int(t[2]), t[1]), int(t[3]), signed_name(text))
         case _:
             return None
+
+
+def signature(id: str, name: str | None) -> str:
+    '''The text of the button that signs a message of the agent `id` named
+    `name`.'''
+    return id if name is None else f'{name} ({id})'
+
+
+def signed_name(text: str) -> str | None:
+    '''The name in `text`, the `signature` of an agent, whose id holds no space.'''
+    name, paren, rest = text.rpartition(' (')
+    return name if paren and rest.endswith(')') else None
 
 
 @dataclass(frozen=True, slots=True)

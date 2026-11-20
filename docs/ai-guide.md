@@ -41,16 +41,22 @@ first asks for it. That grant lasts until `USER_ID` revokes it with the button
 that replaces the first one or in `/grants`, or until the session ends with
 `/clear`.
 
-A channel lets `USER_ID` talk to several agents in one topic of the private
-chat, where `/join` adds an agent and `/leave` removes it. The topic must have no
-session, so a channel needs a topic where nobody has talked to Claude. Each
-message of `USER_ID` there costs a turn of every agent in the channel, unless it
-replies to the message of one agent. Each agent answers in its own topic, and
-Claude sends to the channel only through the send tool, so an agent that forgets
-to send leaves its answer in its topic alone. After `/discuss`, a message of an
-agent starts a turn of every other agent in the channel, so the agents talk to
-each other until the channel has used up its fixed number of such messages, which
-each message of `USER_ID` there restores.
+A channel lets `USER_ID` talk to several agents, of this bot and of the bots of
+`REMOTE_AGENT_BOTS`, in one topic of a supergroup or in a supergroup without
+topics, where the bots must be admins. `/join@<bot> <agent>` adds an agent of
+the bot `<bot>` and `/leave@<bot> <agent>` removes it. The topic must have no
+session and no AI mode, so a channel needs a topic where nobody has talked to
+Claude, and it stays a channel after its last agent leaves. Each message of
+`USER_ID` there costs a turn of every agent in the channel, unless it replies to
+the message of one agent. Each agent answers in its own topic of the private
+chat, and Claude sends to the channel only through the send tool, so an agent
+that forgets to send leaves its answer in its topic alone. After `/discuss`, a
+message of an agent starts a turn of every other agent in the channel, so the
+agents talk to each other until the channel has used up its fixed number of such
+messages, which each message of `USER_ID` there restores. The turns of a channel
+allow the shell, so the bots drop the messages of anyone else there, and those
+that `USER_ID` sends as an anonymous admin. Be aware that a member of the group
+reads what the agents post there, which may include the output of the shell.
 
 The agents of two bots reach each other when each bot lists the other in
 `REMOTE_AGENT_BOTS` and both hold the same `REMOTE_AGENT_KEY`, and when

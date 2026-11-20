@@ -570,8 +570,9 @@ async def test_a_silent_link_downloads_without_a_status(monkeypatch: pytest.Monk
 
 @pytest.fixture
 def channel(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    '''Makes every chat a channel, and returns the handler of its messages.'''
-    monkeypatch.setattr(handlers, 'is_channel', lambda _: True)
+    '''Makes every chat the channel `#1`, and returns the handler of its
+    messages.'''
+    monkeypatch.setattr(handlers, 'channel_of', lambda _: 1)
     monkeypatch.setattr(handlers, 'handle_channel', heard := AsyncMock())
     return heard
 
@@ -580,17 +581,19 @@ def channel(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 async def test_host_text_in_a_channel_goes_to_its_agents(claude: AsyncMock, channel: AsyncMock):
     rs = _private('what is this')
     await handle_msg(rs)
-    channel.assert_awaited_once_with(rs, rs.get_message(), 'what is this')
+    channel.assert_awaited_once_with(rs, rs.get_message(), 'what is this', 1)
     claude.assert_not_called()
 
 
 @pytest.mark.usefixtures('ai_mode')
-async def test_a_service_message_or_an_edit_in_a_channel_goes_to_no_agent(
+async def test_no_agent_takes_a_service_message_an_edit_or_another_bots_command_in_a_channel(
     claude: AsyncMock, channel: AsyncMock
 ):
     rs = _private('')
     rs.get_message().pinned_message = MagicMock(name='pinned')
     await handle_msg(rs)
+    # The command of another bot goes to its agents alone.
+    await handle_msg(_private('/join@other_bot claw'))
     with use_context(MagicMock(name='update'), None, HOST):
         await handle_msg(_private('what is this'))
     channel.assert_not_called()

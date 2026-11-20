@@ -22,7 +22,7 @@ from telethon.tl.types import InputPeerUser
 from bot import PhotoPayload, StickerPayload, VoicePayload, env, message_responder
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
-from inoue.ai import chat_tools, frames, history, packs, screenshot, tool_socket
+from inoue.ai import chat_tools, frames, history, packs, remote, screenshot, tool_socket
 from inoue.ai.agents import agent_id, agent_name, name_tool
 from inoue.ai.chat_tools import Ref
 from inoue.ai.known import Known, _messages
@@ -75,8 +75,6 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     with db.conn:
         db.conn.execute('DELETE FROM AiStickerNote;')
         db.conn.execute('DELETE FROM AiSession;')
-        db.conn.execute('DELETE FROM AiChannel;')
-        db.conn.execute('DELETE FROM AiMember;')
 
 
 def message(
@@ -361,6 +359,9 @@ async def test_a_message_of_the_bot_carries_the_name_of_the_agent_that_wrote_it(
         message(3, 'forwarded', sender=BOT, thread=3, forward_origin=origin),
         message(4, 'asked', thread=3),
     )
+    # The button shows the name beside the id, or the id alone.
+    assert history.agent_markup(5).inline_keyboard[0][0].text == 'Paw\u200b (paw)'
+    assert history.agent_markup(4).inline_keyboard[0][0].text == 'topic-4'
     assert [cast('dict', e['from'])['name'] for e in await read({}, thread=3)] == [
         'The Claw',
         'Paw',
@@ -422,28 +423,80 @@ async def test_missed_keeps_the_latest_messages_of_the_topic_between_the_ids():
     assert not more
 
 
+GROUP = -1005
+
+
+def in_group(
+    id: int,
+    text: str | None = None,
+    *,
+    thread: int,
+    sender: dict[str, object] = OWNER,
+    **extra: object,
+) -> dict[str, object]:
+    '''A message of the topic `thread` of the supergroup `GROUP`.'''
+    chat = {'id': GROUP, 'type': 'supergroup', 'title': 'G', 'is_forum': True}
+    return message(id, text, sender=sender, thread=thread) | extra | {'chat': chat}
+
+
 async def test_the_record_of_an_agent_reads_its_channels_with_their_ids():
-    db.join_ai_channel(20, 10)
-    db.join_ai_channel(30, 11)
+    assert db.join_ai_channel(GROUP, 20, 10) == (1, True)
+    assert db.join_ai_channel(GROUP, 30, 11) == (2, True)
     receive(
         message(1, 'a', thread=10),
-        message(2, 'b', thread=20),
-        message(3, 'c', thread=30),
-        message(4, 'd', thread=10),
-        message(5, 'e', thread=20),
+        in_group(1, 'b', thread=20),
+        in_group(2, 'c', thread=30),
+        message(2, 'd', thread=10),
+        in_group(3, 'e', thread=20),
+        # The record keeps no other topic of the group, and no service message
+        # of a channel.
+        in_group(4, 'f', thread=40),
+        in_group(5, thread=20, new_chat_members=[BOT]),
     )
     missed, _ = await history.Record(USER_ID, 10, None, agent_tools).missed(Ref(1), Ref(5))
-    assert [(m['id'], m.get('channel')) for m in missed] == [(2, '#20'), (4, None)]
+    assert [(m['id'], m.get('channel')) for m in missed] == [(2, '#1'), (4, None)]
     listed = await read({}, thread=10)
     assert [(m['id'], m.get('channel')) for m in listed] == [
         (1, None),
-        (2, '#20'),
+        (2, '#1'),
         (4, None),
-        (5, '#20'),
+        (5, '#1'),
     ]
     assert [m['id'] for m in await read({'query': 'b'}, thread=10)] == [2]
-    [one] = await read({'message_id': 3}, thread=10)
-    assert one['channel'] == '#30'
+    # The agent reads a channel of another agent only through its tools.
+    with pytest.raises(ValueError, match=r'No message 3\.'):
+        await read({'message_id': 3}, thread=10)
+    [one] = await read({'message_id': 3}, thread=11)
+    assert one['channel'] == '#2'
+    assert db.conn.execute('SELECT COUNT(*) FROM Message;').fetchone() == (5,)
+
+
+@pytest.mark.parametrize(
+    ('data', 'text', 'person'),
+    [
+        ('agent_4_a', 'Ann (a)', {'name': 'Ann', 'agent': 'a@other_bot'}),
+        # A name that is no name falls back to the name of the bot.
+        ('agent_4_a', f'{"n" * 65} (a)', {'name': 'Other', 'agent': 'a@other_bot'}),
+        ('agent_4_a', 'a', {'name': 'Other', 'agent': 'a@other_bot'}),
+        ('agent_4', 'a', None),
+        ('other', 'a', None),
+    ],
+)
+async def test_a_message_of_another_bot_in_a_channel_names_the_agent_of_its_button(
+    monkeypatch: pytest.MonkeyPatch, data: str, text: str, person: dict[str, str] | None
+):
+    monkeypatch.setitem(remote.bots, 99, remote.Bot(99, 'other_bot', 'Other'))
+    db.join_ai_channel(GROUP, 20, 10)
+    other = {'id': 99, 'is_bot': True, 'first_name': 'Other', 'username': 'other_bot'}
+    button = {'text': text, 'callback_data': data}
+    receive(
+        in_group(1, 'hi', thread=20, sender=other, reply_markup={'inline_keyboard': [[button]]})
+    )
+    [entry] = await read({}, thread=10)
+    if person is None:
+        assert (entry['from'], entry['text']) == ({'name': 'Other', 'username': 'other_bot'}, 'hi')
+    else:
+        assert (entry['from'], entry['note']) == (person, 'hi')
 
 
 @pytest.fixture

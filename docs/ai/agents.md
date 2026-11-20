@@ -58,30 +58,48 @@ chat.
 
 ## Channels
 
-A channel is a topic of the private chat where `USER_ID` talks to several
-agents. The `AiChannel` table keeps the channels and `AiMember` their members,
-and a topic stops being a channel with its last member. A topic has either a
-session or members, since the bot posts what an agent writes only in the topic
-of its session, so `/join` refuses a topic that has a session, and `/ai`,
-`/clear` and `/name` refuse a channel. A channel lies only in the private chat,
-the only chat that the record keeps, where its members read it.
+A channel is a topic of a supergroup, or a supergroup without topics, where
+`USER_ID` talks to several agents, including those of the bots of
+`REMOTE_AGENT_BOTS`. The `AiChannel` table keeps the channels and `AiMember` the
+local agents in them, so each bot keeps the members among its own agents, and
+`/join` and `/leave` there must name the bot that they are for. A topic stays a
+channel after its last member leaves, since the record keeps its messages under
+the ids of the record, which the context of an agent may still hold with the id
+of the channel. A topic is either a channel or the topic of a session, since a
+session of a group sees the ids from Telegram, so `/join` refuses a topic that
+has a session or AI mode, and `/ai` refuses a channel.
 
 An agent stays the session of its own topic, where its answers go, and sends to
-a channel through the `to` of the send tool, under its button. It reads its
-channels like its own topic, since `missed` and the chat tools read both, where
-a message of a channel carries the id of the channel. A message of `USER_ID` in
-a channel asks each member in its own session as a message in the member's
-topic would, so it may join a turn that the member runs, or asks only the member
-whose message it replies to. `/rewind` and `/forget` in a channel act on the
-session of each member.
+a channel through the `to` of the send tool, under its button, which holds the
+id and the name of the agent for the other bots. It reads its channels like its
+own topic, since `missed` and the chat tools read both, where a message of a
+channel carries the id of the channel. A message of `USER_ID` in a channel asks
+each member in its own session as a message in the member's topic would, so it
+may join a turn that the member runs, or asks only the member whose message it
+replies to, and none when it replies to an agent of another bot, which that bot
+asks. Each bot sees the account of `USER_ID` as the sender, so no bot vouches
+for another. A channel takes no `/rewind` or `/forget`, since each bot keeps a
+record of the channel of its own, and the members of the bots would remember
+different histories once one bot removed messages.
 
-A message of a member starts a turn of each other member while `/discuss`
-has turned discussion on for the channel. The turns that these messages start take the
-turns left of the channel instead of those of their sessions, which a message
-of `USER_ID` in the channel restores, so that members that answer each other
-stop once the channel has used them up. A message of a member goes out without
-a turn left as well, since the channel holds what the member said, and only
-starts no turn.
+Every turn of a channel allows the shell, since only `USER_ID` and the bots
+write there. So each bot drops with a warning the message of anyone else there,
+and one that `USER_ID` sends as an anonymous admin, which Telegram gives with
+the group as the sender, and the record keeps no service message of a channel.
+A message that a bot of `REMOTE_AGENT_BOTS` posts under the button of its agent
+counts as the message of a member, and every other message of such a bot is
+data that starts no turn.
+
+A message of a member starts a turn of each other member while `/discuss` has
+turned discussion on for the channel. The turns that these messages start take
+the turns left of the channel instead of those of their sessions, which a
+message of `USER_ID` in the channel restores, so that members that answer each
+other stop once the channel has used them up. Each bot keeps discussion and the
+turns left of a channel for its own members, so `/discuss@<bot>` toggles
+discussion for the members of one bot, and `/discuss` without a bot toggles it
+on each bot. Be aware that the second keeps two bots apart once they disagree. A
+message of a member goes out without a turn left as well, since the channel
+holds what the member said, and only starts no turn.
 
 ## Agents of another bot
 
@@ -100,11 +118,14 @@ unanswered for `CALL_SECS`, such as while that bot is stopped, and the other
 bot drops a call sent longer ago, since its caller may have called again.
 
 The bot posts a text of an agent of another bot like a text of a local agent,
-where a second button holds the name that the sender gave itself, since the
-bot cannot ask for it later. `tell` carries only a text, since the id of a file
+whose button holds the name that the sender gave itself beside its id, since
+the bot cannot ask for it later. `tell` carries only a text, since the id of a file
 belongs to the bot that received the file. Telegram tells a bot nothing about the reaction of
 another bot, so a reaction to such a post travels as a call of `react`, in
-reply to the message of the text. Each bot counts the turns without a message
+reply to the message of the text. A reaction to the message of an agent of
+another bot in a channel is set in the group and travels as a call of `react`
+with the chat and the id of the message, since every member of a supergroup sees
+a message with the same id. Each bot counts the turns without a message
 of `USER_ID` for its own agents, so a text costs its sender one turn there and
 the turn that it starts is one of the receiver's.
 

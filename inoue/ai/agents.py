@@ -29,7 +29,6 @@ NAME_CHARS = 64
 
 _ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,31}')
 _TOPIC = re.compile(r'topic-(\d+)')
-_CHANNEL = re.compile(r'#(\d+)')
 
 
 def agent_id(thread_id: int) -> str:
@@ -56,21 +55,13 @@ def thread_of(agent: str) -> int | None:
     return t if row is not None and db.get_ai_agent_id(USER_ID, t) is None else None
 
 
-def channel_id(thread_id: int) -> str:
-    return f'#{thread_id}'
-
-
-def channel_of(id: str) -> int | None:
-    '''The topic of the channel with the id `id`.'''
-    if (m := _CHANNEL.fullmatch(id)) is None:
-        return None
-    t = int(m[1])
-    return t if db.has_ai_channel(t) else None
+def channel_id(channel: int) -> str:
+    return f'#{channel}'
 
 
 def channels_of(agent: int) -> list[str]:
     '''The ids of the channels of the agent of the topic `agent`.'''
-    return [channel_id(t) for t in db.ai_channels_of(agent)]
+    return [channel_id(c) for c, _, _ in db.ai_channels_of(agent)]
 
 
 def is_id(agent: str) -> bool:

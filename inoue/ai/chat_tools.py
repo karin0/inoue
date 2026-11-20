@@ -84,8 +84,8 @@ MESSAGE_MEDIA = 'a message or of its link preview by `message_id`'
 MEDIA_DESCRIPTION = media_description(MESSAGE_MEDIA)
 
 # The id of a message as a session sees it: the `id` of the record for a message
-# of the private chat of `USER_ID`, and the id from Telegram for one of another
-# chat.
+# of a topic that the record keeps, the private chat of `USER_ID` or a channel,
+# and the id from Telegram for one of another topic.
 Ref = NewType('Ref', int)
 
 type ToolResult = dict[str, Any]

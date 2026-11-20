@@ -251,28 +251,18 @@ def _messages(o: object) -> Iterator[tuple[int, object, object, object]]:
             yield from _messages(v)
 
 
-@dataclass(frozen=True, slots=True)
-class Rewind:
-    '''The point of a transcript that a session rewinds to.'''
-
-    # The last entry that the context keeps.
-    entry: str
-    # The latest message that the turns before `entry` answered.
-    answered: int | None
-
-
 def rewind_point(
     entries: Sequence[SessionMessage],
     first: int,
     gone: Mapping[int, object],
     answers: Collection[str],
     answered: int | None,
-) -> Rewind | None:
-    '''The point right before the earliest turn of `entries` that holds one of
-    the messages from `first` on, or None when no turn holds one. A turn holds a
-    message as its prompt, as one that joined it, as one of `gone` that it gives
-    in full with the text there, or as an answer of a message of Claude whose
-    id from the API is in `answers`.
+) -> str | None:
+    '''The last entry that the context keeps once it loses the earliest turn of
+    `entries` that holds one of the messages from `first` on, or None when no
+    turn holds one. A turn holds a message as its prompt, as one that joined
+    it, as one of `gone` that it gives in full with the text there, or as an
+    answer of a message of Claude whose id from the API is in `answers`.
     `answered` is the latest message that the session answered.
 
     The transcript keeps no turn from before the last compaction, whose summary
@@ -314,14 +304,7 @@ def rewind_point(
     start = next((i for i, _ in reversed(turns) if i <= hit), 0)
     if start == 0:
         raise ValueError(f'The context holds nothing before message {first}.')
-    if kept := [id for i, id in (*turns, *joined) if i < start and id is not None]:
-        latest = max(kept)
-    elif not compacted:
-        latest = None
-    else:
-        # The summary holds the messages before the first turn after it.
-        latest = prompts[0] - 1 if prompts else answered
-    return Rewind(entries[start - 1].uuid, latest)
+    return entries[start - 1].uuid
 
 
 def _after(answered: int | None) -> float:

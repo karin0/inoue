@@ -9,7 +9,7 @@ from inoue.log import log
 from . import pages, remote, widgets
 from .agents import agent_id
 from .chat_tools import Ref, ToolResult, error
-from .history import link, recorded
+from .history import link, recorded, sees
 from .pages import Source
 from .remote import Wake
 
@@ -35,7 +35,7 @@ class RequestArgs(TypedDict):
 def _target(message_id: Ref, thread_id: int) -> Source | Ref | None:
     '''The page that a message links for the agent of the topic, or the
     widget of the message.'''
-    if (m := recorded(message_id)) is None:
+    if (m := recorded(message_id)) is None or not sees(thread_id, m):
         return None
     if 'widget' in m.api_kwargs:
         return message_id

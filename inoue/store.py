@@ -156,21 +156,26 @@ class DataStore:
 
                 CREATE INDEX IF NOT EXISTS AiAnswer_api ON AiAnswer (chat_id, api_id);
 
-                -- Each row is a channel, a topic of the private chat of
-                -- `USER_ID` while `AiMember` holds a member of it, where a message
-                -- of a member starts a turn of every other member while
-                -- `discussion` is on.
+                -- Each row is a channel, a topic of a supergroup or a supergroup
+                -- without topics, while `AiMember` holds a member of it, where a
+                -- message of a member starts a turn of every other member while
+                -- `discussion` is on. A row stays after its last member leaves,
+                -- since the record keeps the messages of the topic under its own
+                -- ids, which the context of an agent may hold with the `id`.
                 CREATE TABLE IF NOT EXISTS AiChannel (
-                    thread_id INTEGER PRIMARY KEY NOT NULL,
-                    discussion INTEGER NOT NULL DEFAULT 0
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    chat_id    INTEGER NOT NULL,
+                    thread_id  INTEGER NOT NULL,
+                    discussion INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (chat_id, thread_id)
                 );
 
                 -- Each row is the agent of the topic `agent` of the private
-                -- chat of `USER_ID` as a member of the channel `thread_id`.
+                -- chat of `USER_ID` as a member of the channel `channel`.
                 CREATE TABLE IF NOT EXISTS AiMember (
-                    thread_id INTEGER NOT NULL,
-                    agent     INTEGER NOT NULL,
-                    PRIMARY KEY (thread_id, agent)
+                    channel INTEGER NOT NULL,
+                    agent   INTEGER NOT NULL,
+                    PRIMARY KEY (channel, agent)
                 );
 
                 CREATE TABLE IF NOT EXISTS AiPage (
@@ -402,15 +407,13 @@ class DataStore:
                 (message_id, chat_id, thread_id),
             )
 
-    def rewind_ai_session(
-        self, chat_id: int, thread_id: int, old: str, new: str, last_message_id: int | None
-    ):
+    def rewind_ai_session(self, chat_id: int, thread_id: int, old: str, new: str):
         '''Moves the topic from the session `old` to `new`, unless it left `old`.'''
         with self.conn:
             self.conn.execute(
-                '''UPDATE AiSession SET session_id = ?, last_message_id = ?
+                '''UPDATE AiSession SET session_id = ?
                    WHERE chat_id = ? AND thread_id = ? AND session_id = ?;''',
-                (new, last_message_id, chat_id, thread_id, old),
+                (new, chat_id, thread_id, old),
             )
 
     def set_ai_idle(self, chat_id: int, thread_id: int, idle: tuple[int, bool] | None):
@@ -801,65 +804,77 @@ class DataStore:
         )
         return cursor.fetchone()
 
-    def has_ai_channel(self, thread_id: int) -> bool:
-        cursor = self.conn.execute('SELECT 1 FROM AiChannel WHERE thread_id = ?;', (thread_id,))
-        return cursor.fetchone() is not None
-
-    def ai_discussion(self, thread_id: int) -> bool:
+    def ai_channel(self, chat_id: int, thread_id: int) -> int | None:
+        '''The id of the channel of the topic.'''
         cursor = self.conn.execute(
-            'SELECT discussion FROM AiChannel WHERE thread_id = ?;', (thread_id,)
+            'SELECT id FROM AiChannel WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
         )
+        return None if (row := cursor.fetchone()) is None else row[0]
+
+    def ai_channel_place(self, channel: int) -> tuple[int, int] | None:
+        '''The chat and the topic of the channel.'''
+        cursor = self.conn.execute(
+            'SELECT chat_id, thread_id FROM AiChannel WHERE id = ?;', (channel,)
+        )
+        return cursor.fetchone()
+
+    def ai_discussion(self, channel: int) -> bool:
+        cursor = self.conn.execute('SELECT discussion FROM AiChannel WHERE id = ?;', (channel,))
         return (row := cursor.fetchone()) is not None and bool(row[0])
 
-    def toggle_ai_discussion(self, thread_id: int) -> bool | None:
-        '''Whether discussion is on in the channel after the toggle, or None
-        when the topic is no channel.'''
+    def toggle_ai_discussion(self, chat_id: int, thread_id: int) -> tuple[int, bool] | None:
+        '''The id of the channel of the topic and whether discussion is on there
+        after the toggle, or None when the topic is no channel.'''
         with self.conn:
             cursor = self.conn.execute(
-                'UPDATE AiChannel SET discussion = NOT discussion WHERE thread_id = ? '
-                'RETURNING discussion;',
-                (thread_id,),
+                '''UPDATE AiChannel SET discussion = NOT discussion
+                   WHERE chat_id = ? AND thread_id = ? RETURNING id, discussion;''',
+                (chat_id, thread_id),
             )
-            return None if (row := cursor.fetchone()) is None else bool(row[0])
+            return None if (row := cursor.fetchone()) is None else (row[0], bool(row[1]))
 
-    def ai_channel_members(self, thread_id: int) -> list[int]:
+    def ai_channel_members(self, channel: int) -> list[int]:
         cursor = self.conn.execute(
-            'SELECT agent FROM AiMember WHERE thread_id = ? ORDER BY agent;', (thread_id,)
+            'SELECT agent FROM AiMember WHERE channel = ? ORDER BY agent;', (channel,)
         )
         return [agent for (agent,) in cursor]
 
-    def ai_channels_of(self, agent: int) -> list[int]:
+    def ai_channels_of(self, agent: int) -> list[tuple[int, int, int]]:
+        '''The id, the chat and the topic of each channel of the agent.'''
         cursor = self.conn.execute(
-            'SELECT thread_id FROM AiMember WHERE agent = ? ORDER BY thread_id;', (agent,)
+            '''SELECT c.id, c.chat_id, c.thread_id
+               FROM AiMember m JOIN AiChannel c ON c.id = m.channel
+               WHERE m.agent = ? ORDER BY c.id;''',
+            (agent,),
         )
-        return [thread_id for (thread_id,) in cursor]
+        return cursor.fetchall()
 
-    def join_ai_channel(self, thread_id: int, agent: int) -> bool:
-        '''Adds the agent to the channel, which the topic becomes unless it is
-        one already. Returns whether the agent was no member.'''
+    def join_ai_channel(self, chat_id: int, thread_id: int, agent: int) -> tuple[int, bool]:
+        '''Adds the agent to the channel of the topic, which the topic becomes
+        unless it is one already. Returns the id of the channel and whether the
+        agent was no member.'''
         with self.conn:
-            self.conn.execute(
-                'INSERT OR IGNORE INTO AiChannel (thread_id) VALUES (?);', (thread_id,)
-            )
+            # An insert that the unique key ignores would take an `id` too.
+            if (channel := self.ai_channel(chat_id, thread_id)) is None:
+                (channel,) = self.conn.execute(
+                    'INSERT INTO AiChannel (chat_id, thread_id) VALUES (?, ?) RETURNING id;',
+                    (chat_id, thread_id),
+                ).fetchone()
             r = self.conn.execute(
-                'INSERT OR IGNORE INTO AiMember (thread_id, agent) VALUES (?, ?);',
-                (thread_id, agent),
+                'INSERT OR IGNORE INTO AiMember (channel, agent) VALUES (?, ?);', (channel, agent)
             )
-            return r.rowcount > 0
+            return channel, r.rowcount > 0
 
-    def leave_ai_channel(self, thread_id: int, agent: int) -> bool:
-        '''Removes the agent from the channel, which stops being one once it has
-        no member. Returns whether the agent was a member.'''
+    def leave_ai_channel(self, chat_id: int, thread_id: int, agent: int) -> int | None:
+        '''Removes the agent from the channel of the topic. Returns the id of the
+        channel, or None when the agent was no member.'''
+        if (channel := self.ai_channel(chat_id, thread_id)) is None:
+            return None
         with self.conn:
             r = self.conn.execute(
-                'DELETE FROM AiMember WHERE thread_id = ? AND agent = ?;', (thread_id, agent)
+                'DELETE FROM AiMember WHERE channel = ? AND agent = ?;', (channel, agent)
             )
-            self.conn.execute(
-                'DELETE FROM AiChannel WHERE thread_id = ? AND NOT EXISTS '
-                '(SELECT 1 FROM AiMember WHERE thread_id = ?);',
-                (thread_id, thread_id),
-            )
-            return r.rowcount > 0
+        return channel if r.rowcount else None
 
     def messages_from(self, chat_id: int, thread_id: int, first: int) -> list[tuple[int, str]]:
         '''The `id` and the data of each message of the topic from the message
@@ -888,8 +903,7 @@ class DataStore:
 
     def find_messages(
         self,
-        chat_id: int,
-        threads: Collection[int],
+        places: Collection[tuple[int, int]],
         *,
         after: int = 0,
         before: int | None = None,
@@ -898,13 +912,13 @@ class DataStore:
         sender_id: int | None = None,
     ) -> list[tuple[int, str]]:
         '''The `id` and the data of each of the latest `limit` messages of the
-        topics `threads` between the two ids, whose text, caption or rich message
-        contains `query`, ignoring the case of ASCII letters, and whose sender is
-        `sender_id`, newest first.'''
+        topics `places`, each a chat and a topic, between the two ids, whose
+        text, caption or rich message contains `query`, ignoring the case of
+        ASCII letters, and whose sender is `sender_id`, newest first.'''
         cursor = self.conn.execute(
             '''SELECT id, data FROM Message
-               WHERE chat_id = :chat
-               AND thread_id IN (SELECT value FROM json_each(:threads))
+               WHERE (chat_id, thread_id) IN
+                   (SELECT value ->> 0, value ->> 1 FROM json_each(:places))
                AND id > :after
                AND (:before IS NULL OR id < :before)
                AND (:query IS NULL OR instr(
@@ -919,8 +933,7 @@ class DataStore:
                AND (:sender IS NULL OR data ->> '$.from.id' = :sender)
                ORDER BY id DESC LIMIT :limit;''',
             {
-                'chat': chat_id,
-                'threads': json.dumps(list(threads)),
+                'places': json.dumps(list(places)),
                 'after': after,
                 'before': before,
                 'query': query,

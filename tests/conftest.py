@@ -40,14 +40,16 @@ def _runtime():
 
 @pytest.fixture(autouse=True)
 def _record():
-    '''Empties the record after each test, whose next one numbers its messages
-    from 1 again.'''
+    '''Empties the record and the channels after each test, whose next one
+    numbers its messages and its channels from 1 again.'''
     yield
     from inoue.db import db
 
     with db.conn:
         db.conn.execute('DELETE FROM Message;')
-        db.conn.execute("DELETE FROM sqlite_sequence WHERE name = 'Message';")
+        db.conn.execute('DELETE FROM AiChannel;')
+        db.conn.execute('DELETE FROM AiMember;')
+        db.conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('Message', 'AiChannel');")
 
 
 @pytest.hookimpl(tryfirst=True)

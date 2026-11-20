@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, NotRequired, TypedDict, TypeGuard, cast
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -74,8 +74,6 @@ from .agents import (
     agent_of,
     agents_tool,
     channel_id,
-    channel_of,
-    channels_of,
     is_id,
     is_name,
     listed,
@@ -83,7 +81,7 @@ from .agents import (
     thread_of,
     valid,
 )
-from .channels import is_channel
+from .channels import channel_of
 from .chat_tools import (
     IMAGE_LIMIT,
     MISSED_LIMIT,
@@ -107,17 +105,18 @@ from .history import (
     describe,
     entry,
     link,
+    located,
     packs_of,
     recorded,
+    recorded_at,
     ref,
     ref_at,
     reply,
     since,
-    telegram_id,
     text_of,
     thread,
 )
-from .known import MARKDOWN, Known, Marked, Rewind, marked, read, rewind_point
+from .known import MARKDOWN, Known, Marked, marked, read, rewind_point
 from .mtproto import mtproto, page
 from .notify import Agent
 from .packs import stickers_tool
@@ -581,7 +580,7 @@ class Outbox:
         self.answers: Ref | None
         self.to: int | None
         if isinstance(answers, Origin):
-            self.answers = ref_at(chat_id, answers.message_id)
+            self.answers = ref_at(chat_id, thread_id, answers.message_id)
             self.to = answers.message_id
         else:
             self.answers = answers
@@ -589,7 +588,11 @@ class Outbox:
         self.sent = False
 
     def _telegram(self, id: Ref | None) -> int | None:
-        return None if id is None else telegram_id(self.chat_id, id)
+        '''The id from Telegram of the message `id` of this chat.'''
+        if id is None or (at := located(self.chat_id, self._thread_id, id)) is None:
+            return None
+        chat_id, message_id = at
+        return message_id if chat_id == self.chat_id else None
 
     async def post(self, answer: Marked, api_id: str | None):
         '''Sends `answer` as a reply to the message that it quotes or to the one
@@ -739,10 +742,10 @@ class Outbox:
 
     async def react(self, message_id: Ref, emoji: str | None):
         '''Reacts to the message `message_id` with `emoji`, or takes the reaction
-        away without it.'''
-        if (id := self._telegram(message_id)) is None:
-            raise ValueError(f'No message {message_id} in this chat.')
-        await bot.set_message_reaction(self.chat_id, id, emoji)
+        away without it, in this chat or in a channel of its agent.'''
+        if (at := located(self.chat_id, self._thread_id, message_id)) is None:
+            raise ValueError(f'No message {message_id}.')
+        await bot.set_message_reaction(*at, emoji)
         self.sent = True
 
 
@@ -1321,15 +1324,18 @@ class Session:
     async def rewind(self, first: Ref, gone: Sequence[tuple[Ref, Message]]):
         '''Removes from the context the turns from the earliest one that holds one
         of `gone`, the messages from `first` on, by moving the session to a copy of
-        its transcript that ends before that turn. The transcript stays.'''
+        its transcript that ends before that turn. The transcript stays, and so
+        does the latest message that the session has seen, since the messages
+        of its channels that arrived after that turn would come back as missed
+        otherwise.'''
         async with self._lock:
-            if (point := await self._rewind_point(first, gone)) is None:
+            if (entry := await self._rewind_point(first, gone)) is None:
                 return
             await self._disconnect()
-            fork = await asyncio.to_thread(fork_session, self._id, self._cwd, point.entry)
-            log.info('ai: %s: rewound to %s in %s', self._id, point.entry, fork.session_id)
+            fork = await asyncio.to_thread(fork_session, self._id, self._cwd, entry)
+            log.info('ai: %s: rewound to %s in %s', self._id, entry, fork.session_id)
             # `/clear` may have cleared the row meanwhile.
-            db.rewind_ai_session(*self._key, self._id, fork.session_id, point.answered)
+            db.rewind_ai_session(*self._key, self._id, fork.session_id)
             self._id = self._resume = fork.session_id
             self._reading = create_task(self._read_tokens(fork.session_id, self._cwd))
             self._options = self._configure(fork.session_id)
@@ -1341,7 +1347,7 @@ class Session:
             if await self._rewind_point(first, gone) is not None:
                 raise ValueError('The context holds some of them, which /rewind removes.')
 
-    async def _rewind_point(self, first: Ref, gone: Sequence[tuple[Ref, Message]]) -> Rewind | None:
+    async def _rewind_point(self, first: Ref, gone: Sequence[tuple[Ref, Message]]) -> str | None:
         texts: dict[int, str | None] = {id: text_of(m) for id, m in gone}
         answers = {
             api_id
@@ -1384,11 +1390,10 @@ class Session:
             prompt: Fields = {'message': {'id': message_id}, 'date': stamp(datetime.now())}
         else:
             prompt = {'message': await entry(m), 'date': stamp(m.date)}
-            if (t := thread(m)) != self._key[1]:
-                channel = t
+            channel = db.ai_channel(m.chat_id, thread(m))
         # A reply goes to this topic, so it quotes no message of a channel.
         reply = Reply(*self._key, message_id if channel is None else None)
-        shell = _allows_shell(USER_ID, marked=False)
+        shell = _allows_shell(*self._key, marked=False)
         await self.ask(prompt, (message_id,), reply, shell=shell, attended=False, channel=channel)
 
     async def notify(self, message_id: Ref, text: str):
@@ -1406,7 +1411,7 @@ class Session:
             if m is None
             else (await self.known()).fold(await entry(m)),
         }
-        answers = message_id if m is not None and thread(m) == self._key[1] else None
+        answers = message_id if m is not None and (m.chat_id, thread(m)) == self._key else None
         await self._unattended(client, fields, answers, source=message_id)
 
     async def page_turn(self, text: str, source: pages.Source):
@@ -1426,17 +1431,17 @@ class Session:
     async def _reaction(self, client: ClaudeSDKClient, task: Task):
         '''Runs a turn about the reaction of `task`, which replies to its message
         when it lies in this topic.'''
-        if (peer := task.peer) is not None:
+        if (peer := task.peer) is not None and peer.text is not None:
             return await self._unattended(
                 client,
                 {
                     'event': 'reaction',
                     'reaction': task.note.split(),
-                    'message': {'note': visible(peer.text or '')},
+                    'message': {'note': visible(peer.text)},
                     'agent': _source(task),
                 },
             )
-        # Every reaction without a peer is to a message of the record.
+        # Every other reaction is to a message of the record.
         message_id = cast('Ref', task.message_id)
         m = recorded(message_id)
         fields: Fields = {
@@ -1446,7 +1451,7 @@ class Session:
             if m is None
             else (await self.known()).fold(await entry(m)),
         }
-        answers = message_id if m is not None and thread(m) == self._key[1] else None
+        answers = message_id if m is not None and (m.chat_id, thread(m)) == self._key else None
         if task.source == task.thread_id:
             await self._unattended(client, fields, answers, attended=True)
         else:
@@ -1718,13 +1723,18 @@ class Session:
         call = self._current()
         message_id = call.out.target(message_id)
         m = recorded(message_id) if self._key[0] == USER_ID else None
-        match None if m is None else author(m):
-            case int(agent) if agent != self._key[1] and _is_agent(agent):
-                writer = agent
-            case Told() as writer:
-                pass
-            case _:
-                writer = None
+        writer: int | Told | tuple[Remote, Fields] | None = None
+        if m is not None:
+            match author(m):
+                case int(agent) if agent != self._key[1] and _is_agent(agent):
+                    writer = agent
+                case Told() as writer:
+                    pass
+                case Remote() as far:
+                    # Every member of a group sees a message with the same id.
+                    writer = far, {'chat': m.chat_id, 'id': m.message_id}
+                case _:
+                    pass
         counts = writer is not None and emoji is not None and not call.attended
         if counts and not self._left_of(call):
             raise ValueError('No unattended turn is left.')
@@ -1741,6 +1751,13 @@ class Session:
                     'react',
                     {'emoji': emoji},
                     writer.message_id,
+                )
+            case (far, message):
+                await remote.call(
+                    far.bot,
+                    agent_id(self._key[1]),
+                    'react',
+                    {'emoji': emoji, 'message': message},
                 )
             case None:
                 return
@@ -1760,8 +1777,7 @@ class Session:
     def _take(self, call: _Call):
         if call.channel is None:
             return self._spend()
-        _channel_left[call.channel] = left = self._left_of(call) - 1
-        _warn_low(channel_id(call.channel), left)
+        _take_channel(call.channel)
 
     def _spend(self):
         '''Takes one of the turns without a message of `USER_ID` of the session.'''
@@ -1801,9 +1817,11 @@ class Session:
         await self._reached(SEND_TOOL, args)
         call = self._current()
         if to.startswith('#'):
-            if (channel := channel_of(to)) is None or to not in channels_of(self._key[1]):
+            channels = {channel_id(c[0]): c for c in db.ai_channels_of(self._key[1])}
+            if (found := channels.get(to)) is None:
                 raise ValueError(f'You are in no channel {to}.')
-            m = await self._post_signed(channel, media, text)
+            channel, chat_id, thread_id = found
+            m = await self._post_signed(chat_id, thread_id, media, text)
             if not call.attended:
                 if not self._left_of(call):
                     return m
@@ -1830,30 +1848,33 @@ class Session:
                 raise ValueError(f'No agent {to}.')
             if thread_id == self._key[1]:
                 raise ValueError(f'You are agent {to}.')
-            m = await self._post_signed(thread_id, media, text)
+            m = await self._post_signed(USER_ID, thread_id, media, text)
             _waits(thread_id, '', self._key[1], _ref(m), unattended=unattended)
         if unattended:
             self._take(call)
         return m
 
     async def _post_signed(
-        self, thread_id: int, media: MediaPayload | DiceEmoji | None, text: str | None
+        self,
+        chat_id: int,
+        thread_id: int,
+        media: MediaPayload | DiceEmoji | None,
+        text: str | None,
     ) -> Message:
         '''Posts `media` with the caption `text`, the dice of the emoji `media`,
-        or `text` alone in the topic of the private chat under the button of
-        this agent.'''
+        or `text` alone in the topic under the button of this agent.'''
         markup = agent_markup(self._key[1])
         if isinstance(media, DiceEmoji):
             return await bot.send_dice(
-                USER_ID, emoji=media, message_thread_id=thread_id or None, reply_markup=markup
+                chat_id, emoji=media, message_thread_id=thread_id or None, reply_markup=markup
             )
         if media is not None:
             return await media.send(
-                USER_ID, caption=text, message_thread_id=thread_id or None, reply_markup=markup
+                chat_id, caption=text, message_thread_id=thread_id or None, reply_markup=markup
             )
         assert text is not None
         return await bot.send_message(
-            USER_ID, text, message_thread_id=thread_id or None, reply_markup=markup
+            chat_id, text, message_thread_id=thread_id or None, reply_markup=markup
         )
 
     def tasks(self) -> list[Task]:
@@ -2141,9 +2162,15 @@ sessions: dict[Key, Session] = {}
 # The timer of each task whose turn has not started, by its id.
 _timers: dict[int, asyncio.TimerHandle] = {}
 
-# The messages of agents in each channel, by its topic, that may still start
+# The messages of agents in each channel, by its id, that may still start
 # turns after the latest message of `USER_ID` there.
 _channel_left: dict[int, int] = {}
+
+
+def _take_channel(channel: int):
+    '''Takes one of the turns left of the channel.'''
+    _channel_left[channel] = left = _channel_left.get(channel, UNATTENDED_TURNS) - 1
+    _warn_low(channel_id(channel), left)
 
 
 def _tasks() -> list[Task]:
@@ -2218,17 +2245,19 @@ def _waits(
 
 
 def handle_reaction(r: MessageReactionUpdated):
-    '''Passes the reaction of `USER_ID` to a message of its private chat with
-    the bot to the agent that wrote the message, or to the agent of its topic.'''
+    '''Passes the reaction of `USER_ID` to a message of the record to the local
+    agent that wrote the message, or to the agent of its topic.'''
+    # A reaction carries no topic, so a visitor's reaction in a channel gets here.
     if (
         CWD is None
-        or r.chat.id != USER_ID
-        or (id := ref_at(r.chat.id, r.message_id)) is None
-        or (m := recorded(id)) is None
+        or r.user is None
+        or r.user.id != USER_ID
+        or (found := recorded_at(r.chat.id, r.message_id)) is None
     ):
         return
+    id, m = found
     if not isinstance(agent := author(m), int):
-        agent = thread(m)
+        agent = agent_of(m.chat_id, thread(m))
     emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
     if emoji and _is_agent(agent):
         _waits(agent, emoji, agent, id, unattended=False)
@@ -2312,8 +2341,16 @@ class _TellArgs(TypedDict):
 
 
 @with_config(extra='forbid')
+class _ChannelMessage(TypedDict):
+    chat: int
+    id: int
+
+
+@with_config(extra='forbid')
 class _ReactArgs(TypedDict):
     emoji: str
+    # A message of a channel, as every member of its group sees it.
+    message: NotRequired[_ChannelMessage]
 
 
 @with_config(extra='forbid')
@@ -2360,9 +2397,19 @@ async def _tell(msg: Message, by: Remote, args: _TellArgs) -> None:
 
 @_remote_tool('react', _ReactArgs)
 async def _react_to(msg: Message, by: Remote, args: _ReactArgs) -> None:
-    '''Reacts with `emoji` to the text that the call replies to.'''
+    '''Reacts with `emoji` to the message `message` of a channel, or else to
+    the text that the call replies to.'''
     if not args['emoji']:
         raise ValueError('`emoji` is empty.')
+    if (at := args.get('message')) is not None:
+        if (
+            (found := recorded_at(at['chat'], at['id'])) is None
+            or found[1].chat_id == USER_ID
+            or not (isinstance(writer := author(found[1]), int) and _is_agent(writer))
+        ):
+            raise ValueError(f'No agent of @{bot.bot.username} wrote this message.')
+        _waits(writer, args['emoji'], by.bot, found[0], Peer(by.agent), unattended=True)
+        return
     if (sent := remote.sent(msg)) is None:
         raise ValueError('The call replies to no text of this bot.')
     writer, text = sent
@@ -2451,7 +2498,7 @@ def _tools(owner: int) -> AbstractAsyncContextManager[str]:
 _pages = None if pages.LISTEN is None else pages.Server(pages.LISTEN, _notified, _tools)
 
 
-def _is_agent(thread_id: int | None) -> bool:
+def _is_agent(thread_id: int | None) -> TypeGuard[int]:
     return thread_id is not None and db.get_ai_session(USER_ID, thread_id) is not None
 
 
@@ -2504,10 +2551,12 @@ def _me(agent: int | None) -> Fields:
 
 
 async def _prompt(
-    msg: Message, text: str, album: Sequence[Message], *, shell: bool, agent: int | None
+    msg: Message, text: str, album: Sequence[Message], *, shell: bool | None, agent: int | None
 ) -> Fields:
     '''The prompt of a turn of the agent of the topic `agent`, or of a session
-    of another chat without it, about `msg` with `text` and its `album`.'''
+    of another chat without it, about `msg` with `text` and its `album`, which
+    tells whether the turn allows the `shell` unless it is None, as for an
+    agent, which always may.'''
     r = reply(msg)
     texts = [(msg, text), *((m, m.caption or '') for m in album)]
     if r is not None:
@@ -2525,7 +2574,7 @@ async def _prompt(
         'date': stamp(msg.date),
         'message': message,
     }
-    if msg.chat_id != USER_ID:
+    if shell is not None:
         prompt['shell'] = shell
     if album:
         prompt['album'] = rest[: len(album)]
@@ -2596,20 +2645,26 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     await _ask(rs, msg, s, text, album, marked=marked)
 
 
-async def handle_channel(rs: Responder, msg: Message, text: str):
-    '''Asks each member of the channel of `msg` about it, or only the member
-    whose message it replies to. Each member answers in its own topic, so the
-    channel gets no status message.'''
+async def handle_channel(rs: Responder, msg: Message, text: str, channel: int):
+    '''Asks each member of the channel `channel` of `msg` about it, or only the
+    member whose message it replies to, or none for a reply to an agent of
+    another bot, which asks that agent. Each member answers in its own topic, so
+    the channel gets no status message.'''
     if (gathered := await _gathered(rs, msg, text)) is None:
         return
     _, msg, text, album = gathered
-    _channel_left.pop(thread(msg), None)
-    members = db.ai_channel_members(thread(msg))
-    if (r := reply(msg)) is not None and isinstance(writer := author(r), int) and writer in members:
-        members = [writer]
+    _channel_left.pop(channel, None)
+    members = db.ai_channel_members(channel)
+    match None if (r := reply(msg)) is None else author(r):
+        case int(writer) if writer in members:
+            members = [writer]
+        case Remote():
+            members = []
+        case _:
+            pass
     shown = [_ref(m) for m in (msg, *album)]
-    shell = _allows_shell(msg.chat_id, marked=False)
-    prompt = await _prompt(msg, text, album, shell=shell, agent=None)
+    shell = _allows_shell(msg.chat_id, thread(msg), marked=False)
+    prompt = await _prompt(msg, text, album, shell=None, agent=None)
     for agent in members:
         s = _load((USER_ID, agent), guest=False)
         create_task(
@@ -2617,11 +2672,27 @@ async def handle_channel(rs: Responder, msg: Message, text: str):
         )
 
 
-def _allows_shell(chat_id: int, *, marked: bool) -> bool:
-    '''Whether a turn about a message of the chat `chat_id` allows the shell,
-    which a `marked` message does, and every message of the private chat of
-    `USER_ID`, since nobody but the owner and the agents write there.'''
-    return marked or chat_id == USER_ID
+def handle_bot_message(msg: Message, channel: int):
+    '''Passes the message of the channel `channel` that a bot of
+    `REMOTE_AGENT_BOTS` sent for one of its agents to each member like a
+    message of a local agent there, while discussion is on and the channel has
+    a turn left.'''
+    if (
+        not isinstance(writer := author(msg), Remote)
+        or not db.ai_discussion(channel)
+        or not _channel_left.get(channel, UNATTENDED_TURNS)
+    ):
+        return
+    _take_channel(channel)
+    for agent in db.ai_channel_members(channel):
+        _waits(agent, '', writer.bot, _ref(msg), Peer(writer.agent), unattended=True)
+
+
+def _allows_shell(chat_id: int, thread_id: int, *, marked: bool) -> bool:
+    '''Whether a turn about a message of the topic allows the shell, which a
+    `marked` message does, and every message of the private chat of `USER_ID`
+    and of a channel, since nobody but the owner and the agents write there.'''
+    return marked or chat_id == USER_ID or db.ai_channel(chat_id, thread_id) is not None
 
 
 async def _ask(
@@ -2635,12 +2706,15 @@ async def _ask(
     ephemeral: bool = False,
 ):
     '''Answers `msg` with `text` in `s`.'''
-    shell = _allows_shell(msg.chat_id, marked=marked)
+    shell = _allows_shell(msg.chat_id, thread(msg), marked=marked)
+    agent = agent_of(*key(msg))
     r, status = await _status_reply(rs, msg)
     async with _shows_error(status):
         with rs.keep_chat_action(ChatAction.TYPING):
             await s.ask(
-                await _prompt(msg, text, album, shell=shell, agent=agent_of(*key(msg))),
+                await _prompt(
+                    msg, text, album, shell=None if agent is not None else shell, agent=agent
+                ),
                 (_ref(m) for m in (msg, *album)),
                 r,
                 shell=shell,
@@ -2709,10 +2783,6 @@ async def stop():
         await _pages.stop()
 
 
-# The reply of a command that would give a channel a session.
-_CHANNEL = 'This topic is a channel, which has no session.'
-
-
 @command('ai')
 async def handle_mode(rs: Responder, msg: Message):
     '''Agent: Toggles AI mode in this chat'''
@@ -2721,8 +2791,8 @@ async def handle_mode(rs: Responder, msg: Message):
         ChatType.SUPERGROUP,
     ):
         return await rs.reply_cached('AI mode works only in a private chat or a supergroup.')
-    if is_channel(msg):
-        return await rs.reply_cached(_CHANNEL)
+    if channel_of(msg) is not None:
+        return await rs.reply_cached('This topic is a channel, which has no session.')
     on = db.toggle_ai_chat(msg.chat_id, thread(msg))
     await rs.reply_cached(f'AI mode is {"on" if on else "off"}.')
 
@@ -2743,8 +2813,6 @@ def _directory(msg: Message, arg: str) -> str:
 async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Clears the session'''
     k = key(msg)
-    if is_channel(msg):
-        return await rs.reply_cached(_CHANNEL)
     if arg:
         try:
             cwd = _directory(msg, arg)
@@ -2803,8 +2871,6 @@ async def handle_name(rs: Responder, msg: Message):
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat names its agents.')
     thread_id = key(msg)[1]
-    if is_channel(msg):
-        return await rs.reply_cached(_CHANNEL)
     if arg := rs.get_arg():
         id, *rest = arg.split(None, 1)
         name = rest[0] if rest else None
@@ -2988,23 +3054,17 @@ async def _remove(
 ):
     '''Removes from the record the message that `msg` replies to, every later one
     of its topic and `msg`, once `prepare` has readied the session of the topic,
-    or the session of each member of a channel, unless it raises ValueError.'''
+    unless it raises ValueError.'''
     if (target := reply(msg)) is None:
         return await rs.reply_cached('Reply to the earliest message to remove.')
     if (first := ref(target)) is None:
         return await rs.reply_cached('The record lacks that message.')
     gone = since(*key(msg), first)
-    if is_channel(msg):
-        found = [
-            _load((USER_ID, agent), guest=False) for agent in db.ai_channel_members(thread(msg))
-        ]
-    else:
-        found = [] if (s := _session(msg, create=False)) is None else [s]
-    try:
-        for s in found:
+    if (s := _session(msg, create=False)) is not None:
+        try:
             await prepare(s, first, gone)
-    except ValueError as e:
-        return await rs.reply_cached(str(e))
+        except ValueError as e:
+            return await rs.reply_cached(str(e))
     db.delete_messages({id for id, _ in gone} | {_ref(msg)})
     await msg.set_reaction(ReactionEmoji.RED_HEART)
 

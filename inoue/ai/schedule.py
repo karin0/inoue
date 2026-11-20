@@ -60,11 +60,12 @@ class Task:
     # that bot here.
     source: int
     # The message of a text that another agent sent, which the bot posted in the
-    # topic of the task under the button of its sender, or the message that a
-    # reaction is to, whose emoji the note holds. A reaction of `USER_ID` has
-    # its own topic as `source`, and that of another agent the topic of that
-    # agent. A reaction of an agent of another bot is to a text that the record
-    # lacks, which `peer` holds.
+    # topic of the task under the button of its sender or which a member posted
+    # in a channel, or the message that a reaction is to, whose emoji the note
+    # holds. A reaction of `USER_ID` has its own topic as `source`, and that of
+    # another agent the topic of that agent. A reaction of an agent of another
+    # bot is to a message of a channel or to a text that the record lacks,
+    # which `peer` holds.
     message_id: Ref | None
     peer: Peer | None = None
     # Whether the turn of the task runs in a copy of the session.
