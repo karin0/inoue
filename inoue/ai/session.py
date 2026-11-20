@@ -1908,8 +1908,10 @@ class Session:
     def _arm_idle(self, at: float):
         db.set_ai_idle(*self._key, (int(at), self._guest))
         # The bot waits for every task of `create_task` before it exits, and
-        # this one sleeps for most of an hour.
-        self._idle = asyncio.create_task(self._expire(at))
+        # this one sleeps for most of an hour. The turn of a timer answers no
+        # update that was handled when the timer was set, whose responder
+        # would otherwise receive the warnings of the turn.
+        self._idle = asyncio.create_task(self._expire(at), context=contextvars.Context())
 
     @classmethod
     def restore(cls, key: Key, at: int, *, guest: bool) -> Session | None:
@@ -2120,7 +2122,10 @@ def _source(task: Task) -> str:
 
 
 def _arm(task: Task, at: float):
-    _timers[task.id] = asyncio.get_running_loop().call_later(max(0, at - time.time()), _fire, task)
+    # In an empty context, as in `Session._arm_idle`.
+    _timers[task.id] = asyncio.get_running_loop().call_later(
+        max(0, at - time.time()), _fire, task, context=contextvars.Context()
+    )
 
 
 def _fire(task: Task):

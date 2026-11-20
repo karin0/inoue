@@ -81,6 +81,7 @@ from inoue.ai.session import (
     handle_usage,
     is_answer,
 )
+from inoue.ctx import Context, get_context, use_context
 from inoue.db import db
 from inoue.driver import DriverImpl
 from inoue.env import ME_LOWER, USER_ID
@@ -2946,6 +2947,30 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
     assert posts.call_args.kwargs == {'message_thread_id': None, 'reply_parameters': None}
     # A wake sends no status message.
     assert rs.output == ['…', 'answer to a']
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_timer_runs_its_turn_outside_the_update_that_set_it(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    updates: dict[str, Context | None] = {}
+
+    async def hook(text: str):
+        updates[text] = get_context(None)
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    rs, msg = owner_chat('a')
+    with use_context(update := MagicMock(), None, None):
+        await handle_ai(rs, msg, 'a')
+        ai._waits(0, 'nap', 0, None, unattended=False)
+    await settle()
+    assert {text: u and u.update for text, u in updates.items()} == {
+        'a': update,
+        'wake': None,
+        'nap': None,
+    }
 
 
 async def test_a_silent_text_stays_out_of_the_chat(posts: AsyncMock):
