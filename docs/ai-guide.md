@@ -32,7 +32,8 @@ idle for most of the hour that the prompt cache holds its context. A reaction of
 `USER_ID` to a message of that chat starts a turn of the agent that wrote the
 message. After each message or reaction of `USER_ID`, only a fixed number of
 wakes, and of tasks, texts and reactions that a turn without a message sets or
-sends, may run, so a loop of turns that Claude keeps alive ends.
+sends, may run, so a loop of turns that Claude keeps alive ends. The bot notifies
+`USER_ID` shortly before an agent, or the agents of a channel, run out of them.
 
 An agent reads and posts in another chat as `USER_ID`, or in one topic of it,
 only after `USER_ID` allows it with a button that the bot sends when Claude

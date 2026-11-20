@@ -2891,6 +2891,15 @@ async def test_a_message_that_joins_a_turn_without_one_makes_it_a_turn_of_the_ow
     assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 2
 
 
+def lows(caplog: pytest.LogCaptureFixture) -> list[str]:
+    '''The warnings of the turns without a message running out.'''
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == 'WARNING' and 'unattended turns left' in r.getMessage()
+    ]
+
+
 def unattended(client: FakeClient) -> list[dict[str, object]]:
     '''The prompts of the turns without a message.'''
     return [o for p in client.prompts if p[0] == '{' and 'event' in (o := json.loads(p))]
@@ -2927,6 +2936,7 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
 ):
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    monkeypatch.setattr(ai, 'LOW_TURNS', 1)
     monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
     rs = await owner('a')
     await settle()
@@ -2936,6 +2946,7 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
     assert [r.getMessage() for r in caplog.records if 'no wake' in r.getMessage()] == [
         f'ai: {client.options.session_id}: no wake: no turn left'
     ]
+    assert lows(caplog) == [f'ai: {ai.agent_id(0)}: 1 unattended turns left']
     # The turn before the compaction takes no turn without a message.
     assert [(o['event'], o['turns_left']) for o in unattended(fork)] == [('pre-compact', 0)]
     assert client.disconnected
@@ -5736,10 +5747,14 @@ def woken() -> list[tuple[int, int | None]]:
 
 @pytest.mark.usefixtures('members')
 async def test_a_send_in_a_discussion_runs_a_turn_of_each_other_member_while_one_is_left(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
 ):
     monkeypatch.setattr(ai, '_arm', MagicMock())
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    monkeypatch.setattr(ai, 'LOW_TURNS', 1)
     db.add_ai_session(USER_ID, 4, str(uuid.uuid4()), cast('str', ai.CWD))
     assert db.join_ai_channel(CHANNEL, 4)
     session = ai._load((USER_ID, 3), guest=False)
@@ -5758,6 +5773,10 @@ async def test_a_send_in_a_discussion_runs_a_turn_of_each_other_member_while_one
     third = await send_as(session, channel=CHANNEL)
     await send_as(session, channel=CHANNEL)
     assert ai._channel_left == {CHANNEL: 0}
+    assert lows(caplog) == [
+        f'ai: {ai.agent_id(3)}: 1 unattended turns left',
+        f'ai: #{CHANNEL}: 1 unattended turns left',
+    ]
     # A send of a turn about a message of the owner takes no turn.
     last = await send_as(session, attended=True, channel=CHANNEL)
     assert woken() == sorted(

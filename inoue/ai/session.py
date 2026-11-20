@@ -73,6 +73,7 @@ from .agents import (
     agent_name,
     agent_of,
     agents_tool,
+    channel_id,
     channel_of,
     channels_of,
     is_id,
@@ -185,6 +186,9 @@ COMPACT_TOKENS = 150_000
 # The turns without a message of `USER_ID` that may run after each of its
 # messages in its private chat with the bot.
 UNATTENDED_TURNS = 25
+# The turns left at which the log warns of the turns of a session or a channel
+# running out.
+LOW_TURNS = 5
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
@@ -1728,9 +1732,14 @@ class Session:
 
     def _take(self, call: _Call):
         if call.channel is None:
-            self._left -= 1
-        else:
-            _channel_left[call.channel] = self._left_of(call) - 1
+            return self._spend()
+        _channel_left[call.channel] = left = self._left_of(call) - 1
+        _warn_low(channel_id(call.channel), left)
+
+    def _spend(self):
+        '''Takes one of the turns without a message of `USER_ID` of the session.'''
+        self._left -= 1
+        _warn_low(agent_id(self._key[1]), self._left)
 
     def _unattended_turn(self) -> bool:
         '''Whether the caller runs without a message of `USER_ID`, which fails
@@ -1988,7 +1997,7 @@ class Session:
         async with self._lock:
             if not self._left:
                 return
-            self._left -= 1
+            self._spend()
         await self._use(lambda client: self._unattended(client, {'event': 'wake'}))
 
     async def stop(self):
@@ -2065,7 +2074,7 @@ class Session:
                     if self._key[0] == USER_ID:
                         log.info('ai: %s: no wake: no turn left', self._id)
                     return await self._close(compact=True)
-                self._left -= 1
+                self._spend()
                 await self._run(lambda client: self._unattended(client, {'event': 'wake'}))
             finally:
                 self._idle = None
@@ -2119,6 +2128,13 @@ def _source(task: Task) -> str:
     if (peer := task.peer) is None:
         return agent_id(task.source)
     return Remote(task.source, peer.agent).id
+
+
+def _warn_low(holder: str, left: int):
+    '''Warns when the turns left of the agent or the channel `holder` drop to
+    `LOW_TURNS`.'''
+    if left == LOW_TURNS:
+        log.warning('ai: %s: %d unattended turns left', holder, left)
 
 
 def _arm(task: Task, at: float):
