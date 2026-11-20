@@ -14,8 +14,9 @@ emoji. The transcript tool searches the
 session's own transcript, which keeps the tool results that a compaction leaves
 out of the context.
 
-The tools stay the same in every turn, since Claude Code announces in the
-context each tool that a session gains or loses. The prompt of a turn outside
+The tools stay the same in every turn, since Claude Code keeps the tool
+definitions of a session until its next compaction, as
+[sessions.md](sessions.md) describes. The prompt of a turn outside
 the private chat of `USER_ID` with the bot therefore states whether commands run
 and files are written in that turn, and the tools refuse the rest.
 

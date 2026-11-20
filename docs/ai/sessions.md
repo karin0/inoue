@@ -35,10 +35,12 @@ stop of inoue interrupts runs again once inoue starts, since the stop stores its
 period as ended.
 
 Claude Code resumes a session with the system prompt and the tool definitions of
-its start or of its last compaction, and only announces each tool that the
-session gains or loses, so a restart that changes them keeps the cache. A
-restart that changes the model loses the cache, and the restored period
-reads the context uncached once, as the next turn would.
+its start or of its last compaction, so a restart that changes them keeps the
+cache. It announces each tool that the session gains, and the loss of a tool
+only after it announced that tool, so a tool of those definitions that a restart
+removes stays in them, and a call of it fails until the next compaction or
+`/clear`. A restart that changes the model loses the cache, and the restored
+period reads the context uncached once, as the next turn would.
 
 ## Compactions
 
