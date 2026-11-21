@@ -4773,18 +4773,25 @@ async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_a
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]],
 ):
     monkeypatch.setattr(ai.bot, 'set_message_reaction', set_reaction := AsyncMock())
+    refused: list[str] = []
 
     async def hook(text: str):
         if text == 'a':
-            for id in (1, 3, 6, 2):
+            for id in (1, 3, 2):
                 await reacts[3](id, '👍')
+            # The message 71 lies in the topic of another agent.
+            try:
+                await reacts[3](6, '👍')
+            except ValueError as e:
+                refused.append(str(e))
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await handle_ai(*owner_chat('a', 3), 'a')
+    assert refused == ['No message 6.']
     [(_, _, emoji, to, by)] = db.ai_reactions(5)
     assert (emoji, to, by) == ('👍', 2, 3)
     assert [c.args for c in set_reaction.await_args_list] == [
-        (USER_ID, id, '👍') for id in (50, 52, 71, 51)
+        (USER_ID, id, '👍') for id in (50, 52, 51)
     ]
 
     await spin()
@@ -4908,6 +4915,22 @@ async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
     sid = ai.sessions[USER_ID, 5].id
     logged = f'ai: {sid}: on_request: [inoue send {json.dumps(told)}: "{{'
     assert any(m.startswith(logged) for m in caplog.messages)
+
+
+@pytest.mark.usefixtures('posts')
+async def test_the_react_tool_tells_nothing_of_a_message_that_its_agent_does_not_see(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(ai, '_options', OPTIONS)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
+    db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
+    # A text that agent 3 told the agent of topic 7.
+    record(m := told(40, 3, 7))
+    async with ai._tools(5) as directory:
+        assert await command(directory, 'react', {'message_id': ref(m), 'emoji': '👍'}) == (
+            True,
+            f'No message {ref(m)}.',
+        )
 
 
 async def test_an_on_request_calls_no_tool_that_waits_for_an_on_request(

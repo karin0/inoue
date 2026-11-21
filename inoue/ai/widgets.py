@@ -13,7 +13,7 @@ from inoue.log import log
 
 from . import notify, shell
 from .chat_tools import Ref
-from .history import record, recorded, recorded_at, thread
+from .history import record, recorded, recorded_at, sees, thread
 
 if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
@@ -33,7 +33,9 @@ class EditArgs(TypedDict):
     data: str
 
 
-def edit_tool() -> SdkMcpTool[EditArgs]:
+def edit_tool(agent: int) -> SdkMcpTool[EditArgs]:
+    '''The edit tool of the agent of the topic `agent`.'''
+
     @tool(
         'edit',
         'Edit the `data` of a widget by its `message_id`, which an empty text clears.',
@@ -42,7 +44,11 @@ def edit_tool() -> SdkMcpTool[EditArgs]:
     async def edit(args: EditArgs) -> ToolResult:
         message_id, data = Ref(args['message_id']), args['data']
         async with _lock:
-            if (m := recorded(message_id)) is None or 'widget' not in m.api_kwargs:
+            if (
+                (m := recorded(message_id)) is None
+                or not sees(agent, m)
+                or 'widget' not in m.api_kwargs
+            ):
                 raise ValueError(f'Message {message_id} is no widget of this chat.')
             # Telegram refuses an edit that changes nothing.
             if data == m.api_kwargs['widget'].get('chat_data', ''):

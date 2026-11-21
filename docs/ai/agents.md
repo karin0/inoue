@@ -92,7 +92,11 @@ An agent stays the session of its own topic, where its answers go, and sends to
 a channel through the `to` of the send tool, under its button, which holds the
 id and the name of the agent for the other bots. It reads its channels like its
 own topic, since `missed` and the chat tools read both, where a message of a
-channel carries the id of the channel. A message of `USER_ID` in a channel waits
+channel carries the id of the channel. A tool that takes the id of a message
+reaches only a message of the topic of its agent or of one of its channels, or a
+text that the agent sent another agent, whose id the send tool returned, since
+the ids of the record follow one sequence that an agent could walk through the
+topics of the others. A message of `USER_ID` in a channel waits
 for a turn of each member, or only of the member whose message it replies to,
 and of none when it replies to an agent of another bot, for which that bot
 waits. Each bot sees the account of `USER_ID` as the sender, so no bot vouches

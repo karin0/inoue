@@ -10,7 +10,7 @@ from telegram import Message
 
 from inoue.ai import pages, request, widgets
 from inoue.ai.chat_tools import Ref
-from inoue.ai.history import record
+from inoue.ai.history import record, recorded
 from inoue.db import db
 from inoue.env import USER_ID
 
@@ -28,7 +28,12 @@ def text(result: ToolResult) -> tuple[str, bool]:
     return result['content'][0]['text'], result.get('is_error', False)
 
 
-def message(id: int, chat: dict[str, object] = PRIVATE, **fields: object) -> Message:
+def message(
+    id: int, chat: dict[str, object] = PRIVATE, *, thread: int = THREAD, **fields: object
+) -> Message:
+    '''The message `id` of `chat`, in the topic `thread` of the private chat.'''
+    if chat is PRIVATE:
+        fields |= {'message_thread_id': thread, 'is_topic_message': True}
     record(m := Message.de_json({'message_id': id, 'date': 0, 'chat': chat, **fields}, None))
     return m
 
@@ -74,7 +79,7 @@ async def test_the_request_tool_sends_to_the_linked_page_or_the_widget_of_a_mess
     sent: tuple[AsyncMock, AsyncMock],
 ):
     page, widget = sent
-    tool = request.request_tool(THREAD, lambda: Ref(7), AsyncMock(), agent_tools)
+    tool = request.request_tool(THREAD, lambda: None, AsyncMock(), agent_tools)
     message(50, widget={'html': '<p>a</p>'})
     own = db.set_ai_page('own', THREAD, '/own.html', None)
     other = db.set_ai_page('other', THREAD + 1, '/other.html', None)
@@ -82,6 +87,8 @@ async def test_the_request_tool_sends_to_the_linked_page_or_the_widget_of_a_mess
     linking(52, f'{LINK}{other}')
     linking(53, 'https://example.com/')
     message(54, text='a')
+    # The widget of the topic of another agent.
+    message(55, thread=THREAD + 1, widget={'html': '<p>b</p>'})
 
     # The record numbers the messages from 1.
     assert text(await tool.handler({'request': 'a', 'message_id': 1})) == ('Sent.', False)
@@ -89,14 +96,31 @@ async def test_the_request_tool_sends_to_the_linked_page_or_the_widget_of_a_mess
 
     assert text(await tool.handler({'request': [1], 'message_id': 2})) == ('Sent.', False)
     page.assert_awaited_once_with([1], THREAD, agent_tools)
-    assert request._target(Ref(2), THREAD) == pages.Source(own, '/own.html')
+    linked = recorded(Ref(2))
+    assert linked is not None
+    assert request._target(Ref(2), linked, THREAD) == pages.Source(own, '/own.html')
 
-    for id in (3, 4, 5, 6):
+    for id in (3, 4, 5):
         assert text(await tool.handler({'request': 'a', 'message_id': id})) == (
             f'Message {id} links no page and has no widget.',
             True,
         )
+    for id in (6, 7):
+        assert text(await tool.handler({'request': 'a', 'message_id': id})) == (
+            f'No message {id}.',
+            True,
+        )
     assert (page.await_count, widget.await_count) == (1, 1)
+
+
+async def test_the_request_tool_takes_the_id_of_the_widget_of_another_agent_that_started_the_turn(
+    sent: tuple[AsyncMock, AsyncMock],
+):
+    _, widget = sent
+    message(55, thread=THREAD + 1, widget={'html': '<p>b</p>'})
+    tool = request.request_tool(THREAD, lambda: Ref(1), AsyncMock(), agent_tools)
+    assert text(await tool.handler({'request': 'a', 'message_id': 1})) == ('Sent.', False)
+    widget.assert_awaited_once_with(1, 'a', THREAD, agent_tools)
 
 
 async def test_the_request_tool_reads_only_the_channels_of_its_agent(
@@ -108,7 +132,7 @@ async def test_the_request_tool_reads_only_the_channels_of_its_agent(
     db.join_ai_channel(-100, 0, THREAD + 1)
     linking(60, f'{LINK}{db.set_ai_page("own", THREAD, "/own.html", None)}', group)
     assert text(await tool.handler({'request': 'a', 'message_id': 1})) == (
-        'Message 1 links no page and has no widget.',
+        'No message 1.',
         True,
     )
     db.join_ai_channel(-100, 0, THREAD)

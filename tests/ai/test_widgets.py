@@ -203,7 +203,7 @@ async def test_a_request_from_another_user_or_widget_runs_nothing(requests: Asyn
 
 @pytest.mark.usefixtures('handler')
 async def test_the_edit_tool_replaces_the_chat_data_after_a_running_request(requests: AsyncMock):
-    tool = widgets.edit_tool()
+    tool = widgets.edit_tool(THREAD)
     await asyncio.gather(
         widgets.answer(query('a'), agent_tools), tool.handler({'message_id': REF, 'data': '9'})
     )
@@ -279,12 +279,15 @@ async def test_a_failed_request_of_the_agent_keeps_the_chat_data(
 
 @pytest.mark.usefixtures('handler')
 async def test_the_edit_tool_edits_only_a_widget_whose_data_it_changes(requests: AsyncMock):
-    tool = widgets.edit_tool()
+    tool = widgets.edit_tool(THREAD)
     record(widget_message('5'))
     with pytest.raises(ValueError, match='already has this data'):
         await tool.handler({'message_id': REF, 'data': '5'})
     with pytest.raises(ValueError, match='no widget of this chat'):
         await tool.handler({'message_id': REF + 1, 'data': '5'})
+    # The widget lies in the topic of another agent.
+    with pytest.raises(ValueError, match='no widget of this chat'):
+        await widgets.edit_tool(THREAD + 1).handler({'message_id': REF, 'data': '6'})
     record(
         Message.de_json(
             {'message_id': WIDGET + 2, 'date': 0, 'chat': {'id': USER_ID, 'type': 'private'}},

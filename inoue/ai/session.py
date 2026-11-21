@@ -112,6 +112,7 @@ from .history import (
     ref,
     ref_at,
     reply,
+    sees,
     since,
     text_of,
     thread,
@@ -1264,7 +1265,7 @@ class Session:
                 schedule_tool(self),
                 name_tool(key[1]),
                 agents_tool(key[1], _open),
-                edit_tool(),
+                edit_tool(key[1]),
                 request_tool(key[1], lambda: self._current().source, _notified, _tools),
             )
             if _pages is not None:
@@ -2119,6 +2120,9 @@ class Session:
         call = self._current()
         message_id = call.out.target(message_id)
         m = recorded(message_id) if self._key[0] == USER_ID else None
+        # A message that the agent does not see tells it nothing.
+        if m is not None and not sees(self._key[1], m):
+            m = None
         writer: int | Told | tuple[Remote, Fields] | None = None
         if m is not None:
             match author(m):

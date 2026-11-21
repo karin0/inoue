@@ -403,9 +403,12 @@ def ref(m: Message) -> Ref | None:
 
 
 def sees(agent: int, m: Message) -> bool:
-    '''Whether the agent of the topic `agent` reads `m`, which lies in the
-    private chat of `USER_ID` or in one of the channels of the agent.'''
-    return m.chat_id == USER_ID or any(
+    '''Whether the agent of the topic `agent` reaches `m` by its id, which lies
+    in the topic of the agent or in one of its channels, or is a text that the
+    agent sent another agent, whose id the send tool returned.'''
+    if m.chat_id == USER_ID:
+        return thread(m) == agent or _agent(m) == agent
+    return any(
         (chat_id, thread_id) == (m.chat_id, thread(m))
         for _, chat_id, thread_id in db.ai_channels_of(agent)
     )

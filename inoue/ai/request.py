@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
     from claude_agent_sdk import SdkMcpTool
+    from telegram import Message
 
     from .notify import Agent, Tools
 
@@ -33,11 +34,9 @@ class RequestArgs(TypedDict):
     message_id: NotRequired[int]
 
 
-def _target(message_id: Ref, thread_id: int) -> Source | Ref | None:
-    '''The page that a message links for the agent of the topic, or the
-    widget of the message.'''
-    if (m := recorded(message_id)) is None or not sees(thread_id, m):
-        return None
+def _target(message_id: Ref, m: Message, thread_id: int) -> Source | Ref | None:
+    '''The page that the message `m`, whose id is `message_id`, links for the
+    agent of the topic, or the widget of the message.'''
     if 'widget' in m.api_kwargs:
         return message_id
     return None if (url := link(m)) is None else pages.source(url, thread_id)
@@ -76,10 +75,13 @@ def request_tool(
         RequestArgs,
     )
     async def request(args: RequestArgs) -> ToolResult:
-        if (message_id := args.get('message_id')) is None:
+        # The widget that started the turn may lie in the topic of another agent.
+        if (message_id := args.get('message_id')) is None or message_id == source():
             if (target := source()) is None:
                 return error('No page or widget started this turn, so give a `message_id`.')
-        elif (target := _target(Ref(message_id), thread_id)) is None:
+        elif (m := recorded(Ref(message_id))) is None or not sees(thread_id, m):
+            return error(f'No message {message_id}.')
+        elif (target := _target(Ref(message_id), m, thread_id)) is None:
             return error(f'Message {message_id} links no page and has no widget.')
         if isinstance(target, Wake):
             await remote.call(

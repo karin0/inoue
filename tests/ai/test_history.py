@@ -1221,3 +1221,35 @@ async def test_the_media_tool_fails_on_a_text_without_a_link():
         'content': [{'type': 'text', 'text': 'The message has no media.'}],
         'is_error': True,
     }
+
+
+def test_an_agent_reaches_by_id_its_topic_its_channels_and_its_own_texts(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(history.bot.bot, 'id', 7)
+    db.add_ai_session(USER_ID, 3, 'three', '/ai')
+    db.add_ai_session(USER_ID, 5, 'five', '/ai')
+    db.join_ai_channel(-100, 0, 3)
+    bot = {'id': 7, 'is_bot': True, 'first_name': 'Bot'}
+    owner = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
+
+    def at(thread: int | None, sender: dict, **fields: object) -> Message:
+        chat = (
+            {'id': USER_ID, 'type': 'private'}
+            if thread is not None
+            else {
+                'id': -100,
+                'type': 'supergroup',
+            }
+        )
+        topic = {} if thread is None else {'message_thread_id': thread, 'is_topic_message': True}
+        data = {'message_id': 1, 'date': 0, 'chat': chat, 'from': sender, 'text': 'x', **topic}
+        return Message.de_json(data | fields, None)
+
+    signed = history.agent_markup(3).to_dict()
+    assert history.sees(3, at(3, owner))
+    assert history.sees(3, at(None, owner))
+    assert history.sees(3, at(5, bot, reply_markup=signed))
+    assert not history.sees(3, at(5, owner))
+    assert not history.sees(3, at(5, bot, reply_markup=history.agent_markup(5).to_dict()))
+    assert not history.sees(5, at(None, owner))
