@@ -68,6 +68,7 @@ from inoue.ai.schedule import Quota, Task, report
 from inoue.ai.send import AgentSends, send_tool
 from inoue.ai.session import (
     handle_agents,
+    handle_cancel,
     handle_clear,
     handle_compact,
     handle_forget,
@@ -3943,6 +3944,39 @@ async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
     assert queued() == []
     assert ai._timers == {}
     assert timer.cancelled()
+
+
+async def test_cancel_cancels_a_task_of_any_agent_whose_turn_has_not_started(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    later = int(time.time()) + 3600
+    first = db.add_ai_task(5, later, 'first', unattended=False, ephemeral=False)
+    second = db.add_ai_task(3, later, 'second', unattended=False, ephemeral=False)
+    runs = db.add_ai_task(3, later, 'runs', unattended=False, ephemeral=False)
+    for task in ai._tasks():
+        ai._arm(task)
+    timers = [ai._timers[first], ai._timers[second]]
+    monkeypatch.setattr(ai, '_taken', {('task', runs)})
+
+    async def cancel(text: str, thread: int | None) -> str:
+        rs, msg = owner_chat(text, thread)
+        await handle_cancel(rs, msg, text.removeprefix('/cancel').strip())
+        [(reply, _, _)] = rs.replies
+        return str(reply)
+
+    assert await cancel('/cancel', 3) == 'Give the id of a task after /cancel.'
+    assert await cancel('/cancel x', 3) == 'Give the id of a task after /cancel.'
+    assert await cancel(f'/cancel {runs}', 3) == f'Task {runs} has started its turn.'
+    # From the topic of another agent, and from a topic without an agent.
+    assert await cancel(f'/cancel {first}', 3) == f'Cancelled task {first} of topic-5.'
+    assert await cancel(f'/cancel {second}', 7) == f'Cancelled task {second} of topic-3.'
+    assert await cancel(f'/cancel {second}', None) == f'No task {second}.'
+    assert [t.id for t in ai._tasks()] == [runs]
+    assert all(t.cancelled() for t in timers)
+    assert ai._timers.keys() == {runs}
+    rs, msg = guest(f'/cancel {runs}')
+    await handle_cancel(rs, msg, str(runs))
+    assert rs.replies[0][0] == 'Only the private chat cancels a task.'
 
 
 async def test_the_schedule_tool_lists_the_tasks_of_its_agent_alone(

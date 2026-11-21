@@ -2425,12 +2425,7 @@ class Session:
         return _tasks(self._key[1])
 
     def cancel_task(self, id: int) -> bool:
-        if not db.delete_ai_task(id, self._key[1]):
-            return False
-        # A task whose turn runs has no timer.
-        if (timer := _timers.pop(id, None)) is not None:
-            timer.cancel()
-        return True
+        return _cancel(id, self._key[1])
 
     async def known(self) -> Known:
         known = await asyncio.to_thread(Known.read, self._id, self._cwd)
@@ -2776,6 +2771,17 @@ def _take_channel(channel: int):
 def _tasks(thread_id: int | None = None) -> list[Task]:
     '''The tasks of the agent of the topic `thread_id`, or of every agent.'''
     return [Task(*row) for row in db.ai_tasks(thread_id)]
+
+
+def _cancel(id: int, thread_id: int) -> bool:
+    '''Cancels the task `id` of the agent of the topic `thread_id`, and returns
+    whether the agent has it.'''
+    if not db.delete_ai_task(id, thread_id):
+        return False
+    # A task whose turn runs has no timer.
+    if (timer := _timers.pop(id, None)) is not None:
+        timer.cancel()
+    return True
 
 
 def _due(task: Task) -> _Event:
@@ -3842,6 +3848,25 @@ async def handle_wake(rs: Responder, query: CallbackQuery, thread_id: int):
     await query.answer()
     await s.wake()
     await _refresh(rs)
+
+
+@command
+async def handle_cancel(rs: Responder, msg: Message, arg: MessageArg):
+    '''Agent: Cancels a task of an agent'''
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat cancels a task.')
+    try:
+        id = int(arg)
+    except ValueError:
+        return await rs.reply_cached('Give the id of a task after /cancel.')
+    if ('task', id) in _taken:
+        return await rs.reply_cached(f'Task {id} has started its turn.')
+    match [t for t in _tasks() if t.id == id]:
+        case [task]:
+            _cancel(id, task.thread_id)
+            await rs.reply_cached(f'Cancelled task {id} of {agent_id(task.thread_id)}.')
+        case _:
+            await rs.reply_cached(f'No task {id}.')
 
 
 @command

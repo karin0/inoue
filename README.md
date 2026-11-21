@@ -170,6 +170,7 @@ not ask to show.
 | `/leave@<bot> <id>` | removes the agent from the channel of the topic, which stays a channel without members |
 | `/discuss` | toggles on each bot whether a message of an agent in the channel starts a turn of each other agent of that bot in it, and `/discuss@<bot>` toggles it on one bot |
 | `/grants` | lists the grants of every agent, each with a button that revokes it |
+| `/cancel <id>` | cancels the task with that id, which `/agents` lists, unless its turn has started |
 | `/rewind` | in reply to a message of a topic of the private chat, removes that message, every later one of the topic and the command from the record of the chat, and moves the session to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
 | `/forget` | removes the same messages from the record alone, so that no later turn reads them, and refuses when the context holds one of them |
 
