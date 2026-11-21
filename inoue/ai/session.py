@@ -899,8 +899,21 @@ class Reply:
 
     async def failed(self, e: Exception):
         '''Shows the error `e` of the turn in its status message.'''
-        if (o := self.out.origin) is not None:
+        if (o := self.out.origin) is None:
+            return
+        try:
             await o.status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
+        except TelegramError as e:
+            log.warning('ai: status: %s', e)
+
+    async def deferred(self):
+        '''Shows in the status message that the turn runs once inoue starts.'''
+        if (o := self.out.origin) is None:
+            return
+        try:
+            await o.status.edit_text('(answered once inoue starts again)')
+        except TelegramError as e:
+            log.warning('ai: status: %s', e)
 
     async def finish(self):
         if (o := self.out.origin) is None:
@@ -1059,6 +1072,13 @@ class Stopped(Exception):
     '''The Stop of `/agents` ended the work of a session.'''
 
 
+class Stopping(Exception):
+    '''inoue stops, so it starts no work of Claude.'''
+
+    def __init__(self):
+        super().__init__('inoue is stopping. Send it again once inoue starts.')
+
+
 @dataclass(eq=False, slots=True)
 class _Waiter:
     '''The caller that waits for the turn of an event, which a restart loses:
@@ -1077,6 +1097,15 @@ class _Waiter:
     async def join(self):
         if self.reply is not None:
             await self.reply.join()
+
+    async def defer(self):
+        '''Ends the wait for an event that waits in the database for the next
+        start of inoue.'''
+        try:
+            if self.reply is not None:
+                await self.reply.deferred()
+        finally:
+            self.done.set()
 
     async def settle(self, error: Exception | None):
         '''Ends the wait once the turn of the event ended with `error`.'''
@@ -1241,6 +1270,10 @@ class _Inbox(Protocol):
         '''Runs once the session released its lock.'''
         ...
 
+    def deferred(self):
+        '''Runs once the session leaves its events to the next start of inoue.'''
+        ...
+
 
 def _chosen(pending: list[_Event], *, join: bool) -> list[_Event]:
     '''Those of `pending` that the next turn, or else the running one when
@@ -1272,6 +1305,9 @@ class _ChatInbox:
         return _chosen(pending, join=join)
 
     def released(self):
+        pass
+
+    def deferred(self):
         pass
 
 
@@ -1324,6 +1360,12 @@ class _AgentInbox:
     def released(self):
         '''The channels whose messages wait for the agent seek their floors again.'''
         _seek_owed(self.agent)
+
+    def deferred(self):
+        '''The floors that the agent holds go back, since it runs no turn
+        about the messages of their channels.'''
+        for channel in [*_holding.get(self.agent, {})]:
+            _unhold(self.agent, channel)
 
     def _messages(self, rows: Sequence[tuple[Ref, int | None]]) -> list[_Event]:
         '''The stored messages of `rows`, each with its channel, with the other
@@ -1611,10 +1653,31 @@ class Session:
         '''Runs a turn about the events that wait, and returns whether one
         waited.'''
         async with self._held():
+            if _stopping:
+                await self._defer()
+                return False
             if not (events := self._take()):
                 return False
             await self._run_events(events, self._serve)
         return True
+
+    async def _defer(self):
+        '''Leaves the stored events that wait to the next start of inoue, and
+        ends those in memory with `Stopping`, since the stop loses them.'''
+        self._inbox.deferred()
+        pending = [e for e in self._pending() if e.waiter is None or e.waiter.ready]
+        for e in pending:
+            if e.stored is None:
+                _pushed[self._key].remove(e)
+                if e.waiter is None:
+                    log.warning('ai: %s: %s lost to the stop', self._id, e.name)
+        await asyncio.gather(
+            *(
+                e.waiter.defer() if e.stored is not None else e.waiter.settle(Stopping())
+                for e in pending
+                if e.waiter is not None and not e.waiter.done.is_set()
+            )
+        )
 
     @asynccontextmanager
     async def _held(self) -> AsyncGenerator[None]:
@@ -2448,6 +2511,8 @@ class Session:
             return before, (await client.get_context_usage())['totalTokens']
 
         async with self._held():
+            if _stopping:
+                raise Stopping
             self._cancel_idle()
             tokens = await self._stoppable(self._run(compact))
             await self._close(compact=False)
@@ -2526,6 +2591,8 @@ class Session:
         until then.'''
         k = (self._key[0], thread_id)
         async with self._held():
+            if _stopping:
+                return Stopping()
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
             s = Session(k, guest=False)
             # A session without a transcript leaves nothing to copy.
@@ -2588,9 +2655,9 @@ class Session:
 
     async def wake(self):
         '''Runs a wake at once, as the idle timer would, unless no turn without a
-        message of `USER_ID` is left.'''
+        message of `USER_ID` is left or inoue stops.'''
         async with self._held():
-            if not self._left:
+            if _stopping or not self._left:
                 return
             self._spend()
             wake = _live('wake', {'event': 'wake'})
@@ -2663,6 +2730,11 @@ class Session:
     async def _expire(self, at: float):
         await asyncio.sleep(max(0, at - time.time()))
         async with self._held():
+            if _stopping:
+                # The stored period has ended, so the wake or the compaction runs
+                # once inoue starts.
+                self._idle = None
+                return None
             # The first request of the compaction or the wake renews the cache,
             # so the timer of a session that dies in it falls due before the
             # cache expires.
@@ -2752,7 +2824,8 @@ def _unhold(agent: int, channel: int):
         held.set_result(None)
 
 
-# Whether inoue stops, which keeps the events of the turns that it interrupts.
+# Whether inoue stops, from the start of its drain on, which starts no work of
+# Claude and keeps the events of the turns that the stop interrupts.
 _stopping = False
 # The timer of each task whose turn has not started, by its id.
 _timers: dict[int, asyncio.TimerHandle] = {}
@@ -3580,6 +3653,24 @@ async def start():
         await _pages.start()
 
 
+async def drain():
+    '''Starts no turn, wake or compaction from now on, and returns once those
+    that run have ended and the floors of the members have gone back. The
+    stored events that wait run once inoue starts, and those in memory end with
+    `Stopping`.'''
+    global _stopping
+    _stopping = True
+    await asyncio.gather(_seekers.drain(), _unlocked())
+
+
+async def _unlocked():
+    '''Returns once no session holds its lock.'''
+    while locked := [lock for lock in _locks.values() if lock.locked()]:
+        for lock in locked:
+            async with lock:
+                pass
+
+
 async def stop():
     global _stopping
     _stopping = True
@@ -3939,7 +4030,7 @@ async def handle_compact(rs: Responder, msg: Message):
     try:
         async with _shows_error(status):
             before, after = await s.compact(r)
-    except Stopped:
+    except Stopped, Stopping:
         return None
     await status.edit_text(f'Compacted {before} tokens to {after}.')
 

@@ -381,6 +381,78 @@ async def test_a_bot_takes_no_grant_while_its_ask_is_on_its_way():
         await asyncio.gather(*(s.task for s in seekers._seeking.values()))
 
 
+async def test_a_drain_withdraws_an_ask_that_waits_for_a_grant():
+    asked: list[list[int]] = []
+
+    async def ask(_: floor.Key, members: Sequence[int]) -> bool:
+        asked.append([*members])
+        return True
+
+    async def release(_: floor.Key) -> bool:
+        raise AssertionError('released a floor that no keeper granted')
+
+    seekers = floor.Seekers(ask, release)
+    channel = floor.Channel(KEY, lambda: [3], held(lambda _: asyncio.sleep(0)))
+    seekers.seek(channel)
+    await asyncio.sleep(0.01)
+    async with asyncio.timeout(1):
+        await seekers.drain()
+    assert asked == [[3], []]
+    assert seekers._seeking == {}
+    seekers.seek(channel)
+    assert seekers._seeking == {}
+
+
+async def test_a_stop_withdraws_again_an_ask_that_a_drain_failed_to_withdraw():
+    asked: list[list[int]] = []
+
+    async def ask(_: floor.Key, members: Sequence[int]) -> bool:
+        asked.append([*members])
+        # The keeper fails to answer the first withdrawal.
+        return bool(members) or len(asked) > 2
+
+    async def release(_: floor.Key) -> bool:
+        raise AssertionError('released a floor that no keeper granted')
+
+    seekers = floor.Seekers(ask, release)
+    seekers.seek(floor.Channel(KEY, lambda: [3], held(lambda _: asyncio.sleep(0))))
+    await asyncio.sleep(0.01)
+    async with asyncio.timeout(1):
+        await seekers.drain()
+        await seekers.stop()
+    assert asked == [[3], [], []]
+
+
+async def test_a_drain_returns_once_the_turn_that_holds_the_floor_gave_it_back():
+    released: list[floor.Key] = []
+    ended = asyncio.Event()
+
+    async def ask(key: floor.Key, members: Sequence[int]) -> bool:
+        if members:
+            asyncio.get_running_loop().call_soon(seekers.granted, key, members[0])
+        return True
+
+    async def release(key: floor.Key) -> bool:
+        released.append(key)
+        return True
+
+    async def run(_: int):
+        await ended.wait()
+
+    seekers = floor.Seekers(ask, release)
+    seekers.seek(floor.Channel(KEY, lambda: [3], held(run)))
+    await asyncio.sleep(0.01)
+    drained = asyncio.ensure_future(seekers.drain())
+    await asyncio.sleep(0.01)
+    assert not drained.done()
+    ended.set()
+    async with asyncio.timeout(1):
+        await drained
+    # The member still owes a turn, which waits for the next start.
+    assert released == [KEY]
+    assert seekers._seeking == {}
+
+
 async def test_a_bot_whose_members_turned_busy_declines_the_floor_to_the_next_bot():
     bots = Bots(lease_secs=60)
     one, two = bots.add(1, {3: 1}), bots.add(2, {4: 1})

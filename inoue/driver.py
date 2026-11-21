@@ -30,6 +30,11 @@ class DriverImpl(DataStore, Driver):
         if not is_debug:
             await do_notify(*stats(bot.bot, f'{ME} initiated'))
 
+    async def drain(self):
+        from .ai import drain
+
+        await drain()
+
     async def post_stop(self):
         from .ai import stop
 

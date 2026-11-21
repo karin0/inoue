@@ -3623,7 +3623,9 @@ async def restart(monkeypatch: pytest.MonkeyPatch, *, ahead: int):
     [(chat_id, thread_id, at, guest)] = db.ai_idle_sessions()
     assert at > time.time()
     db.set_ai_idle(chat_id, thread_id, (int(time.time()) + ahead, guest))
+    # The next start runs in a new process.
     monkeypatch.setattr(ai, 'sessions', {})
+    monkeypatch.setattr(ai, '_stopping', False)
     await ai.start()
 
 
@@ -3642,6 +3644,100 @@ async def test_a_restart_wakes_an_idle_private_session_at_its_time(
     assert clients[1].options.resume == clients[0].options.session_id
     assert all(c.disconnected for c in clients)
     assert not db.ai_idle_sessions()
+
+
+async def start_again(monkeypatch: pytest.MonkeyPatch):
+    '''Stops inoue and starts it again, as a new process does.'''
+    await ai.stop()
+    monkeypatch.setattr(ai, 'sessions', {})
+    monkeypatch.setattr(ai, '_stopping', False)
+    await ai.start()
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_drain_waits_for_the_running_turn_and_leaves_a_later_message_to_the_next_start(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    FakeClient.gate.clear()
+    # A turn that calls no tool takes no message that arrives meanwhile.
+    running = asyncio.create_task(owner('think'))
+    await spin()
+    drained = asyncio.create_task(ai.drain())
+    later = asyncio.create_task(owner('b'))
+    await spin()
+    assert not drained.done()
+    FakeClient.gate.set()
+    async with asyncio.timeout(1):
+        await asyncio.gather(running, drained)
+        rs = await later
+    assert [c.texts for c in clients] == [['think']]
+    assert rs.handle.edits[-1][0] == '(answered once inoue starts again)'
+    assert len(db.ai_inbox(0)) == 1
+    # The session closes once its turn ends.
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
+    await start_again(monkeypatch)
+    await settle()
+    assert clients[-1].texts == ['b']
+    assert db.ai_inbox(0) == []
+
+
+async def test_a_drain_ends_a_message_of_another_chat_with_an_error(clients: list[FakeClient]):
+    await ai.drain()
+    rs = await ask('a')
+    assert clients == []
+    assert rs.handle.edits[-1][0] == f'Stopping: {ai.Stopping()}'
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_wake_that_falls_due_in_a_drain_runs_once_inoue_starts(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
+):
+    await owner('a')
+    sid = clients[0].options.session_id
+    assert sid is not None
+    transcript(tmp_path, ai.workdir(USER_ID), sid, ('user', 'a'))
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    await ai.drain()
+    s = ai.sessions[(USER_ID, 0)]
+    s._cancel_idle()
+    s._arm_idle(time.time())
+    await spin()
+    assert s._idle is None
+    assert [c.texts for c in clients] == [['a']]
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    await start_again(monkeypatch)
+    await settle()
+    assert [c.texts for c in clients] == [['a'], ['wake']]
+
+
+@pytest.mark.usefixtures('members', 'posts')
+async def test_a_drain_gives_back_the_floor_of_a_member_that_runs_no_turn(
+    clients: list[FakeClient],
+):
+    await ai.drain()
+    await heard('hi all', 20)
+    held = give_floor(3, 1)
+    assert not await ai._load((USER_ID, 3), guest=False)._serve_once()
+    assert held.done()
+    assert clients == []
+    # The message of the channel waits for the next start.
+    assert len(db.ai_inbox(3)) == 1
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_drain_refuses_a_compaction_a_wake_and_a_fork(clients: list[FakeClient]):
+    await owner('a')
+    await ai.drain()
+    rs, msg = owner_chat('/compact')
+    await handle_compact(rs, msg)
+    assert rs.handle.edits[-1][0] == f'Stopping: {ai.Stopping()}'
+    s = ai.sessions[(USER_ID, 0)]
+    assert s.left
+    await s.wake()
+    assert isinstance(await s.fork(5, None), ai.Stopping)
+    assert [c.texts for c in clients] == [['a']]
+    assert db.get_ai_session(USER_ID, 5) is None
 
 
 @pytest.mark.usefixtures('posts')

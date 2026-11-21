@@ -220,6 +220,10 @@ class _Seeking:
     # task waits for the grant, so that it asks again with them.
     changed: asyncio.Future[None] | None = None
 
+    def poke(self):
+        if self.changed is not None and not self.changed.done():
+            self.changed.set_result(None)
+
     def recheck(self):
         if (
             self.changed is not None
@@ -256,8 +260,9 @@ class Seekers:
         # The time until which the keeper is given up.
         self._down: float = 0
         self._stopped = False
-        # The channels whose floors this bot failed to release, which the keeper
-        # takes back once the bot asks again.
+        # The channels whose floors this bot failed to release, or whose ask it
+        # failed to withdraw, which the keeper takes back once the bot asks
+        # again, and which a stop withdraws.
         self._unreleased: set[Key] = set()
 
     def seek(self, channel: Channel):
@@ -290,6 +295,15 @@ class Seekers:
         s.grant.set_result(s.channel.hold(member))
         return True
 
+    async def drain(self):
+        '''Seeks no floor from now on, withdraws the asks that wait for a grant,
+        and returns once each floor that this bot holds went back.'''
+        self._stopped = True
+        seeking = [*self._seeking.values()]
+        for s in seeking:
+            s.poke()
+        await asyncio.gather(*(s.task for s in seeking), return_exceptions=True)
+
     async def stop(self):
         '''Stops seeking, and tells the keeper that this bot waits for no floor
         and holds none, which a keeper that runs takes as the message arrives,
@@ -308,7 +322,7 @@ class Seekers:
     async def _seek(self, s: _Seeking):
         key = s.channel.key
         try:
-            while members := s.channel.ready():
+            while not self._stopped and (members := s.channel.ready()):
                 if time.time() < self._down:
                     held = s.channel.hold(self._choose(members))
                     holds = False
@@ -339,14 +353,16 @@ class Seekers:
         try:
             while not grant.done():
                 changed = s.changed = loop.create_future()
-                members = s.asked = tuple(s.channel.ready())
+                members = s.asked = () if self._stopped else tuple(s.channel.ready())
                 s.asking = True
                 try:
                     answered = await self._ask(key, members)
                 finally:
                     s.asking = False
                 if not answered:
-                    if members and not grant.done():
+                    if not members:
+                        self._unreleased.add(key)
+                    elif not grant.done():
                         self._down = time.time() + RETRY_SECS
                     break
                 self._unreleased.discard(key)

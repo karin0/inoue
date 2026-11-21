@@ -15,6 +15,16 @@ and rewrite argv, `reply` writes stdout and `capture` redirects it, so
 `reroute_cmd` runs a command from a document by rewriting the text and calling
 the route that `get_route` of `bot/dispatch.py` finds for it under `capture`.
 
+## Stops
+
+`bot/signals.py` takes SIGINT and SIGTERM over from the application. The first
+one calls `Driver.drain`, which starts no work from then on and returns once the
+work that runs has ended, and only then stops the application, which stops
+receiving updates. The work that runs may wait for an update, such as the answer
+of another bot, and the driver may keep the work that an update starts meanwhile
+for its next start, so updates keep arriving while it drains. `README.md` tells
+what this asks of a service manager.
+
 ## Output mechanisms
 
 Telegram offers three output mechanisms, and they differ on two axes.

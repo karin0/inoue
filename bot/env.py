@@ -27,6 +27,12 @@ class Driver(Protocol):
     def discard(self, key: str) -> None: ...
 
     def post_init(self) -> Awaitable[object]: ...
+
+    def drain(self) -> Awaitable[None]:
+        '''Starts no work from now on, and returns once the work that runs has
+        ended, while updates still arrive.'''
+        ...
+
     def post_stop(self) -> Awaitable[None]: ...
 
     @staticmethod
@@ -78,6 +84,9 @@ class MemoryDriver(Driver):
         self._store.pop(key, None)
 
     async def post_init(self) -> None:
+        pass
+
+    async def drain(self) -> None:
         pass
 
     async def post_stop(self) -> None:

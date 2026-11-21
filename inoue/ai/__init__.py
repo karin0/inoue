@@ -4,6 +4,7 @@ from .remote import sender as agent_bot
 from .session import (
     CWD,
     agents,
+    drain,
     handle_ai,
     handle_bot_message,
     handle_channel,
@@ -22,6 +23,7 @@ __all__ = [
     'agents',
     'bot_channel',
     'channel_of',
+    'drain',
     'forget',
     'handle_ai',
     'handle_bot_message',

@@ -7,12 +7,14 @@ from telegram.ext import Application, ApplicationBuilder, ContextTypes
 from . import env, tasks
 from .env import log
 from .request import AiohttpRequest, Request
+from .signals import on_signals
 
 if TYPE_CHECKING:
     from telegram import Bot
 
 
 async def _post_init(app: Application):
+    on_signals(app.stop_running, lambda: app.running)
     if n := (await app.bot.get_webhook_info()).pending_update_count:
         log.warning('Dropping %d pending updates', n)
     await app.bot.delete_webhook(drop_pending_updates=True)
@@ -55,6 +57,7 @@ def _build_app() -> Application:
 
 
 app = _build_app()
+
 
 bot: Bot = app.bot
 

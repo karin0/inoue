@@ -248,5 +248,12 @@ updates and holds a lock on `<me>.pid` in the working directory. It drops the up
 arrived while it was stopped, since running them at once would answer requests
 that have gone stale.
 
+SIGINT or SIGTERM stops inoue once the turns of Claude that run have ended, and
+the messages of the private chat that arrive meanwhile and that no running turn
+takes get their turns once it starts again, while a message of another chat gets an error, since the stop
+would lose it. A service manager must send the signal to inoue alone, since the
+Claude Code processes of those turns have to outlive it, as systemd does with
+`KillMode=mixed`, and must allow a stop as long as a turn may take.
+
 `uv sync --all-extras` and `uv run playwright install --only-shell chromium`
 prepare the tree.
