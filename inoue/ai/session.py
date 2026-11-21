@@ -25,6 +25,7 @@ from claude_agent_sdk import (
     HookMatcher,
     RateLimitEvent,
     ResultMessage,
+    SessionMessage,
     StreamEvent,
     SystemMessage,
     TextBlock,
@@ -116,7 +117,16 @@ from .history import (
     text_of,
     thread,
 )
-from .known import MARKDOWN, Known, Marked, marked, read, rewind_point, transcript_path
+from .known import (
+    MARKDOWN,
+    Known,
+    Marked,
+    held,
+    marked,
+    read,
+    rewind_point,
+    transcript_path,
+)
 from .mtproto import mtproto, page
 from .notify import Agent
 from .packs import stickers_tool
@@ -1968,7 +1978,8 @@ class Session:
         of its channels that arrived after that turn would come back as missed
         otherwise.'''
         async with self._held():
-            if (entry := await self._rewind_point(first, gone)) is None:
+            entries, texts, answers, last = await self._removal(gone)
+            if (entry := rewind_point(entries, first, texts, answers, last)) is None:
                 return
             await self._disconnect()
             fork = await asyncio.to_thread(fork_session, self._id, self._cwd, entry)
@@ -1979,23 +1990,28 @@ class Session:
             self._reading = create_task(self._read_tokens(fork.session_id, self._cwd))
             self._options = self._configure(fork.session_id)
 
-    async def lacks(self, first: Ref, gone: Sequence[tuple[Ref, Message]]):
-        '''Raises ValueError when the context holds one of `gone`, the messages
-        from `first` on, once the running turn ends.'''
+    async def holds(self, gone: Sequence[tuple[Ref, Message]]) -> set[Ref]:
+        '''The messages of `gone` that the context holds once the running turn
+        ends, or that the summary of its last compaction may hold.'''
         async with self._held():
-            if await self._rewind_point(first, gone) is not None:
-                raise ValueError('The context holds some of them, which /rewind removes.')
+            return {Ref(id) for id in held(*await self._removal(gone))}
 
-    async def _rewind_point(self, first: Ref, gone: Sequence[tuple[Ref, Message]]) -> str | None:
+    async def _removal(
+        self, gone: Sequence[tuple[Ref, Message]]
+    ) -> tuple[list[SessionMessage], dict[int, str | None], dict[int, str], int | None]:
+        '''The entries of the context, the texts of `gone`, the ids from the API
+        of the messages of Claude that some of them answer, and the latest
+        message that the session has seen, as `held` and `rewind_point` take
+        them.'''
         texts: dict[int, str | None] = {id: text_of(m) for id, m in gone}
-        answers = {
-            api_id
-            for _, m in gone
+        answers: dict[int, str] = {
+            id: api_id
+            for id, m in gone
             if (api_id := db.ai_answer(self._key[0], m.message_id)) is not None
         }
         last = row[2] if (row := db.get_ai_session(*self._key)) is not None else None
         entries = await asyncio.to_thread(read, self._id, self._cwd)
-        return rewind_point(entries, first, texts, answers, last)
+        return entries, texts, answers, last
 
     def _latest_of(self, events: Iterable[_Event]) -> Ref:
         '''The latest message of the record, or for a session of another chat
@@ -3984,35 +4000,48 @@ async def handle_rewind(rs: Responder, msg: Message):
     '''Agent: Rewinds the session to the reply'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat rewinds a session.')
-    await _remove(rs, msg, Session.rewind)
+    if (targets := await _targets(rs, msg)) is None:
+        return None
+    s, first, gone = targets
+    if s is not None:
+        try:
+            await s.rewind(first, gone)
+        except ValueError as e:
+            return await rs.reply_cached(str(e))
+    await _remove(msg, gone)
 
 
 @command
 async def handle_forget(rs: Responder, msg: Message):
-    '''Agent: Removes the reply and later messages from the chat history'''
+    '''Agent: Removes the reply and later messages that the context lacks from the chat history'''
     if msg.chat_id != USER_ID:
         return await rs.reply_cached('Only the private chat forgets messages.')
-    await _remove(rs, msg, Session.lacks)
+    if (targets := await _targets(rs, msg)) is None:
+        return None
+    s, _, gone = targets
+    if s is not None:
+        kept = await s.holds(gone)
+        gone = [(id, m) for id, m in gone if id not in kept]
+    await _remove(msg, gone)
 
 
-async def _remove(
-    rs: Responder,
-    msg: Message,
-    prepare: Callable[[Session, Ref, Sequence[tuple[Ref, Message]]], Awaitable[None]],
-):
-    '''Removes from the record the message that `msg` replies to, every later one
-    of its topic and `msg`, once `prepare` has readied the session of the topic,
-    unless it raises ValueError.'''
+async def _targets(
+    rs: Responder, msg: Message
+) -> tuple[Session | None, Ref, list[tuple[Ref, Message]]] | None:
+    '''The session of the topic of `msg`, and the message that `msg` replies to
+    with every later one of the topic, or None once it replied why it takes
+    none.'''
     if (target := reply(msg)) is None:
-        return await rs.reply_cached('Reply to the earliest message to remove.')
+        await rs.reply_cached('Reply to the earliest message to remove.')
+        return None
     if (first := ref(target)) is None:
-        return await rs.reply_cached('The record lacks that message.')
-    gone = since(*key(msg), first)
-    if (s := _session(msg, create=False)) is not None:
-        try:
-            await prepare(s, first, gone)
-        except ValueError as e:
-            return await rs.reply_cached(str(e))
+        await rs.reply_cached('The record lacks that message.')
+        return None
+    return _session(msg, create=False), first, since(*key(msg), first)
+
+
+async def _remove(msg: Message, gone: Sequence[tuple[Ref, Message]]):
+    '''Removes `gone` and `msg` from the record.'''
     db.delete_messages({id for id, _ in gone} | {_ref(msg)})
     # A removed message of `USER_ID` that waited for a turn gets none.
     for id, _ in gone:

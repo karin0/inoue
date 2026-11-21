@@ -4778,34 +4778,35 @@ async def test_forget_removes_only_the_record_of_messages_that_the_context_lacks
 
 
 @pytest.mark.parametrize(
-    ('turns', 'first', 'error'),
+    ('turns', 'first', 'kept'),
     [
-        (TURNS, 3, 'The context holds some of them, which /rewind removes.'),
-        (
-            (('user', prompt_of(1, 'a')), COMPACT, *TURNS[2:]),
-            2,
-            'Message 2 may lie in the context before its last compaction.',
-        ),
+        # The answer of the only turn stays, although no rewind can remove it.
+        (TURNS[:2], 2, [1, 2]),
+        (TURNS, 2, [1, 2, 3, 4]),
+        # The summary may hold A.
+        ((('user', prompt_of(1, 'a')), COMPACT, *TURNS[2:]), 2, [1, 2, 3, 4]),
     ],
 )
-async def test_forget_refuses_messages_that_the_context_holds(
+async def test_forget_keeps_the_messages_that_the_context_holds(
     clients: list[FakeClient],
     topic: list[TgMessage],
     tmp_path: Path,
     turns: tuple[tuple[str, object], ...],
     first: int,
-    error: str,
+    kept: list[int],
 ):
     rs, msg = owner_chat('a', 3)
     msg.message_id = 1
     await handle_ai(rs, msg, 'a')
     old = write_turns(tmp_path, *turns)
+    context = entry_texts(old)
     rs, msg = rewind_to(topic[first - 1], 5, '/forget')
     await handle_forget(rs, msg)
-    assert rs.replies == [(error, None, None)]
-    msg.set_reaction.assert_not_awaited()
+    assert rs.replies == []
+    msg.set_reaction.assert_awaited_once_with(ReactionEmoji.RED_HEART)
     assert db.get_ai_session(USER_ID, 3) == (old, ai.CWD, 4)
-    assert recorded(3) == [1, 2, 3, 4, 5]
+    assert recorded(3) == kept
+    assert entry_texts(old) == context
     assert len(clients) == 1
 
 

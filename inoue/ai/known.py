@@ -282,55 +282,87 @@ def _messages(o: object) -> Iterator[tuple[int, object, object, object]]:
             yield from _messages(v)
 
 
-def rewind_point(
+def _holds(
     entries: Sequence[SessionMessage],
-    first: int,
     gone: Mapping[int, object],
-    answers: Collection[str],
+    answers: Mapping[int, str],
     answered: int | None,
-) -> str | None:
-    '''The last entry that the context keeps once it loses the earliest turn of
-    `entries` that holds one of the messages from `first` on, or None when no
-    turn holds one. A turn holds a message as its prompt, as one that joined
-    it, as one of `gone` that it gives in full with the text there, or as an
-    answer of a message of Claude whose id from the API is in `answers`.
-    `answered` is the latest message that the session answered.
+) -> tuple[list[int], list[tuple[int, set[int]]], float]:
+    '''The entries that start a turn, each entry that holds some of `gone` with
+    them, and the message before which the summary of the last compaction may
+    hold any message. A turn holds a message of `gone`, which maps each to its
+    text, as its prompt, as one that joined it, as one that it gives in full
+    with that text, or as an answer of a message of Claude whose id from the
+    API `answers` maps it to. `answered` is the latest message that the session
+    answered.
 
     The transcript keeps no turn from before the last compaction, whose summary
     may hold a message from before the first turn after it.'''
-    compacted = bool(entries) and next(_objects(entries[0].message['content']), None) is None
-    turns: list[tuple[int, int | None]] = []
-    hit: int | None = None
+    by_answer: dict[str, set[int]] = {}
+    for id, api_id in answers.items():
+        by_answer.setdefault(api_id, set()).add(id)
+    turns: list[int] = []
+    prompts: list[int] = []
+    hits: list[tuple[int, set[int]]] = []
     for i, m in enumerate(entries):
-        content = m.message['content']
+        held: set[int] = set()
         if m.type == 'assistant':
-            if m.message['id'] in answers:
-                hit = i
+            held |= by_answer.get(m.message['id'], set())
         else:
-            for o, prompted in _objects(content):
+            for o, prompted in _objects(m.message['content']):
                 if prompted and isinstance(o, dict):
                     ids = [id for j in _joined(o) if (id := _message_id(j)) is not None]
                     # A system message after a tool result carries only `joined`.
                     if 'message' in o or 'event' in o:
-                        turns.append((i, id := _message_id(o)))
-                        if id is not None:
+                        turns.append(i)
+                        if (id := _message_id(o)) is not None:
+                            prompts.append(id)
                             ids.append(id)
-                    if any(id >= first for id in ids):
-                        hit = i
-                if any(gone.get(id, _ABSENT) == text for id, text, *_ in _messages(o)):
-                    hit = i
-        if hit is not None:
-            break
-    prompts = [id for _, id in turns if id is not None]
-    if compacted and first < (prompts[0] if prompts else _after(answered)):
+                    held.update(id for id in ids if id in gone)
+                held.update(id for id, text, *_ in _messages(o) if gone.get(id, _ABSENT) == text)
+        if held:
+            hits.append((i, held))
+    compacted = bool(entries) and next(_objects(entries[0].message['content']), None) is None
+    if not compacted:
+        summary = float('-inf')
+    elif prompts:
+        summary = prompts[0]
+    else:
+        summary = float('inf') if answered is None else answered + 1
+    return turns, hits, summary
+
+
+def rewind_point(
+    entries: Sequence[SessionMessage],
+    first: int,
+    gone: Mapping[int, object],
+    answers: Mapping[int, str],
+    answered: int | None,
+) -> str | None:
+    '''The last entry that the context keeps once it loses the earliest turn of
+    `entries` that holds one of `gone`, the messages from `first` on, or None
+    when no turn holds one, with `gone`, `answers` and `answered` as `_holds`
+    takes them.'''
+    turns, hits, summary = _holds(entries, gone, answers, answered)
+    if first < summary:
         raise ValueError(f'Message {first} may lie in the context before its last compaction.')
-    if hit is None:
+    if not hits:
         return None
-    start = next((i for i, _ in reversed(turns) if i <= hit), 0)
+    hit = hits[0][0]
+    start = next((i for i in reversed(turns) if i <= hit), 0)
     if start == 0:
         raise ValueError(f'The context holds nothing before message {first}.')
     return entries[start - 1].uuid
 
 
-def _after(answered: int | None) -> float:
-    return float('inf') if answered is None else answered + 1
+def held(
+    entries: Sequence[SessionMessage],
+    gone: Mapping[int, object],
+    answers: Mapping[int, str],
+    answered: int | None,
+) -> set[int]:
+    '''The messages of `gone` that the context of `entries` holds or that the
+    summary of its last compaction may hold, with `gone`, `answers` and
+    `answered` as `_holds` takes them.'''
+    _, hits, summary = _holds(entries, gone, answers, answered)
+    return {id for _, ids in hits for id in ids} | {id for id in gone if id < summary}

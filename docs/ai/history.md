@@ -58,8 +58,11 @@ the message of the reply that a removed turn held stays in the record and
 reaches the session only through the chat tools, such as the prompt of the turn
 whose answer the reply is to, or a message that first reached `missed` there.
 
-`/forget` removes the same messages from the record alone, so that no later turn
-of the session reads them there, and refuses a message that the context holds,
-which only `/rewind` can remove. A `/btw` and its answers are messages that
-`/forget` takes, since the context of the session keeps nothing of that turn.
-Both work in the private chat alone.
+`/forget` removes from the same messages those that the context lacks, from the
+record alone, so that no later turn of the session reads them there, such as in
+`missed`. It keeps every message that the context holds or that the summary of
+its last compaction may hold, which leaves the record as consistent with the
+context as before, even when no `/rewind` can remove them, such as the answer
+of the first turn. A `/btw` and its answers are messages that `/forget` takes,
+since the context of the session keeps nothing of that turn. Both work in the
+private chat alone.

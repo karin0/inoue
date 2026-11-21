@@ -173,7 +173,7 @@ not ask to show.
 | `/grants` | lists the grants of every agent, each with a button that revokes it |
 | `/cancel <id>` | cancels the task with that id, which `/agents` lists, unless its turn has started |
 | `/rewind` | in reply to a message of a topic of the private chat, removes that message, every later one of the topic and the command from the record of the chat, and moves the session to right before the earliest turn that holds one of them. The messages stay in the chat. It refuses a message that the summary of the last compaction may hold |
-| `/forget` | removes the same messages from the record alone, so that no later turn reads them, and refuses when the context holds one of them |
+| `/forget` | removes from the record alone those of the same messages that the context lacks, so that no later turn reads them, and keeps those that the context holds |
 
 [docs/ai-guide.md](docs/ai-guide.md) covers how the sessions of the private chat
 differ from those of other chats, the agents, the files that a session reads
