@@ -110,7 +110,6 @@ def search(path: Path, pattern: re.Pattern[str], context: int) -> list[Fields]:
 def transcript_tool(session_id: str, cwd: str) -> SdkMcpTool[TranscriptArgs]:
     '''The tool that searches the transcript of the session `session_id` that
     runs in `cwd`. A copy of the session searches the same transcript.'''
-    path = transcript_path(session_id, cwd)
 
     @tool(
         'transcript',
@@ -128,6 +127,8 @@ def transcript_tool(session_id: str, cwd: str) -> SdkMcpTool[TranscriptArgs]:
         except re.error as e:
             raise ValueError(f'Bad pattern: {e}') from None
         context = max(0, min(args.get('context', 2), CONTEXT_LIMIT))
+        # Claude Code may create the directory of the transcript after the tool.
+        path = transcript_path(session_id, cwd)
         entries = await asyncio.to_thread(search, path, pattern, context)
         return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 

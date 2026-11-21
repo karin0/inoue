@@ -52,11 +52,26 @@ def _said(block: Mapping[str, object]) -> str | None:
     return None
 
 
+# The length of the name of a project directory past which the name ends in
+# a hash, which Claude Code computes otherwise than the SDK.
+_PROJECT_CHARS = 200
+
+
 def transcript_path(session_id: str, cwd: str) -> Path:
     '''The file where the CLI keeps the transcript of a session that runs in
     `cwd`, which a session lacks before its first turn.'''
-    home = os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude'
-    return Path(home, 'projects', project_key_for_directory(cwd), f'{session_id}.jsonl')
+    projects = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude', 'projects')
+    directory = projects / (key := project_key_for_directory(cwd))
+    name = f'{session_id}.jsonl'
+    # A long name shares the part before the hash with those of other
+    # directories, so the session file tells them apart.
+    if len(key) > _PROJECT_CHARS and not (directory / name).exists() and projects.is_dir():
+        prefix = f'{key[:_PROJECT_CHARS]}-'
+        directory = next(
+            (d for d in projects.iterdir() if d.name.startswith(prefix) and (d / name).exists()),
+            directory,
+        )
+    return directory / name
 
 
 def _added(session_id: str, cwd: str) -> dict[str, list[SessionMessage]]:

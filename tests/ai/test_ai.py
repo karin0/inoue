@@ -63,7 +63,7 @@ from inoue.ai import channels, floor, packs, pages, remote, tool_socket
 from inoue.ai import session as ai
 from inoue.ai.chat_tools import Ref
 from inoue.ai.history import agent_markup, record, ref
-from inoue.ai.known import Known
+from inoue.ai.known import Known, transcript_path
 from inoue.ai.schedule import Quota, Task, report
 from inoue.ai.send import AgentSends, send_tool
 from inoue.ai.session import (
@@ -151,7 +151,6 @@ class FakeClient:
         self.texts: list[str] = []
         self.added: list[object] = []
         self.disconnected = False
-        self.interrupted = False
         self.instances.append(self)
 
     async def connect(self):
@@ -167,6 +166,12 @@ class FakeClient:
         if self.dead:
             raise CLIConnectionError('Cannot write to terminated process (exit code: 143)')
         self.prompts.append(prompt)
+        # The CLI writes the transcript from the first prompt on.
+        o = self.options
+        if (sid := o.session_id or (None if o.fork_session else o.resume)) is not None:
+            path = transcript_path(sid, str(o.cwd))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
         match json.loads(prompt) if prompt[0] == '{' else prompt:
             case (
                 {'message': {'text': text}}
@@ -242,10 +247,6 @@ class FakeClient:
                     case {'hookSpecificOutput': {'additionalContext': str(context)}}:
                         self.added.append(json.loads(context))
 
-    async def interrupt(self):
-        self.interrupted = True
-        type(self).gate.set()
-
     async def get_context_usage(self) -> dict[str, object]:
         if self.dead:
             raise CLIConnectionError('dead')
@@ -278,7 +279,7 @@ def fake_options(**args: object) -> ClaudeAgentOptions:
     }
     if (summary := cast('Callable[[str], None] | None', args['summary'])) is not None:
         hooks[cast('HookEvent', 'PostCompact')] = [ai._summary_hook(summary)]
-    return ClaudeAgentOptions(hooks=hooks)
+    return ClaudeAgentOptions(hooks=hooks, cwd=cast('str', args['cwd']))
 
 
 @pytest.fixture(autouse=True)
@@ -2281,6 +2282,27 @@ async def test_stop_closes_an_idle_session_until_its_next_turn(clients: list[Fak
     query.answer.assert_awaited_once()
 
 
+async def test_the_stop_button_answers_before_the_stop_ends(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    rs, msg = owner_chat('a', 3)
+    await handle_ai(rs, msg, 'a')
+    stopping = asyncio.Event()
+
+    async def stop(_: ai.Session):
+        await stopping.wait()
+
+    monkeypatch.setattr(ai.Session, 'stop', stop)
+    query = MagicMock(answer=AsyncMock())
+    rs = MagicMock()
+    rs.as_edit_handle.return_value = MagicMock(edit_rich=AsyncMock())
+    pressed = asyncio.ensure_future(ai.handle_stop(rs, query, USER_ID, 3))
+    await spin()
+    query.answer.assert_awaited_once_with()
+    stopping.set()
+    await pressed
+
+
 async def test_the_refresh_button_shows_the_list_again():
     rs = MagicMock()
     rs.as_edit_handle.return_value = handle = MagicMock(edit_rich=AsyncMock())
@@ -2290,21 +2312,31 @@ async def test_the_refresh_button_shows_the_list_again():
     query.answer.assert_awaited_once_with()
 
 
-async def test_stop_interrupts_the_turn_that_runs(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+@pytest.mark.usefixtures('posts')
+@pytest.mark.parametrize('connected', [True, False])
+async def test_stop_ends_the_turn_that_runs_with_its_message(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], connected: bool
 ):
     # A turn reads the transcript in a thread, which `spin` does not wait for.
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
     FakeClient.gate.clear()
-    running = asyncio.create_task(handle_ai(*owner_chat('a', 3), 'a'))
+    if not connected:
+        monkeypatch.setattr(FakeClient, 'connect', lambda _: asyncio.Event().wait())
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 10
+    msg.media_group_id = None
+    running = asyncio.create_task(handle_ai(rs, msg, 'a'))
     await spin()
+    # `/agents` offers the Stop.
+    assert ai.sessions[USER_ID, 3].state(None) == 'running'
     async with asyncio.timeout(2):
         await stop(USER_ID, 3)
-    await running
+        await running
     [client] = clients
-    assert client.interrupted
-    assert client.disconnected
+    assert len(client.prompts) == connected
+    assert client.disconnected == connected
     assert db.ai_idle_sessions() == []
+    assert queued() == []
 
 
 async def test_session_in_the_private_chat_also_prints_the_id_of_its_agent(
@@ -2633,6 +2665,29 @@ async def test_a_failed_fork_leaves_no_session_in_its_topic(
     assert len([r for r in caplog.records if 'turn failed' in r.getMessage()]) == 1
 
 
+async def test_a_fork_that_a_stop_ends_before_its_first_prompt_leaves_no_session(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], topics: AsyncMock
+):
+    await owner('a')
+    reading = asyncio.Event()
+
+    async def blocked(self: ai.Session) -> Known:
+        reading.set()
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    monkeypatch.setattr(ai.Session, 'known', blocked)
+    rs, msg = owner_chat('/fork')
+    forking = asyncio.ensure_future(handle_fork(rs, msg, ''))
+    await reading.wait()
+    async with asyncio.timeout(2):
+        await ai.sessions[USER_ID, 9].stop()
+        await forking
+    assert rs.replies == [('Stopped: /agents stopped the session.', None, None)]
+    assert db.get_ai_session(USER_ID, 9) is None
+    assert (USER_ID, 9) not in ai.sessions
+
+
 @pytest.mark.usefixtures('posts')
 async def test_a_message_to_the_topic_of_a_failed_fork_runs_in_a_new_session(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], topics: AsyncMock
@@ -2655,6 +2710,33 @@ async def test_a_message_to_the_topic_of_a_failed_fork_runs_in_a_new_session(
         await asyncio.gather(*sent)
     assert [c.texts for c in clients] == [['a'], ['wake'], ['b']]
     assert queued() == []
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_fork_of_a_session_without_a_transcript_starts_anew_and_resumes_itself(
+    clients: list[FakeClient], topics: AsyncMock
+):
+    ai._load((USER_ID, 0), guest=False)
+    rs, msg = owner_chat('/fork')
+    await handle_fork(rs, msg, '')
+    assert rs.replies == [('Forked the session into a new topic.', None, None)]
+    [copy] = clients
+    assert (copy.options.resume, copy.options.fork_session) == (None, False)
+    await ai.sessions[USER_ID, 9].stop()
+    await ask_in(9, 'b', 10)
+    assert clients[1].options.resume == copy.options.session_id
+
+
+@pytest.mark.usefixtures('posts')
+async def test_btw_in_a_session_without_a_transcript_asks_a_new_session(
+    clients: list[FakeClient],
+):
+    ai._load((USER_ID, 3), guest=False)
+    rs, msg = btw('b', 2)
+    await handle_btw(rs, msg, 'b')
+    [copy] = clients
+    assert (copy.options.resume, copy.options.fork_session) == (None, False)
+    assert copy.texts == ['b']
 
 
 async def test_fork_needs_a_session_of_the_private_chat(
@@ -3517,9 +3599,12 @@ async def restart(monkeypatch: pytest.MonkeyPatch, *, ahead: int):
 
 
 async def test_a_restart_wakes_an_idle_private_session_at_its_time(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock, tmp_path: Path
 ):
     await owner('a')
+    sid = clients[0].options.session_id
+    assert sid is not None
+    transcript(tmp_path, ai.workdir(USER_ID), sid, ('user', 'a'))
     monkeypatch.setattr(ai, 'IDLE_SECS', 0)
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     await restart(monkeypatch, ahead=1)
@@ -3528,6 +3613,18 @@ async def test_a_restart_wakes_an_idle_private_session_at_its_time(
     assert clients[1].options.resume == clients[0].options.session_id
     assert all(c.disconnected for c in clients)
     assert not db.ai_idle_sessions()
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_restart_starts_anew_a_session_whose_first_prompt_never_went_out(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    sid = str(uuid.uuid4())
+    db.add_ai_session(USER_ID, 3, sid, cast('str', ai.CWD))
+    await ask_in(3, 'a', 10)
+    [client] = clients
+    assert client.options.resume is None
+    assert client.options.session_id == sid
 
 
 @pytest.mark.parametrize('compacts', [True, False])
@@ -3751,7 +3848,7 @@ def private_tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, SdkMcpTool]:
             dice=cast('DiceSender', args['dice']),
             agent=cast('AgentSends | None', args['sends']),
         )
-        return ClaudeAgentOptions()
+        return ClaudeAgentOptions(cwd=cast('str', args['cwd']))
 
     monkeypatch.setattr(ai, '_options', options)
     return tools
@@ -7153,6 +7250,162 @@ async def test_a_stop_waits_for_a_turn_that_ends_to_forget_its_events(
     shown.set()
     await stopping
     assert queued() == []
+
+
+async def test_the_stop_of_agents_ends_a_turn_in_a_copy_of_the_session(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    # A turn reads the transcript in a thread, which `spin` does not wait for.
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    await waiting('a', 1)[1]
+    FakeClient.gate.clear()
+    rs, msg = btw('b', 2)
+    aside = asyncio.ensure_future(handle_btw(rs, msg, 'b'))
+    await spin()
+    _, copy = clients
+    async with asyncio.timeout(2):
+        await ai.sessions[USER_ID, 3].stop()
+        await aside
+    assert copy.disconnected
+    assert copy.texts == ['b']
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_turn_after_one_that_the_stop_of_agents_ended_runs_on_a_new_client(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', AsyncMock())
+    await ask_in(3, 'a', 10)
+    session = ai.sessions[USER_ID, 3]
+    FakeClient.gate.clear()
+    await spin()
+    # The wake of the idle timer runs, and a message waits for the next turn.
+    assert clients[0].texts == ['a', 'wake']
+    rs, msg = owner_chat('b', 3)
+    msg.message_id = 11
+    msg.media_group_id = None
+    running = asyncio.create_task(handle_ai(rs, msg, 'b'))
+    await spin()
+    stopping = asyncio.create_task(session.stop())
+    await spin()
+    FakeClient.gate.set()
+    async with asyncio.timeout(2):
+        await asyncio.gather(running, stopping)
+    assert [c.texts for c in clients] == [['a', 'wake'], ['b']]
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_turn_nested_in_one_that_ended_leaves_no_turn_running(clients: list[FakeClient]):
+    await ask_in(3, 'a', 10)
+    session = ai.sessions[USER_ID, 3]
+    turn, nested = (ai._Turn(MagicMock(), MagicMock(), []) for _ in range(2))
+    # The `pre-compact` turn runs in a task of the SDK, which a cancel of the
+    # turn around it ends later.
+    inner = session._running(nested)
+    with session._running(turn):
+        inner.__enter__()
+    inner.__exit__(None, None, None)
+    assert session._now is None
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_second_stop_leaves_the_client_of_the_turn_closed(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    disconnecting = asyncio.Event()
+
+    async def disconnect(self: FakeClient):
+        disconnecting.set()
+        await asyncio.sleep(0.01)
+        self.disconnected = True
+
+    monkeypatch.setattr(FakeClient, 'disconnect', disconnect)
+    FakeClient.gate.clear()
+    running = asyncio.create_task(ask_in(3, 'a', 10))
+    await spin()
+    session = ai.sessions[USER_ID, 3]
+    first = asyncio.create_task(session.stop())
+    await disconnecting.wait()
+    async with asyncio.timeout(2):
+        await asyncio.gather(session.stop(), first, running)
+    assert clients[0].disconnected
+
+
+async def test_a_second_stop_leaves_the_copy_of_the_session_closed(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    await waiting('a', 1)[1]
+    disconnecting = asyncio.Event()
+
+    async def disconnect(self: FakeClient):
+        disconnecting.set()
+        await asyncio.sleep(0.01)
+        self.disconnected = True
+
+    monkeypatch.setattr(FakeClient, 'disconnect', disconnect)
+    FakeClient.gate.clear()
+    aside = asyncio.ensure_future(handle_btw(*btw('b', 2), 'b'))
+    await spin()
+    session = ai.sessions[USER_ID, 3]
+    first = asyncio.create_task(session.stop())
+    await disconnecting.wait()
+    async with asyncio.timeout(2):
+        await asyncio.gather(session.stop(), first, aside)
+    assert all(c.disconnected for c in clients)
+
+
+@pytest.mark.usefixtures('posts')
+async def test_a_stop_before_the_first_prompt_of_a_session_leaves_it_to_start_anew(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    reading = asyncio.Event()
+    known = AsyncMock(return_value=Known({}, {}, {}, None))
+
+    async def blocked(self: ai.Session) -> Known:
+        reading.set()
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    monkeypatch.setattr(ai.Session, 'known', blocked)
+    running = asyncio.create_task(ask_in(3, 'a', 10))
+    await reading.wait()
+    session = ai.sessions[USER_ID, 3]
+    async with asyncio.timeout(2):
+        await session.stop()
+        await running
+    monkeypatch.setattr(ai.Session, 'known', known)
+    await ask_in(3, 'b', 11)
+    first, second = clients
+    assert first.prompts == []
+    assert second.options.resume is None
+    assert second.options.session_id == first.options.session_id
+
+
+async def test_the_stop_of_agents_ends_compact_without_an_error(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    await owner('a')
+    compacting = asyncio.Event()
+
+    async def hook(text: str):
+        if text == '/compact':
+            compacting.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    rs, msg = owner_chat('/compact')
+    running = asyncio.ensure_future(handle_compact(rs, msg))
+    await compacting.wait()
+    async with asyncio.timeout(2):
+        await ai.sessions[USER_ID, 0].stop()
+        await running
+    assert rs.handle.edits[-1][0] == 'Stopped: /agents stopped the session.'
+    assert clients[0].disconnected
 
 
 @pytest.mark.usefixtures('members', 'posts')

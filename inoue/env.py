@@ -79,9 +79,13 @@ def confine(environ: MutableMapping[str, str]):
     and `PTB_TIMEDELTA`, since the rest of the configuration holds secrets and
     every child process inherits the environment. It also removes the virtual
     environment of the interpreter from `PATH`, so a child runs the system's
-    Python.'''
+    Python, and takes the `CLAUDE_CONFIG_DIR` of `ai_env`, where Claude Code
+    keeps the transcripts that inoue reads.'''
+    config = ai_env(environ).get('CLAUDE_CONFIG_DIR')
     for k in [k for k in environ if k not in _KEPT and not k.startswith(('XDG_', 'LC_'))]:
         del environ[k]
+    if config is not None:
+        environ['CLAUDE_CONFIG_DIR'] = config
     if sys.prefix != sys.base_prefix:
         venv = os.path.join(sys.prefix, 'bin')
         environ['PATH'] = os.pathsep.join(p for p in environ['PATH'].split(os.pathsep) if p != venv)

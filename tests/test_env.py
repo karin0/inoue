@@ -41,6 +41,15 @@ def test_confine_keeps_the_path_of_an_interpreter_outside_a_venv(
     assert environ == {'PATH': f'{sys.prefix}/bin:/usr/bin'}
 
 
+def test_confine_gives_inoue_the_config_directory_of_claude_code(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(sys, 'base_prefix', sys.prefix)
+    environ = {'PATH': '/usr/bin', 'AI_ENV_CLAUDE_CONFIG_DIR': '/cfg', 'CLAUDE_CONFIG_DIR': '/x'}
+    confine(environ)
+    assert environ == {'PATH': '/usr/bin', 'CLAUDE_CONFIG_DIR': '/cfg'}
+
+
 def test_only_the_ai_env_variables_reach_claude_under_their_own_names():
     environ = {'AI_ENV_GIT_CONFIG_GLOBAL': '/app/gitconfig', 'GIT_CONFIG_GLOBAL': '/home/u/g'}
     assert ai_env(environ) == {'GIT_CONFIG_GLOBAL': '/app/gitconfig'}

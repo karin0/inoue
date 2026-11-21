@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from inoue.ai.chat_tools import Ref
-from inoue.ai.known import Known, Marked, marked, read, rewind_point
+from inoue.ai.known import Known, Marked, marked, read, rewind_point, transcript_path
 from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
@@ -454,3 +454,37 @@ def test_a_message_that_a_prompt_gives_by_reference_keeps_its_content(
     )
     known = Known.read(SESSION, str(tmp_path))
     assert known.fold({'id': 3, 'from': OWNER, 'text': 'a'}) == {'id': 3}
+
+
+def test_the_transcript_lies_in_the_config_directory_of_claude_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    path = transcript_path('sid', '/a')
+    assert (path.parent.parent, path.name) == (tmp_path / 'projects', 'sid.jsonl')
+
+
+def test_the_transcript_of_a_long_directory_lies_where_claude_code_hashed_its_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    cwd = '/a' * 150
+    computed = transcript_path('sid', cwd)
+    assert len(computed.parent.name) > 200
+    hashed = tmp_path / 'projects' / f'{computed.parent.name[:200]}-other'
+    hashed.mkdir(parents=True)
+    (hashed / 'sid.jsonl').touch()
+    assert transcript_path('sid', cwd) == hashed / 'sid.jsonl'
+
+
+def test_the_transcript_of_a_long_directory_lies_where_its_session_file_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    cwd = '/a' * 150
+    prefix = transcript_path('sid', cwd).parent.name[:200]
+    paths = [tmp_path / 'projects' / f'{prefix}-{suffix}' / f'{suffix}.jsonl' for suffix in 'ab']
+    for path in paths:
+        path.parent.mkdir(parents=True)
+        path.touch()
+    assert [transcript_path(suffix, cwd) for suffix in 'ab'] == paths

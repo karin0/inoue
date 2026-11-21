@@ -181,7 +181,9 @@ started, inoue keeps only the variables of the user's paths, locale and session
 bus in its environment, so no process it starts, such as a command or Claude
 Code with its hooks, inherits a secret. Claude Code and the commands of its shell
 tool also get each variable `AI_ENV_<NAME>` as `<NAME>`, such as a
-`GIT_CONFIG_GLOBAL` of their own, while the other processes of inoue do not. These
+`GIT_CONFIG_GLOBAL` of their own, while the other processes of inoue do not,
+other than a `CLAUDE_CONFIG_DIR`, which inoue takes to read the transcripts of
+Claude Code. These
 variables must hold no secret, and a path among them must be absolute, since
 Claude runs in several directories. The kernel still shows the environment
 that inoue started with in `/proc/<pid>/environ`, which every process of the

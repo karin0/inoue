@@ -117,7 +117,7 @@ from .history import (
     text_of,
     thread,
 )
-from .known import MARKDOWN, Known, Marked, marked, read, rewind_point
+from .known import MARKDOWN, Known, Marked, marked, read, rewind_point, transcript_path
 from .mtproto import mtproto, page
 from .notify import Agent
 from .packs import stickers_tool
@@ -1057,6 +1057,10 @@ def _in_turn(tool: Tool) -> Tool:
     return dataclasses.replace(tool, handler=handler)
 
 
+class Stopped(Exception):
+    '''The Stop of `/agents` ended the work of a session.'''
+
+
 @dataclass(eq=False, slots=True)
 class _Waiter:
     '''The caller that waits for the turn of an event, which a restart loses:
@@ -1216,19 +1220,19 @@ class Session:
         '_history',
         '_options',
         '_id',
-        '_resume',
+        '_forked_from',
         '_lock',
         '_client',
         '_idle',
         '_guest',
-        '_now',
+        '_turns',
         '_deadline',
         '_left',
         '_configure',
         '_compacted',
         '_tokens',
         '_reading',
-        '_halting',
+        '_work',
         '_joining',
     )
 
@@ -1243,16 +1247,17 @@ class Session:
         os.makedirs(cwd, exist_ok=True)
         self._cwd = cwd
         self._key = key
-        self._now: _Turn | None = None
-        # Whether the Stop of `/agents` cancels the turn that runs.
-        self._halting = False
+        # The turns that run, each inside the one before it.
+        self._turns: list[_Turn] = []
+        # The task of the turn or of the compaction of `/compact` that runs,
+        # which the Stop of `/agents` cancels.
+        self._work: asyncio.Task | None = None
         # The deadline of the turn that runs on `_client`.
         self._deadline: asyncio.Timeout | None = None
         # The turns without a message of `USER_ID` that may still run.
         self._left = UNATTENDED_TURNS
-        # The session that the next client resumes once it has a transcript,
-        # which is another session that `fork` copies.
-        self._resume = sid
+        # The session that the first client copies, which `fork` sets.
+        self._forked_from: str | None = None
         if sid is None:
             sid = str(uuid.uuid4())
             db.add_ai_session(*key, sid, cwd)
@@ -1402,29 +1407,47 @@ class Session:
         made: _Event | None = None,
     ) -> Exception | None:
         '''Runs a turn about `events` on the client that `run` gives, unless they
-        are ephemeral, and returns its error. The events wait again when a stop
-        interrupts the turn, other than the event `made` that the caller made
-        for the turn, such as a wake, so the stored ones run once inoue starts.
-        A turn that the Stop of `/agents` cancels ends as an interrupted one
-        does.'''
-        error = None
-        try:
+        are ephemeral, and returns its error. The events wait again when a cancel
+        of the caller interrupts the turn, such as a stop of inoue, other than
+        the event `made` that the caller made for the turn, such as a wake, so
+        the stored ones run once inoue starts. A turn that the Stop of `/agents`
+        ends has no error.'''
+
+        async def turn():
             if events[0].ephemeral:
                 async with self._copy() as client:
                     await self._turn_of(client, events)
             else:
                 await run(lambda client: self._turn_of(client, events))
+
+        error = None
+        try:
+            await self._stoppable(turn())
+        except Stopped:
+            pass
         except Exception as e:
             error = e
         except BaseException:
-            if self._halting:
-                create_task(self._finish(events, None))
-            else:
-                self._untake(e for e in events if e is not made)
+            self._untake(e for e in events if e is not made)
             raise
         # The lock stays held until the events are forgotten.
         await _through(self._finish(events, error))
         return error
+
+    async def _stoppable[T](self, work: Coroutine[object, object, T]) -> T:
+        '''Runs `work` in a task that the Stop of `/agents` cancels, and raises
+        `Stopped` then.'''
+        task = self._work = asyncio.create_task(work)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            caller = asyncio.current_task()
+            # A cancel of the caller cancels `work` as well.
+            if caller is None or caller.cancelling():
+                raise
+            raise Stopped('/agents stopped the session.') from None
+        finally:
+            self._work = None
 
     def _running_events(self) -> bool:
         '''Whether a turn of Claude runs, even in a copy of the session, which a
@@ -1740,7 +1763,7 @@ class Session:
                 ),
                 source=_source(events, now.call.source),
             )
-            self._now = dataclasses.replace(now, call=call)
+            self._turns[-1] = dataclasses.replace(now, call=call)
         if attended:
             self._left = UNATTENDED_TURNS
         for e in events:
@@ -1773,7 +1796,7 @@ class Session:
             log.info('ai: %s: rewound to %s in %s', self._id, entry, fork.session_id)
             # `/clear` may have cleared the row meanwhile.
             db.rewind_ai_session(*self._key, self._id, fork.session_id)
-            self._id = self._resume = fork.session_id
+            self._id = fork.session_id
             self._reading = create_task(self._read_tokens(fork.session_id, self._cwd))
             self._options = self._configure(fork.session_id)
 
@@ -1973,15 +1996,21 @@ class Session:
         result = await self._turn(client, '/compact', see, cause=cause)
         return None if compacted else result
 
+    @property
+    def _now(self) -> _Turn | None:
+        '''The turn that runs, inside any other.'''
+        return self._turns[-1] if self._turns else None
+
     @contextmanager
     def _running(self, turn: _Turn) -> Generator[None]:
         # A `pre-compact` turn runs inside the turn whose compaction it precedes,
-        # which runs no tool until the compaction ends.
-        outer, self._now = self._now, turn
+        # which runs no tool until the compaction ends. It runs in a task of the
+        # SDK, so it may end after a cancel ended that turn.
+        self._turns.append(turn)
         try:
             yield
         finally:
-            self._now = outer
+            self._turns = [t for t in self._turns if t.events is not turn.events]
 
     def _keep_summary(self, text: str):
         path = Path(self._cwd, COMPACTIONS_DIR, f'{datetime.now():%Y-%m-%dT%H%M}.md')
@@ -2032,11 +2061,12 @@ class Session:
     async def _copy(self) -> AsyncGenerator[ClaudeSDKClient]:
         '''A client of a copy of the session, which writes a transcript of its
         own and never compacts.'''
+        resume = self._id if self._transcribed() else self._forked_from
         client = ClaudeSDKClient(
             dataclasses.replace(
                 self._options,
-                resume=self._id,
-                fork_session=True,
+                resume=resume,
+                fork_session=resume is not None,
                 env={**self._options.env, 'DISABLE_AUTO_COMPACT': '1'},
             )
         )
@@ -2044,7 +2074,7 @@ class Session:
         try:
             yield client
         finally:
-            await client.disconnect()
+            await _through(client.disconnect())
 
     @asynccontextmanager
     async def serving(self) -> AsyncGenerator[str]:
@@ -2309,7 +2339,7 @@ class Session:
 
         async with self._held():
             self._cancel_idle()
-            tokens = await self._run(compact)
+            tokens = await self._stoppable(self._run(compact))
             await self._close(compact=False)
         return tokens
 
@@ -2352,7 +2382,8 @@ class Session:
                 log.warning('ai: %s: %s, reconnecting', self._id, e)
                 await self._close(compact=False)
                 return await work(await self._connect())
-        except Exception:
+        except BaseException:
+            # The CLI may still run the work that ended halfway.
             await self._close(compact=False)
             raise
 
@@ -2387,7 +2418,8 @@ class Session:
         async with self._held():
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
             s = Session(k, guest=False)
-            s._resume = self._id
+            # A session without a transcript leaves nothing to copy.
+            s._forked_from = self._id if self._transcribed() else self._forked_from
             wake: Fields = {'event': 'wake'}
             # The copy keeps the tool definitions of this session, whose shell
             # tool gives the directory of this session.
@@ -2398,6 +2430,10 @@ class Session:
             async with s._held():
                 event = _live('wake', wake)
                 error = await s._run_events([event], s._serve, made=event)
+            # A Stop before the first prompt of the copy left it without a
+            # transcript.
+            if error is None and not s._transcribed():
+                error = Stopped('/agents stopped the session.')
             if error is not None:
                 # `/clear` in the topic may have replaced the copy meanwhile.
                 if sessions.get(k) is s:
@@ -2411,7 +2447,7 @@ class Session:
     def state(self, idle: int | None) -> str | None:
         '''The state of the session in `/agents`, whose idle timer falls due
         at `idle`, or None while it is closed.'''
-        if self._now is not None:
+        if self._work is not None or self._now is not None:
             return 'running'
         if idle is None:
             return None
@@ -2451,20 +2487,13 @@ class Session:
             await self._run_events([wake, *self._take(join=True)], self._serve, made=wake)
 
     async def stop(self):
-        '''Interrupts the turn that runs and closes the session, which wakes
-        no more until its next turn.'''
-        # Cancelling first interrupts an idle compaction or wake that holds the
-        # lock, which takes its events with it, as the interrupt does.
-        self._halting = True
-        try:
-            if (idle := self._idle) is not None:
-                self._cancel_idle()
-                await asyncio.wait({idle})
-            if self._now is not None and (client := self._client) is not None:
-                async with asyncio.timeout(CONNECT_SECS):
-                    await client.interrupt()
-        finally:
-            self._halting = False
+        '''Cancels the turn or the compaction that runs, and closes the session,
+        which wakes no more until its next turn.'''
+        if self._work is not None:
+            self._work.cancel()
+        else:
+            # An idle compaction holds the lock without a turn.
+            self._cancel_idle()
         async with self._held():
             self._cancel_idle()
             await self._close(compact=False)
@@ -2497,7 +2526,7 @@ class Session:
             self._compacted = False
             await self._disconnect()
         if (client := self._client) is None:
-            resume = self._resume
+            resume = self._id if self._transcribed() else self._forked_from
             # A copy of the session shares the system prompt of this client.
             self._options = dataclasses.replace(
                 self._options,
@@ -2513,10 +2542,13 @@ class Session:
             )
             await _connected(client)
             self._client = client
-            # The transcript exists from the first prompt on, and the CLI refuses
-            # to create it again under the same id.
-            self._resume = self._id
         return client
+
+    def _transcribed(self) -> bool:
+        '''Whether the session has a transcript, which the CLI writes from the
+        first prompt on, and which it refuses to create again under the same
+        id.'''
+        return transcript_path(self._id, self._cwd).exists()
 
     async def _expire(self, at: float):
         await asyncio.sleep(max(0, at - time.time()))
@@ -2564,7 +2596,8 @@ class Session:
     async def _disconnect(self):
         if (client := self._client) is not None:
             self._client = None
-            await client.disconnect()
+            # A cut close leaves the CLI running.
+            await _through(client.disconnect())
 
 
 async def _through(work: Coroutine[object, object, None]):
@@ -3674,10 +3707,12 @@ async def handle_refresh(rs: Responder, query: CallbackQuery):
 
 @callback_query('stop')
 async def handle_stop(rs: Responder, query: CallbackQuery, chat_id: int, thread_id: int):
+    # Telegram drops the answer to a query after a while, and the Stop may wait
+    # for a compaction or another turn to end.
+    await query.answer()
     if (s := sessions.get((chat_id, thread_id))) is not None:
         await s.stop()
     await _refresh(rs)
-    await query.answer()
 
 
 @callback_query('wake')
@@ -3752,8 +3787,11 @@ async def handle_compact(rs: Responder, msg: Message):
     if (s := _session(msg, create=False)) is None:
         return await rs.reply_cached('No session to compact.')
     r, status = await _status_reply(rs, msg)
-    async with _shows_error(status):
-        before, after = await s.compact(r)
+    try:
+        async with _shows_error(status):
+            before, after = await s.compact(r)
+    except Stopped:
+        return None
     await status.edit_text(f'Compacted {before} tokens to {after}.')
 
 
