@@ -411,19 +411,35 @@ async def test_turns_of_a_new_session_share_one_client(clients: list[FakeClient]
     assert client.options.session_id == stored_session()
 
 
-async def test_turns_of_a_session_wait_for_the_previous_answer(
+async def ask_as(text: str, *, as_guest: bool) -> FakeResponder:
+    rs, msg = guest(text)
+    msg.is_topic_message = False
+    if as_guest:
+        msg.guest_query_id = 'guest'
+    await handle_ai(rs, msg, text)
+    return rs
+
+
+async def test_each_guest_message_waits_for_a_turn_of_its_own(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     # A turn reads the transcript in a thread, which `spin` does not wait for.
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
     FakeClient.gate.clear()
-    first = asyncio.create_task(ask('a'))
-    second = asyncio.create_task(ask('b'))
+    # The message that loads the session is no guest message.
+    turns = [asyncio.create_task(ask_as('a', as_guest=False))]
     await spin()
+    for text in ('b', 'c'):
+        turns.append(asyncio.create_task(ask_as(text, as_guest=True)))
+        await spin()
     assert clients[0].texts == ['a']
     FakeClient.gate.set()
-    await asyncio.gather(first, second)
-    assert clients[0].texts == ['a', 'b']
+    await asyncio.gather(*turns)
+    assert clients[0].texts == ['a', 'b', 'c']
+    assert clients[0].added == []
+    # The bot is no member of the chat of a guest message.
+    react.assert_not_awaited()
 
 
 async def test_an_idle_session_compacts_a_large_context_and_resumes_later(
@@ -3205,17 +3221,29 @@ def suppressed(after_tool: Callable[[FakeClient], Awaitable[None]]):
 
 
 @pytest.mark.usefixtures('running')
-async def test_a_message_joins_no_turn_outside_the_private_chat_of_the_owner(
-    clients: list[FakeClient],
+async def test_a_message_of_another_chat_joins_a_turn_that_allows_the_shell_as_it_does(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    first = asyncio.create_task(ask('a'))
-    await spin()
-    second = asyncio.create_task(ask('b'))
-    await spin()
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())
+    turns = []
+    for id, text in enumerate(('a', 'b', '!c', '!d', 'e'), 1):
+        rs, msg = guest(text)
+        msg.message_id = id
+        turns.append(asyncio.create_task(handle_ai(rs, msg, text)))
+        await spin()
     FakeClient.gate.set()
-    await asyncio.gather(first, second)
-    assert clients[0].texts == ['a', 'b']
-    assert clients[0].added == []
+    await asyncio.gather(*turns)
+    [client] = clients
+    # A message waits behind an earlier one that differs from the turn, so the
+    # turns keep the order of the messages.
+    assert client.texts == ['a', 'c', 'e']
+    [added] = client.added
+    assert [j['message']['text'] for j in cast('dict', added)['joined']] == ['b']
+    first, second, third = (json.loads(p) for p in client.prompts)
+    assert (first['shell'], second['shell'], third['shell']) == (False, True, False)
+    assert [j['message']['text'] for j in second['joined']] == ['d']
+    # The turn that ran when they arrived left them.
+    assert [c.args[1] for c in react.await_args_list] == [3, 4, 5]
 
 
 async def test_a_message_joins_no_copy_of_the_session(

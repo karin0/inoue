@@ -125,12 +125,16 @@ conversion with a bare mention, a URL alone or followed by `q`, `s` or `voice`, 
 parameters of a voice conversion, or the words `rembg` and `512` of `/sticker`. An edit of a message starts no
 turn.
 
-In the private chat, a message that arrives while a turn runs joins that turn
-after its next tool call. A turn in a copy of the session, such as one of
-`/btw`, and a turn that calls no more tools leave the message to the next turn,
-which takes every message that waits and answers the first, and the bot marks
-each message that the turn running at its arrival left with a 👾 reaction. A
-message that a crash of inoue interrupted gets its turn once inoue starts again.
+A message that arrives while a turn runs joins that turn after its next tool
+call. A turn in a copy of the session, such as one of `/btw`, and a turn that
+calls no more tools leave the message to the next turn, which takes every
+message that waits and answers the first, and the bot marks each message that
+the turn running at its arrival left with a 👾 reaction. Outside the private
+chat, a message that starts with `!` never shares a turn with one that does
+not, the messages are answered in the order they arrived, and a guest message
+takes a turn of its own. A
+message of the private chat that a crash of inoue interrupted gets its turn
+once inoue starts again.
 
 A text of Claude that fails with a flood wait or a network error is sent again,
 which may post it twice, and the turn goes on without a text that Telegram

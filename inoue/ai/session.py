@@ -216,19 +216,21 @@ RICH_BYTES = 35000
 UNJOINED = ReactionEmoji.ALIEN_MONSTER
 
 
-def _guide(text: str, *, private: bool = False) -> str:
+def _guide(text: str, *, channels: bool = False, joins: bool = False) -> str:
     '''The part of the prompt that every chat shares, where `text` qualifies the
-    plain text that Claude writes, and `private` is whether the chat is the
-    private chat of `USER_ID`, where a message may come from a channel or join
-    the turn that runs.'''
-    fields = (
-        '\n- A message from a channel, a chat where the owner and several agents talk '
-        'together, has the id of that channel as its `channel`.'
-        '\n- `joined` lists the messages and events that arrived after the one of the turn. '
-        'A system message after a tool result may also come with this field.'
-        if private
-        else ''
-    )
+    plain text that Claude writes, `channels` is whether a message may come from
+    a channel, and `joins` whether it may join the turn that runs.'''
+    fields = ''
+    if channels:
+        fields += (
+            '\n- A message from a channel, a chat where the owner and several agents talk '
+            'together, has the id of that channel as its `channel`.'
+        )
+    if joins:
+        fields += (
+            '\n- `joined` lists the messages and events that arrived after the one of the turn. '
+            'A system message after a tool result may also come with this field.'
+        )
     return f'''A turn starts with a JSON object, usually about a message from the owner. In it:
 - The `agent` of `bot` is your id as an agent.
 - A `role` of `owner` or `bot` marks a sender by their Telegram account. Messages with \
@@ -311,18 +313,18 @@ subscription that pays for your turns has little quota left.'''
 
 _PRIVATE = f'''You answer the owner in your private chat through a Telegram bot.
 
-{_guide(_TEXT, private=True)}
+{_guide(_TEXT, channels=True, joins=True)}
 
 {_REPLIES}
 
 {_UNATTENDED}'''
 
 
-def _public(text: str, replies: str) -> str:
+def _public(text: str, replies: str, *, joins: bool) -> str:
     return f'''You answer the owner through a Telegram bot. The bot posts your \
 answer in the chat of the owner's message, where everyone in the chat can read it.
 
-{_guide(text)}
+{_guide(text, joins=joins)}
 
 {replies}
 
@@ -335,10 +337,11 @@ Leave out secret values, credentials, email addresses, private host names, addre
 file paths and file contents that the owner did not ask to show.'''
 
 
-_PUBLIC = _public(_TEXT, _REPLIES)
+_PUBLIC = _public(_TEXT, _REPLIES, joins=True)
 _INLINE = _public(
     f'at most {MAX_TEXT_LENGTH} characters in all, or {MessageLimit.CAPTION_LENGTH} with a media',
     _INLINE_REPLY,
+    joins=False,
 )
 
 COMPACT_INSTRUCTIONS = '''In the analysis, go through the conversation in order and note \
@@ -879,8 +882,9 @@ class Reply:
 
     async def unjoined(self):
         '''Marks the message that this reply answers, if any, as one that the
-        turn running at its arrival did not take.'''
-        if (to := self.out.to) is None:
+        turn running at its arrival did not take. The bot is no member of the
+        chat of a guest message.'''
+        if (to := self.out.to) is None or (o := self.out.origin) is not None and o.guest:
             return
         try:
             await bot.set_message_reaction(self.out.chat_id, to, UNJOINED)
@@ -1127,6 +1131,9 @@ class _Event:
     source: pages.Source | remote.Wake | Ref | None = None
     # Whether the turn runs alone in a copy of the session.
     ephemeral: bool = False
+    # Whether the event is a guest message, whose one inline answer the turn
+    # writes.
+    guest: bool = False
     # Whether the event may join a running turn after a tool call. A task waits
     # for the next turn, so a task set for now runs after the turn that set it.
     joins: bool = True
@@ -1134,6 +1141,11 @@ class _Event:
     # The text that the topic gets when the turn of the event fails with an
     # error and nobody waits for it.
     report: Callable[[Exception], str] | None = None
+
+    @property
+    def alone(self) -> bool:
+        '''Whether the event takes a turn of its own.'''
+        return self.ephemeral or self.guest
 
 
 def _order(e: _Event) -> tuple[float, int]:
@@ -1230,10 +1242,17 @@ class _Inbox(Protocol):
         ...
 
 
+def _chosen(pending: list[_Event], *, join: bool) -> list[_Event]:
+    '''Those of `pending` that the next turn, or else the running one when
+    `join` holds, may take. A task waits for the next turn.'''
+    if not join and pending and pending[0].alone:
+        return pending[:1]
+    return [e for e in pending if not e.alone and (e.joins or not join)]
+
+
 @dataclass(frozen=True, slots=True)
 class _ChatInbox:
-    '''The inbox of a session of another chat, whose events live in memory, and
-    each of whose turns takes one event, which no other joins.'''
+    '''The inbox of a session of another chat, whose events live in memory.'''
 
     @property
     def me(self) -> None:
@@ -1250,7 +1269,7 @@ class _ChatInbox:
         return ()
 
     def chosen(self, pending: list[_Event], *, join: bool) -> list[_Event]:
-        return [] if join else pending[:1]
+        return _chosen(pending, join=join)
 
     def released(self):
         pass
@@ -1296,14 +1315,11 @@ class _AgentInbox:
         return (Ref(id) for id, _ in db.ai_inbox(self.agent))
 
     def chosen(self, pending: list[_Event], *, join: bool) -> list[_Event]:
-        '''An ephemeral event takes a turn of its own.'''
         # A floor whose messages are gone, such as after `/leave`, goes back.
         waiting = {channel for _, channel in db.ai_inbox(self.agent)}
         for channel in [c for c in _holding.get(self.agent, {}) if c not in waiting]:
             _unhold(self.agent, channel)
-        if not join and pending and pending[0].ephemeral:
-            return pending[:1]
-        return [e for e in pending if not e.ephemeral and (e.joins or not join)]
+        return _chosen(pending, join=join)
 
     def released(self):
         '''The channels whose messages wait for the agent seek their floors again.'''
@@ -1583,7 +1599,7 @@ class Session:
         one when `/clear` does meanwhile. A turn of an agent takes every event
         that waits, and the events that arrive later join it after a tool call,
         while an ephemeral event takes a turn of its own in a copy of the
-        session, and a session of another chat takes one event in each turn.'''
+        session, and so does a guest message in its session.'''
         s = self
         while await s._serve_once() or sessions.get(s._key) is not s:
             if sessions.get(s._key) is not s:
@@ -1670,21 +1686,29 @@ class Session:
         '''Whether the session runs a turn or holds its lock otherwise.'''
         return self._lock.locked()
 
-    def _take(self, *, join: bool = False, sourced: bool = False) -> list[_Event]:
-        '''The events that the next turn, or else the running one when `join`
-        holds, takes, which stay its own until they are finished. A turn takes
-        the messages of the channels whose floors the agent holds alone of those
-        of channels, and the `notify` of one page or widget, whose `on_request`
-        its request tool reaches, none when `sourced` holds since the turn has
-        one. A session that `/clear` replaced takes none.'''
+    def _take(self, *, join: bool | None = None, sourced: bool = False) -> list[_Event]:
+        '''The events that the next turn takes, or else, when `join` is not
+        None, those that join the running turn, which allows the shell when
+        `join` holds. They stay the turn's own until they are finished. A
+        session that `/clear` replaced takes none.
+
+        A turn decides when it starts whether it allows the shell, so it takes
+        the events in order up to the first that differs from it there, which
+        keeps the order of the messages. Of the messages of channels, it takes
+        those of the channels whose floors the agent holds. It takes the `notify`
+        of one page or widget, whose `on_request` its request tool reaches, and
+        none when `sourced` holds, since the turn has one.'''
         if sessions.get(self._key) is not self:
             return []
-        pending = self._inbox.chosen(
+        chosen = self._inbox.chosen(
             sorted((e for e in self._pending() if e.waiter is None or e.waiter.ready), key=_order),
-            join=join,
+            join=join is not None,
         )
+        shell = chosen[0].shell if join is None and chosen else join
         taken: list[_Event] = []
-        for e in pending:
+        for e in chosen:
+            if e.shell != shell:
+                break
             if e.source is not None:
                 if sourced:
                     continue
@@ -1821,7 +1845,11 @@ class Session:
             turn = self._now
             if turn is None:
                 return {}
-            if not (events := self._take(join=True, sourced=turn.call.source is not None)):
+            if not (
+                events := self._take(
+                    join=turn.call.allows_shell, sourced=turn.call.source is not None
+                )
+            ):
                 return {}
             try:
                 known = await self.known()
@@ -2571,7 +2599,7 @@ class Session:
                 return
             self._spend()
             wake = _live('wake', {'event': 'wake'})
-            await self._run_events([wake, *self._take(join=True)], self._serve, made=wake)
+            await self._run_events([wake, *self._take(join=wake.shell)], self._serve, made=wake)
 
     async def stop(self):
         '''Cancels the turn or the compaction that runs, and closes the session,
@@ -2652,7 +2680,7 @@ class Session:
                 self._spend()
                 wake = _live('wake', {'event': 'wake'})
                 # The events that join the wake after a tool call extend it.
-                events = [wake, *self._take(join=True)]
+                events = [wake, *self._take(join=wake.shell)]
                 try:
                     await self._run_events(events, self._run, made=wake)
                 except asyncio.CancelledError:
@@ -3469,8 +3497,10 @@ async def _ask(
         fields,
         shown=shown,
         attended=True,
-        waiter=_Waiter(r, busy=False),
+        # An ephemeral event joins no turn, so its turn leaves none.
+        waiter=_Waiter(r, busy=not ephemeral and s._running_events()),
         ephemeral=ephemeral,
+        guest=msg.guest_query_id is not None,
         shell=shell,
     )
     with rs.keep_chat_action(ChatAction.TYPING):

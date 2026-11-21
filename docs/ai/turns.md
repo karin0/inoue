@@ -11,10 +11,11 @@ supergroup, once a message of an album mentions the bot or
 replies to it, the messages of the album that arrive after it go to Claude as
 well. A message of `USER_ID` that joins a running turn makes it a turn about a
 message of `USER_ID`, while a text of another agent leaves the turn as it was.
-In a group or a guest chat, each turn takes one message and no message joins
-it, since a guest message gets one inline answer, and since a turn decides when
-it starts whether it allows the shell, which only a message marked with `!`
-allows there.
+A turn decides when it starts whether it allows the shell, which in another
+chat only a message marked with `!` does, so it takes, and lets join, the
+messages in order up to the first that differs from it there. A message marked
+with `!` and one that is not thus never share a turn, and keep their order. A
+guest message takes a turn of its own, since it gets one inline answer.
 
 ## Prompts
 
