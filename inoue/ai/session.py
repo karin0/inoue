@@ -1747,17 +1747,17 @@ class Session:
             case Told():
                 await remote.call(
                     writer.by.bot,
-                    agent_id(self._key[1]),
                     'react',
                     {'emoji': emoji},
-                    writer.message_id,
+                    by=agent_id(self._key[1]),
+                    reply_to=writer.message_id,
                 )
             case (far, message):
                 await remote.call(
                     far.bot,
-                    agent_id(self._key[1]),
                     'react',
                     {'emoji': emoji, 'message': message},
+                    by=agent_id(self._key[1]),
                 )
             case None:
                 return
@@ -1842,7 +1842,7 @@ class Session:
             fields = {'agent': far.agent, 'text': text}
             if (name := db.get_ai_agent_name(USER_ID, self._key[1])) is not None:
                 fields['name'] = name
-            await remote.call(far.bot, agent_id(self._key[1]), 'tell', fields)
+            await remote.call(far.bot, 'tell', fields, by=agent_id(self._key[1]))
         else:
             if (thread_id := thread_of(to)) is None:
                 raise ValueError(f'No agent {to}.')
@@ -2265,17 +2265,20 @@ def handle_reaction(r: MessageReactionUpdated):
 
 async def handle_remote(msg: Message, bot_id: int):
     '''Takes the message that the bot `bot_id` of `REMOTE_AGENT_BOTS` sent: a
-    call of one of its agents to a remote tool of this bot, or the result of a
-    call of an agent of this bot.'''
+    call of one of its agents to a method of this bot, or the result of a call
+    of an agent of this bot.'''
     try:
         letter = remote.read(msg)
     except ValueError as e:
         log.warning('ai: bot %d: %s: %s', bot_id, e, shorten(msg.text))
         return
     match letter:
-        case {'from': str(by), 'tool': str(name), 'arguments': dict(args), 'id': str(id)} if is_id(
-            by
-        ):
+        case {
+            'from': str(by),
+            'method': str(name),
+            'arguments': dict(args),
+            'id': str(id),
+        } if is_id(by):
             create_task(_called(msg, Remote(bot_id, by), name, args, id))
         case {'result': str(id), 'value': value}:
             remote.settle(id, value)
@@ -2286,8 +2289,8 @@ async def handle_remote(msg: Message, bot_id: int):
 
 
 async def _called(msg: Message, by: Remote, name: str, args: object, id: str):
-    '''Runs the call `id` of the agent `by` to the remote tool `name` with
-    `args`, which the message `msg` holds, and sends its bot the result.'''
+    '''Runs the call `id` of the agent `by` to the method `name` with `args`,
+    which the message `msg` holds, and sends its bot the result.'''
     try:
         value = await _run(msg, by, name, args)
     except (ValueError, TelegramError) as e:
@@ -2304,30 +2307,30 @@ async def _called(msg: Message, by: Remote, name: str, args: object, id: str):
 
 
 async def _run(msg: Message, by: Remote, name: str, args: object) -> remote.JsonValue:
-    if (run := _REMOTE_TOOLS.get(name)) is None:
-        raise ValueError(f'No remote tool {name}.')
+    if (run := _METHODS.get(name)) is None:
+        raise ValueError(f'No method {name}.')
     return await run(msg, by, args)
 
 
-# A remote tool, which takes the message of the call, the caller and the
-# arguments, and fails with a `ValueError`, or with the `TelegramError` of a
+# A method of this bot, which takes the message of the call, the caller and
+# the arguments, and fails with a `ValueError`, or with the `TelegramError` of a
 # request to Telegram.
-type _Handler[T] = Callable[[Message, Remote, T], Awaitable[remote.JsonValue]]
+type _Method[T] = Callable[[Message, Remote, T], Awaitable[remote.JsonValue]]
 
-# The remote tools of this bot by their names.
-_REMOTE_TOOLS: dict[str, _Handler[object]] = {}
+# The methods of this bot by their names.
+_METHODS: dict[str, _Method[object]] = {}
 
 
-def _remote_tool[T](name: str, args: type[T]) -> Callable[[_Handler[T]], _Handler[T]]:
-    '''Registers the remote tool `name`, whose arguments are `args`, which
-    forbid other keys.'''
+def _method[T](name: str, args: type[T]) -> Callable[[_Method[T]], _Method[T]]:
+    '''Registers the method `name`, whose arguments are `args`, which forbid
+    other keys.'''
     adapter = TypeAdapter(args)
 
-    def register(run: _Handler[T]) -> _Handler[T]:
+    def register(run: _Method[T]) -> _Method[T]:
         async def checked(msg: Message, by: Remote, arguments: object) -> remote.JsonValue:
             return await run(msg, by, adapter.validate_python(arguments, strict=True))
 
-        _REMOTE_TOOLS[name] = checked
+        _METHODS[name] = checked
         return run
 
     return register
@@ -2376,7 +2379,7 @@ def _no_agent(agent: str) -> ValueError:
     return ValueError(f'No agent {agent}@{bot.bot.username}.')
 
 
-@_remote_tool('tell', _TellArgs)
+@_method('tell', _TellArgs)
 async def _tell(msg: Message, by: Remote, args: _TellArgs) -> None:
     '''Sends `text` to the agent `agent` as the caller named `name`.'''
     name = args.get('name')
@@ -2395,7 +2398,7 @@ async def _tell(msg: Message, by: Remote, args: _TellArgs) -> None:
     _waits(thread_id, '', by.bot, _ref(m), Peer(by.agent), unattended=True)
 
 
-@_remote_tool('react', _ReactArgs)
+@_method('react', _ReactArgs)
 async def _react_to(msg: Message, by: Remote, args: _ReactArgs) -> None:
     '''Reacts with `emoji` to the message `message` of a channel, or else to
     the text that the call replies to.'''
@@ -2418,7 +2421,7 @@ async def _react_to(msg: Message, by: Remote, args: _ReactArgs) -> None:
     _waits(thread_id, args['emoji'], by.bot, None, Peer(by.agent, text=text), unattended=True)
 
 
-@_remote_tool('notify', _NotifyArgs)
+@_method('notify', _NotifyArgs)
 async def _notify(msg: Message, by: Remote, args: _NotifyArgs) -> None:
     '''Runs a turn of the agent `agent` about the `notify` text `text` of the
     page `page` or of the widget of the message `widget` of the caller.'''
@@ -2431,7 +2434,7 @@ async def _notify(msg: Message, by: Remote, args: _NotifyArgs) -> None:
     create_task(_load((USER_ID, thread_id), guest=False).woken(event, args['text'], wake))
 
 
-@_remote_tool('request', _RequestArgs)
+@_method('request', _RequestArgs)
 async def _request(msg: Message, by: Remote, args: _RequestArgs) -> None:
     '''Sends `request` to the `on_request` of the page or the widget whose
     `notify` the call replies to.'''
@@ -2446,7 +2449,7 @@ async def _request(msg: Message, by: Remote, args: _RequestArgs) -> None:
         await send(Ref(target), args['request'], by, _notified, _tools)
 
 
-@_remote_tool('agents', _AgentsArgs)
+@_method('agents', _AgentsArgs)
 async def _agents(*_: object) -> list[dict[str, str]]:
     '''Lists the open agents.'''
     return listed(_open())
@@ -2484,7 +2487,7 @@ async def _wake(agent: Remote, text: str, source: pages.Source | Ref):
         assert m is not None
         owner, args['widget'] = thread(m), source
     try:
-        await remote.call(agent.bot, agent_id(owner), 'notify', args)
+        await remote.call(agent.bot, 'notify', args, by=agent_id(owner))
     except ValueError as e:
         _waits(owner, text, agent.bot, None, Peer(agent.agent, error=str(e)), unattended=True)
 

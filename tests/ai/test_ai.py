@@ -4803,7 +4803,7 @@ def calls(posts: AsyncMock) -> list[dict[str, object]]:
         for c in posts.await_args_list
         if c.args[0] == 900
     ]
-    return [{k: v for k, v in c.items() if k != 'id'} for c in sent if 'tool' in c]
+    return [{k: v for k, v in c.items() if k != 'id'} for c in sent if 'method' in c]
 
 
 def results(posts: AsyncMock) -> list[dict[str, object]]:
@@ -4847,15 +4847,15 @@ def letter(id: int, fields: object, about: dict[str, object] | None = None) -> T
     )
 
 
-def remote_call(tool: str, arguments: dict[str, object], by: str = 'far', id: str = 'c1') -> dict:
+def remote_call(method: str, arguments: dict[str, object], by: str = 'far', id: str = 'c1') -> dict:
     '''A call of the agent `by` of the other bot.'''
-    return {'from': by, 'tool': tool, 'arguments': arguments, 'id': id}
+    return {'from': by, 'method': method, 'arguments': arguments, 'id': id}
 
 
 @pytest.fixture
 def answered(posts: AsyncMock) -> dict[str, dict[str, object]]:
     '''The result that the other bot gives to each call of this bot to its
-    remote tool, by the tool, where a tool without one gets no answer.'''
+    method, by the method, where a method without one gets no answer.'''
     given: dict[str, dict[str, object]] = {}
     post = posts.side_effect
     ids = itertools.count(60)
@@ -4863,9 +4863,9 @@ def answered(posts: AsyncMock) -> dict[str, dict[str, object]]:
 
     def answering(chat_id: int, text: str, **kwargs: object) -> TgMessage:
         if chat_id == 900 and (
-            (tool := (fields := opened(text, kwargs['reply_markup'])).get('tool')) in given
+            (method := (fields := opened(text, kwargs['reply_markup'])).get('method')) in given
         ):
-            back = letter(next(ids), {'result': fields['id'], **given[cast('str', tool)]})
+            back = letter(next(ids), {'result': fields['id'], **given[cast('str', method)]})
             handled.append(asyncio.create_task(handle_remote(back, 900)))
         return post(chat_id, text, **kwargs)
 
@@ -4903,14 +4903,14 @@ async def test_send_to_an_agent_of_another_bot_calls_the_tell_of_that_bot_with_t
     assert answers(told) == [
         (False, 'Sent to far@other_bot.'),
         (True, 'No agent far@nobody.'),
-        (True, 'The text is 126 characters too long.'),
+        (True, 'The text is 128 characters too long.'),
         (True, 'An agent of another bot takes only `text`.'),
         (True, 'No agent far@Other_Bot.'),
         (True, 'The bot @Other_Bot did not answer within 0.01 seconds.'),
     ]
     tell_far = {
         'from': 'zero',
-        'tool': 'tell',
+        'method': 'tell',
         'arguments': {'agent': 'far', 'text': 'hi', 'name': 'Zero'},
     }
     assert calls(posts) == [tell_far] * 3
@@ -4995,7 +4995,7 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
 
 @pytest.mark.usefixtures('other_bot')
 @pytest.mark.parametrize(
-    ('tool', 'arguments', 'error'),
+    ('method', 'arguments', 'error'),
     [
         ('tell', {'agent': 'nobody', 'text': 'hi'}, 'No agent nobody@this_bot.'),
         ('tell', {'agent': 'claw', 'text': ''}, '`text` is empty.'),
@@ -5008,18 +5008,18 @@ async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_tha
         ('notify', {'agent': 'claw', 'text': 'hi', 'widget': '1'}, 'widget'),
         ('react', {'emoji': '👍'}, 'The call replies to no text of this bot.'),
         ('request', {'request': 'x'}, 'The call replies to no `notify` for the caller.'),
-        ('shell', {'command': 'ls'}, 'shell'),
+        ('shell', {'command': 'ls'}, 'No method shell.'),
     ],
 )
 async def test_a_call_of_another_bot_that_fails_returns_its_error_and_sets_no_task(
     posts: AsyncMock,
     fired: list[asyncio.Task],
-    tool: str,
+    method: str,
     arguments: dict[str, object],
     error: str,
 ):
     assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', None)
-    await handle_remote(letter(40, remote_call(tool, arguments)), 900)
+    await handle_remote(letter(40, remote_call(method, arguments)), 900)
     await asyncio.gather(*fired)
     [result] = results(posts)
     assert result.keys() == {'result', 'error'}
@@ -5032,9 +5032,9 @@ async def test_a_call_of_another_bot_that_fails_returns_its_error_and_sets_no_ta
 @pytest.mark.parametrize(
     'fields',
     [
-        {'from': 'far@x', 'tool': 'tell', 'arguments': {}, 'id': 'c1'},
-        {'from': 'far', 'tool': 'tell', 'arguments': [], 'id': 'c1'},
-        {'from': 'far', 'tool': 'tell', 'arguments': {}},
+        {'from': 'far@x', 'method': 'tell', 'arguments': {}, 'id': 'c1'},
+        {'from': 'far', 'method': 'tell', 'arguments': [], 'id': 'c1'},
+        {'from': 'far', 'method': 'tell', 'arguments': {}},
         {'result': 'c1'},
         {'result': 'c1', 'error': 1},
         ['hi'],
@@ -5177,7 +5177,7 @@ async def test_a_reaction_to_a_text_of_an_agent_of_another_bot_goes_to_that_bot(
         (USER_ID, 54, e) for e in ('👍', None, '🔥')
     ]
     assert calls(posts) == [
-        {'from': 'topic-3', 'tool': 'react', 'arguments': {'emoji': e}} for e in ('👍', '🔥')
+        {'from': 'topic-3', 'method': 'react', 'arguments': {'emoji': e}} for e in ('👍', '🔥')
     ]
     passed = [c for c in posts.await_args_list if c.args[0] == 900]
     assert {c.kwargs['reply_parameters'].message_id for c in passed} == {40}
@@ -5281,7 +5281,7 @@ async def test_a_notify_for_an_agent_of_another_bot_calls_the_notify_of_that_bot
         {k: v for k, v in NOTIFIED.items() if k != 'id'},
         {
             'from': 'topic-5',
-            'tool': 'notify',
+            'method': 'notify',
             'arguments': {'agent': 'far', 'text': 'wait', 'page': page},
         },
     ]
@@ -5336,7 +5336,7 @@ async def test_a_notify_of_another_bot_runs_a_turn_whose_requests_go_to_that_bot
         id = fields.pop('id')
         assert (sent.args[0], fields) == (
             900,
-            {'from': 'topic-3', 'tool': 'request', 'arguments': {'request': query}},
+            {'from': 'topic-3', 'method': 'request', 'arguments': {'request': query}},
         )
         replies.append(sent.kwargs['reply_parameters'].message_id)
         if result is not None:
@@ -6086,7 +6086,7 @@ async def test_a_reaction_to_an_agent_of_another_bot_in_a_channel_goes_to_that_b
     assert calls(posts) == [
         {
             'from': 'topic-3',
-            'tool': 'react',
+            'method': 'react',
             'arguments': {'emoji': '👍', 'message': {'chat': GROUP, 'id': 30}},
         }
     ]

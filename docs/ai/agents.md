@@ -112,9 +112,11 @@ vouches for the id of the agent. Each message carries its HMAC under
 `REMOTE_AGENT_KEY` and the time of its sending, so the token of a bot alone
 sends no message to the agents of the other.
 
-An agent reaches another bot by calling one of the remote tools of that bot,
-`tell`, `react`, `notify`, `request` and `agents`, as the agent that it is. A
-call reaches none of the tools of a session, such as the shell tool. Each call
+The send, react, request and agents tools of an agent reach another bot through
+the methods of that bot, `tell`, `react`, `request` and `agents`, which the bot
+of the agent calls as that agent, and so does a `notify` of the page or the
+widget of the agent through `notify`. A method runs none of the tools of a
+session, such as the shell tool. Each call
 waits for a message with its result, so a text for an agent that the other bot
 lacks fails in the send tool itself. A call fails when the other bot leaves it
 unanswered for `CALL_SECS`, such as while that bot is stopped, and the other

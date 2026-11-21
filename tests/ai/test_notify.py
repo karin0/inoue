@@ -57,7 +57,7 @@ async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes(
         {'id': 'far@Other_Bot', 'name': 'Far'},
         {'id': 'near@Other_Bot'},
     ]
-    call.assert_awaited_once_with(900, 'topic-3', 'agents', {})
+    call.assert_awaited_once_with(900, 'agents', {}, by='topic-3')
     ids = [a['id'] for a in listed]
     assert len(notify.texts(dict.fromkeys(ids, 'a'), OWNER)) == len(ids)
 

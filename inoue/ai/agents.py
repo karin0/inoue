@@ -124,7 +124,7 @@ async def _remote(by: int, to: remote.Bot) -> list[Fields]:
     '''The open agents of the bot `to` as the agent `by` asks for them, with
     the ids that this bot gives them.'''
     try:
-        found = await remote.call(to.id, agent_id(by), 'agents', {})
+        found = await remote.call(to.id, 'agents', {}, by=agent_id(by))
     except ValueError as e:
         log.warning('ai: bot %d: agents: %s', to.id, e)
         return []

@@ -83,10 +83,10 @@ def request_tool(
         if isinstance(target, Wake):
             await remote.call(
                 target.by.bot,
-                agent_id(thread_id),
                 'request',
                 {'request': args['request']},
-                target.message_id,
+                by=agent_id(thread_id),
+                reply_to=target.message_id,
             )
         else:
             await send(target, args['request'], thread_id, turn, tools)

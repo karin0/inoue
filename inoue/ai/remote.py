@@ -1,18 +1,18 @@
-'''The agents of the bots in `REMOTE_AGENT_BOTS`, which call the remote tools of
-each other's bot through private messages between the bots, so that they
-exchange texts and reactions, list the agents of each bot and share their
-pages and widgets.
+'''The agents of the bots in `REMOTE_AGENT_BOTS`, whose bots call the methods of
+each other through private messages between the bots, so that the agents
+exchange texts and reactions, list the agents of each bot and share their pages
+and widgets.
 
 The text of each such message is a JSON object, which holds the Unix time `at`
 of its sending, and the text of the disabled button under it is the hexadecimal
 HMAC-SHA256 of the text under `REMOTE_AGENT_KEY`. A call holds the id `from` of
-the calling agent within its bot, the `tool`, its `arguments` and an `id`, and
-its result holds that id as `result` with the JSON `value` that the tool
-returned, or with the `error` of a call that failed. Telegram gives the bot that sent a message, so
-`from` holds no bot, and the key shows that the bot itself wrote the message,
-which its token alone could also send. A call that is about an earlier call of
-the other bot, such as a reaction to a text, replies to the message of that
-call.'''
+the calling agent within its bot, the `method`, its `arguments` and an `id`, and
+its result holds that id as `result` with the JSON `value` that the method
+returned, or with the `error` of a call that failed.
+Telegram gives the bot that sent a message, so `from` holds no bot, and the key
+shows that the bot itself wrote the message, which its token alone could also
+send. A call that is about an earlier call of the other bot, such as a reaction
+to a text, replies to the message of that call.'''
 
 import asyncio
 import hmac
@@ -226,20 +226,22 @@ def _name(bot_id: int) -> str:
 
 async def call(
     to: int,
-    by: str,
-    tool: str,
+    method: str,
     arguments: Mapping[str, object],
+    *,
+    by: str,
     reply_to: int | None = None,
 ) -> JsonValue:
-    '''Calls the remote tool `tool` of the bot `to` with `arguments` as the agent
+    '''Calls the method `method` of the bot `to` with `arguments` as the agent
     `by` of this bot, in reply to the message `reply_to` of that bot, and
     returns the value of the result.'''
     # Telegram gives the id of the message of the call only once it is sent,
     # when its result may have come.
     id = secrets.token_hex(8)
     result = _calls[id] = asyncio.get_running_loop().create_future()
+    fields = {'from': by, 'method': method, 'arguments': arguments, 'id': id}
     try:
-        await _send(to, {'from': by, 'tool': tool, 'arguments': arguments, 'id': id}, reply_to)
+        await _send(to, fields, reply_to)
         async with asyncio.timeout(CALL_SECS):
             return await result
     except TimeoutError:
@@ -293,7 +295,7 @@ def sent(m: Message) -> tuple[str, str] | None:
     text that the send tool sent or a `notify` of a page or a widget of that
     agent, and the text.'''
     match _quoted(m):
-        case {'from': str(agent), 'tool': 'tell' | 'notify', 'arguments': {'text': str(text)}}:
+        case {'from': str(agent), 'method': 'tell' | 'notify', 'arguments': {'text': str(text)}}:
             return agent, text
         case _:
             return None
@@ -304,7 +306,7 @@ def woken(m: Message, agent: str) -> int | str | None:
     for `agent` the message `m` replies to.'''
     match _quoted(m):
         case {
-            'tool': 'notify',
+            'method': 'notify',
             'arguments': {'agent': str(to), 'widget': int(target)}
             | {'agent': str(to), 'page': str(target)},
         } if to == agent:
