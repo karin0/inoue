@@ -161,11 +161,11 @@ not ask to show.
 | `/clear [directory]` | starts a new session in the directory of the session it ends, or in the private chat in the directory that follows the command, absolute or relative to `AI_CWD`, which the topic keeps. The tasks of the topic stay, and its grants end |
 | `/fork [directory]` | copies the session into a new topic with its grants, in that directory or in the session's own, where the copy goes on with the work of the session at once |
 | `/btw <text>` | answers the text in a fork of the session, so the context of the session keeps nothing of that turn |
-| `/compact` | compacts the context at once and closes the session until its next turn |
+| `/compact` | compacts the context at once |
 | `/usage` | shows the size of the context and the subscription's quota |
 | `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
-| `/agents` | lists each open session and each agent that has a task, a message or a reaction waiting for its turn, with buttons that stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once |
-| `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>`. In a channel, `/name <id>` gives the channel an id on each bot, or on one bot with `/name@<bot>`, which it has in place of its number |
+| `/agents` | lists each open session and each agent that has a task, a message or a reaction waiting for its turn, with buttons that stop an open session, which interrupts its turn, and wake an agent at once |
+| `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>`. In a channel, `/name <id>` gives the channel an id on each bot, or on one bot with `/name@<bot>` |
 | `/join@<bot> <id>` | adds the agent with that id to the channel of the topic, a topic of a supergroup without a session or AI mode, or the supergroup itself without topics |
 | `/leave@<bot> <id>` | removes the agent from the channel of the topic, which stays a channel without members |
 | `/discuss` | toggles on each bot whether a message of an agent in the channel starts a turn of each other agent of that bot in it, and `/discuss@<bot>` toggles it on one bot |
