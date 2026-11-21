@@ -4,10 +4,11 @@ member sees the answers of those before it.
 
 The bot with the smallest id among them keeps the floor of every channel, which
 it knows by the chat and the topic of the channel, the same on every bot. A bot
-whose members owe turns in a channel asks the keeper for the floor, the keeper
-grants it to one of the bots that asked, at random, before the bot that held it
-last, the bot gives it to one of its members that owe a turn, at random, and it
-gives the floor back once the turn of the member ends.
+whose members owe turns in a channel asks the keeper for the floor with those
+members, the keeper grants it to one of the members that wait, at random, before
+the member that held it last, so that each member has the same chance whichever
+bot runs it, the bot gives it to that member, and it gives the floor back once
+the turn of the member ends.
 Each grant waits `GATHER_SECS`, so that the bots that a message reached alike
 all ask before the first grant, and the message of a member reaches every bot
 before the next member starts.'''
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
 
 # The chat and the topic of a channel.
 type Key = tuple[int, int]
+# A member of a channel: its bot and its agent there.
+type Member = tuple[int, int]
 
 # How long a grant waits.
 GATHER_SECS = 2
@@ -38,18 +41,18 @@ STOP_SECS = 5
 RELEASE_TRIES = 3
 RELEASE_RETRY_SECS = 10
 # How often a bot asks again for a floor that it waits for, since the keeper
-# forgets the bots that wait when it restarts, and how long a bot gives up the
+# forgets the members that wait when it restarts, and how long a bot gives up the
 # keeper after a request for a floor failed.
 RETRY_SECS = 5 * 60
 
 
 @dataclass(slots=True)
 class _Floor:
-    # The bot that holds the floor, and the one that held it last.
-    holder: int | None = None
-    last: int | None = None
-    # The bots that wait for the floor.
-    waiting: set[int] = field(default_factory=set)
+    # The member that holds the floor, and the one that held it last.
+    holder: Member | None = None
+    last: Member | None = None
+    # The members that wait for the floor.
+    waiting: set[Member] = field(default_factory=set)
     # The grant that waits for the bots to ask, or the one that the keeper
     # hands out.
     handing: asyncio.Handle | asyncio.Task[None] | None = None
@@ -59,8 +62,9 @@ class _Floor:
     released: bool = False
 
 
-# Grants the floor of a channel to a bot, and returns whether the bot took it.
-type Grant = Callable[[int, Key], Awaitable[bool]]
+# Grants the floor of a channel to a member, and returns whether its bot gave
+# the floor to it.
+type Grant = Callable[[Member, Key], Awaitable[bool]]
 
 
 class Keeper:
@@ -73,26 +77,24 @@ class Keeper:
         self,
         grant: Grant,
         lease_secs: float,
-        choose: Callable[[Sequence[int]], int] = random.choice,
+        choose: Callable[[Sequence[Member]], Member] = random.choice,
     ):
         self._grant = grant
         self._lease_secs = lease_secs
         self._choose = choose
         self._floors: dict[Key, _Floor] = {}
 
-    def ask(self, bot: int, key: Key, *, wait: bool):
-        '''Lets `bot` wait for the floor of the channel `key`, or wait no more
-        when `wait` is false. A bot asks only once the turn of its member that
-        held the floor has ended, such as after a restart that lost its
-        release.'''
+    def ask(self, bot: int, key: Key, members: Sequence[int]):
+        '''Lets the `members` of `bot` wait for the floor of the channel `key`,
+        in place of those of `bot` that waited before. A bot asks only while
+        it holds no floor of the channel, and takes no grant while its ask is on
+        its way, so the floor of a bot that asks goes back, such as after a
+        restart that lost its release.'''
         f = self._floors.setdefault(key, _Floor())
-        if wait:
-            f.waiting.add(bot)
-        else:
-            f.waiting.discard(bot)
+        f.waiting = {w for w in f.waiting if w[0] != bot} | {(bot, m) for m in members}
         # A bot that held the floor before its grant came asks only after it
         # gave the floor back.
-        if f.holder == bot and f.lease is not None:
+        if f.holder is not None and f.holder[0] == bot and f.lease is not None:
             self._free(key, f)
         if f.holder is None and f.handing is None and f.waiting:
             self._hand_soon(key, f)
@@ -100,7 +102,7 @@ class Keeper:
     def release(self, bot: int, key: Key):
         '''Takes back the floor of the channel `key` that `bot` holds, at once,
         or once the answer to its grant comes.'''
-        if (f := self._floors.get(key)) is None or f.holder != bot:
+        if (f := self._floors.get(key)) is None or f.holder is None or f.holder[0] != bot:
             return
         if f.lease is None:
             f.released = True
@@ -136,20 +138,22 @@ class Keeper:
         f.handing = asyncio.create_task(self._hand(key, f), context=contextvars.Context())
 
     async def _hand(self, key: Key, f: _Floor):
-        '''Grants the floor to a bot that waits, until a bot takes it.'''
+        '''Grants the floor to a member that waits, until the bot of one gives
+        it to the member.'''
         try:
             while f.waiting:
-                # The other bots go before the bot that held the floor last.
-                bot = self._choose(sorted(f.waiting - {f.last}) or [*f.waiting])
-                f.waiting.discard(bot)
-                f.holder = bot
+                # The other members go before the member that held the floor
+                # last.
+                member = self._choose(sorted(f.waiting - {f.last}) or [*f.waiting])
+                f.waiting.discard(member)
+                f.holder = member
                 f.released = False
-                taken = await self._granted(bot, key)
+                taken = await self._granted(member, key)
                 if taken:
-                    f.last = bot
+                    f.last = member
                     if not f.released:
                         f.lease = asyncio.get_running_loop().call_later(
-                            self._lease_secs, self._expire, key, f, bot
+                            self._lease_secs, self._expire, key, f, member
                         )
                         return
                 f.holder = None
@@ -161,25 +165,26 @@ class Keeper:
         if f.waiting:
             self._hand_soon(key, f)
 
-    async def _granted(self, bot: int, key: Key) -> bool:
+    async def _granted(self, member: Member, key: Key) -> bool:
         try:
-            return await self._grant(bot, key)
+            return await self._grant(member, key)
         except ValueError as e:
-            log.warning('ai: floor %d/%d: bot %d: %s', *key, bot, e)
+            log.warning('ai: floor %d/%d: bot %d agent %d: %s', *key, *member, e)
         except Exception:
-            # The keeper goes on to the other bots.
-            log.exception('ai: floor %d/%d: bot %d', *key, bot)
+            # The keeper goes on to the other members.
+            log.exception('ai: floor %d/%d: bot %d agent %d', *key, *member)
         return False
 
-    def _expire(self, key: Key, f: _Floor, bot: int):
-        log.warning('ai: floor %d/%d: lease of bot %d ended', *key, bot)
+    def _expire(self, key: Key, f: _Floor, member: Member):
+        log.warning('ai: floor %d/%d: lease of bot %d agent %d ended', *key, *member)
         f.lease = None
         self._free(key, f)
 
 
-# The keeper of the floors: lets this bot wait for the floor of a channel, or
-# wait no more, and returns whether it answered.
-type Ask = Callable[[Key, bool], Awaitable[bool]]
+# The keeper of the floors: lets the given members of this bot wait for the
+# floor of a channel, in place of those that waited before, and returns whether
+# it answered.
+type Ask = Callable[[Key, Sequence[int]], Awaitable[bool]]
 # Releases the floor of a channel, and returns whether the keeper answered.
 type Release = Callable[[Key], Awaitable[bool]]
 
@@ -204,8 +209,24 @@ class _Seeking:
     channel: Channel
     task: asyncio.Task[None] = field(init=False)
     # The grant that the task waits for, which gives the end of the turn that
-    # holds the floor, or None when the bot declined it.
-    grant: asyncio.Future[Awaitable[None] | None] | None = None
+    # holds the floor.
+    grant: asyncio.Future[Awaitable[None]] | None = None
+    # The members that the task asked the keeper with last, or None once the
+    # keeper may have dropped one of them.
+    asked: tuple[int, ...] | None = None
+    # Whether the ask of the task is on its way to the keeper.
+    asking: bool = False
+    # Resolves once the members that owe a turn differ from `asked` while the
+    # task waits for the grant, so that it asks again with them.
+    changed: asyncio.Future[None] | None = None
+
+    def recheck(self):
+        if (
+            self.changed is not None
+            and not self.changed.done()
+            and tuple(self.channel.ready()) != self.asked
+        ):
+            self.changed.set_result(None)
 
 
 def _reported(task: asyncio.Task[None]):
@@ -215,7 +236,7 @@ def _reported(task: asyncio.Task[None]):
 
 class Seekers:
     '''Asks the keeper through `ask` for the floor of each channel whose members
-    owe turns, gives it to a member when the keeper grants it, and releases
+    owe turns, gives it to the member that the keeper grants it to, and releases
     the floor through `release` once the turn of the member ends. Without an
     answer of the keeper, the members of this bot take their turns one after
     another without the floor.'''
@@ -240,24 +261,33 @@ class Seekers:
         self._unreleased: set[Key] = set()
 
     def seek(self, channel: Channel):
-        '''Seeks the floor for the members of `channel` that owe a turn, unless
-        a task seeks it already.'''
-        if self._stopped or channel.key in self._seeking or not channel.ready():
+        '''Seeks the floor for the members of `channel` that owe a turn, or lets
+        the task that seeks it already ask again with them.'''
+        if self._stopped:
+            return
+        if (s := self._seeking.get(channel.key)) is not None:
+            s.recheck()
+            return
+        if not channel.ready():
             return
         s = self._seeking[channel.key] = _Seeking(channel)
         # The task waits for grants long after the update that started it.
         s.task = asyncio.create_task(self._seek(s), context=contextvars.Context())
         s.task.add_done_callback(_reported)
 
-    def granted(self, key: Key) -> bool:
-        '''Gives the floor of the channel `key` to one of its members that owe a
-        turn, unless none does or no task waits for the floor.'''
+    def granted(self, key: Key, member: int) -> bool:
+        '''Gives the floor of the channel `key` to `member`, unless it owes no
+        turn there, it runs another or no task waits for the floor.'''
         if (s := self._seeking.get(key)) is None or s.grant is None or s.grant.done():
             return False
-        if not (members := s.channel.ready()):
-            s.grant.set_result(None)
+        # The keeper would take an ask on its way after the answer to this grant
+        # and take the floor back.
+        if s.asking or member not in s.channel.ready():
+            # The keeper dropped `member` from the members that wait.
+            s.asked = None
+            s.recheck()
             return False
-        s.grant.set_result(s.channel.hold(self._choose(members)))
+        s.grant.set_result(s.channel.hold(member))
         return True
 
     async def stop(self):
@@ -271,7 +301,7 @@ class Seekers:
         await asyncio.gather(*(s.task for s in seeking), return_exceptions=True)
         keys = self._unreleased | {s.channel.key for s in seeking}
         await asyncio.gather(
-            *(asyncio.wait_for(self._ask(key, False), STOP_SECS) for key in keys),
+            *(asyncio.wait_for(self._ask(key, ()), STOP_SECS) for key in keys),
             return_exceptions=True,
         )
 
@@ -302,22 +332,29 @@ class Seekers:
 
     async def _wait(self, s: _Seeking) -> Awaitable[None] | None:
         '''The end of the turn that holds the floor that the keeper grants, or
-        None once the bot declined a grant, no member waits or the keeper fails
-        to answer.'''
+        None once no member waits or the keeper fails to answer.'''
         key = s.channel.key
-        grant = s.grant = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        grant = s.grant = loop.create_future()
         try:
             while not grant.done():
-                if not s.channel.ready():
-                    if await self._ask(key, False):
-                        self._unreleased.discard(key)
-                    break
-                if not await self._ask(key, True):
-                    if not grant.done():
+                changed = s.changed = loop.create_future()
+                members = s.asked = tuple(s.channel.ready())
+                s.asking = True
+                try:
+                    answered = await self._ask(key, members)
+                finally:
+                    s.asking = False
+                if not answered:
+                    if members and not grant.done():
                         self._down = time.time() + RETRY_SECS
                     break
                 self._unreleased.discard(key)
-                await asyncio.wait({grant}, timeout=RETRY_SECS)
+                if not members:
+                    break
+                await asyncio.wait(
+                    {grant, changed}, timeout=RETRY_SECS, return_when=asyncio.FIRST_COMPLETED
+                )
             return grant.result() if grant.done() else None
         finally:
-            s.grant = None
+            s.grant = s.changed = None

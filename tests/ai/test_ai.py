@@ -6773,9 +6773,11 @@ async def test_the_members_of_a_channel_answer_one_at_a_time_and_see_the_answers
 async def test_a_method_of_bots_or_of_agents_refuses_the_other_caller(
     posts: AsyncMock, fired: list[asyncio.Task], fields: dict[str, object], error: str
 ):
-    arguments = {'chat': GROUP, 'thread': CHANNEL}
+    arguments: dict[str, object] = {'chat': GROUP, 'thread': CHANNEL}
     if fields['method'] == 'floor':
-        arguments['wait'] = True
+        arguments['members'] = [3]
+    elif fields['method'] == 'grant':
+        arguments['member'] = 3
     await handle_remote(letter(40, {**fields, 'arguments': arguments, 'id': 'c1'}), 900)
     await asyncio.gather(*fired)
     assert results(posts) == [{'result': 'c1', 'error': error}]
@@ -6794,8 +6796,8 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
     asked = asyncio.Event()
     ask = ai._seekers._ask
 
-    async def asking(key: floor.Key, wait: bool) -> bool:
-        answered = await ask(key, wait)
+    async def asking(key: floor.Key, members: Sequence[int]) -> bool:
+        answered = await ask(key, members)
         asked.set()
         return answered
 
@@ -6806,12 +6808,12 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
     assert calls(posts) == [
         {
             'method': 'floor',
-            'arguments': {'chat': GROUP, 'thread': CHANNEL, 'wait': True},
+            'arguments': {'chat': GROUP, 'thread': CHANNEL, 'members': [3, 5]},
         }
     ]
     assert clients == []
     asked.clear()
-    grant = {'method': 'grant', 'arguments': {'chat': GROUP, 'thread': CHANNEL}}
+    grant = {'method': 'grant', 'arguments': {'chat': GROUP, 'thread': CHANNEL, 'member': 3}}
     await handle_remote(letter(41, {**grant, 'id': 'g1'}), 900)
     await asked.wait()
     await spin()
@@ -6819,7 +6821,7 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
     assert {'result': 'g1', 'value': True} in results(posts)
     # Agent 5 still owes a turn.
     assert [c['method'] for c in calls(posts)] == ['floor', 'release', 'floor']
-    assert calls(posts)[-1]['arguments'] == {'chat': GROUP, 'thread': CHANNEL, 'wait': True}
+    assert calls(posts)[-1]['arguments'] == {'chat': GROUP, 'thread': CHANNEL, 'members': [5]}
     await ai._seekers.stop()
 
 

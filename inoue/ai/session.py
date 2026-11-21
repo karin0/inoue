@@ -2874,13 +2874,13 @@ def _keeper_bot() -> int:
     return min((bot.bot.id, *remote.bots))
 
 
-async def _ask_floor(key: floor.Key, wait: bool) -> bool:
+async def _ask_floor(key: floor.Key, members: Sequence[int]) -> bool:
     if (keeper := _keeper_bot()) == bot.bot.id:
-        _keeper.ask(keeper, key, wait=wait)
+        _keeper.ask(keeper, key, members)
         return True
     try:
         await remote.call(
-            keeper, 'floor', {'chat': key[0], 'thread': key[1], 'wait': wait}, by=None
+            keeper, 'floor', {'chat': key[0], 'thread': key[1], 'members': [*members]}, by=None
         )
     except ValueError as e:
         log.warning('ai: floor %d/%d: %s', *key, e)
@@ -2900,10 +2900,12 @@ async def _release_floor(key: floor.Key) -> bool:
     return True
 
 
-async def _grant_floor(to: int, key: floor.Key) -> bool:
-    if to == bot.bot.id:
-        return _seekers.granted(key)
-    return await remote.call(to, 'grant', {'chat': key[0], 'thread': key[1]}, by=None) is True
+async def _grant_floor(to: floor.Member, key: floor.Key) -> bool:
+    bot_id, member = to
+    if bot_id == bot.bot.id:
+        return _seekers.granted(key, member)
+    arguments = {'chat': key[0], 'thread': key[1], 'member': member}
+    return await remote.call(bot_id, 'grant', arguments, by=None) is True
 
 
 _keeper = floor.Keeper(_grant_floor, LEASE_SECS)
@@ -3076,7 +3078,12 @@ class _ChannelArgs(TypedDict):
 
 @with_config(extra='forbid')
 class _FloorArgs(_ChannelArgs):
-    wait: bool
+    members: list[int]
+
+
+@with_config(extra='forbid')
+class _GrantArgs(_ChannelArgs):
+    member: int
 
 
 def _keeps() -> None:
@@ -3086,10 +3093,10 @@ def _keeps() -> None:
 
 @_bot_method('floor', _FloorArgs)
 async def _floor(_: Message, bot_id: int, args: _FloorArgs) -> None:
-    '''Lets the bot wait for the floor of the channel of `chat` and `thread`,
-    or wait no more when `wait` is false.'''
+    '''Lets the `members` of the bot wait for the floor of the channel of
+    `chat` and `thread`, in place of those that waited before.'''
     _keeps()
-    _keeper.ask(bot_id, (args['chat'], args['thread']), wait=args['wait'])
+    _keeper.ask(bot_id, (args['chat'], args['thread']), args['members'])
 
 
 @_bot_method('release', _ChannelArgs)
@@ -3100,13 +3107,13 @@ async def _release(_: Message, bot_id: int, args: _ChannelArgs) -> None:
     _keeper.release(bot_id, (args['chat'], args['thread']))
 
 
-@_bot_method('grant', _ChannelArgs)
-async def _grant(_: Message, bot_id: int, args: _ChannelArgs) -> bool:
-    '''Takes the floor of the channel of `chat` and `thread` for a member, as
+@_bot_method('grant', _GrantArgs)
+async def _grant(_: Message, bot_id: int, args: _GrantArgs) -> bool:
+    '''Takes the floor of the channel of `chat` and `thread` for `member`, as
     the bot that keeps it grants it.'''
     if bot_id != _keeper_bot():
         raise ValueError(f'The bot {bot_id} keeps no floor of @{bot.bot.username}.')
-    return _seekers.granted((args['chat'], args['thread']))
+    return _seekers.granted((args['chat'], args['thread']), args['member'])
 
 
 @with_config(extra='forbid')

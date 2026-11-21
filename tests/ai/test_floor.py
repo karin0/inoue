@@ -36,8 +36,8 @@ class Bots:
         self.releases: list[int] = []
 
     def add(self, bot: int, owed: dict[int, int]) -> floor.Channel:
-        async def ask(key: floor.Key, wait: bool) -> bool:
-            self.keeper.ask(bot, key, wait=wait)
+        async def ask(key: floor.Key, members: Sequence[int]) -> bool:
+            self.keeper.ask(bot, key, members)
             return True
 
         async def release(key: floor.Key) -> bool:
@@ -62,10 +62,11 @@ class Bots:
 
         return floor.Channel(KEY, ready, held(run))
 
-    async def _grant(self, bot: int, key: floor.Key) -> bool:
+    async def _grant(self, member: floor.Member, key: floor.Key) -> bool:
+        bot, agent = member
         if bot in self.declines:
             raise ValueError('offline')
-        return self.seekers[bot].granted(key)
+        return self.seekers[bot].granted(key, agent)
 
     async def settle(self):
         # A seeker that misses a grant waits for `RETRY_SECS`.
@@ -92,8 +93,36 @@ async def test_the_members_of_every_bot_take_the_floor_one_at_a_time():
     starts = [(bot, m) for event, bot, m in bots.log if event == 'start']
     assert sorted(starts) == [(1, 3), (1, 5), (2, 4), (2, 4)]
     assert not overlaps(bots.log)
-    # A bot that ends a turn asks again after the others that wait.
-    assert starts[:2] == [(1, 3), (2, 4)]
+    # The keeper chooses among the members, whichever bot runs them.
+    assert starts[:2] == [(1, 3), (1, 5)]
+
+
+async def test_the_keeper_chooses_among_the_members_of_every_bot_alike():
+    choices: list[list[floor.Member]] = []
+
+    def choose(members: Sequence[floor.Member]) -> floor.Member:
+        choices.append([*members])
+        return members[-1]
+
+    async def grant(_: floor.Member, __: floor.Key) -> bool:
+        return True
+
+    keeper = floor.Keeper(grant, 60, choose)
+    keeper.ask(1, KEY, [3, 5])
+    keeper.ask(2, KEY, [4])
+    await asyncio.sleep(0.01)
+    assert choices == [[(1, 3), (1, 5), (2, 4)]]
+    assert keeper._floors[KEY].holder == (2, 4)
+    keeper.stop()
+
+
+async def test_a_member_that_ends_a_turn_waits_after_the_others():
+    bots = Bots()
+    one, two = bots.add(1, {3: 2}), bots.add(2, {4: 1})
+    bots.seekers[1].seek(one)
+    bots.seekers[2].seek(two)
+    await bots.settle()
+    assert [(bot, m) for event, bot, m in bots.log if event == 'start'] == [(1, 3), (2, 4), (1, 3)]
 
 
 async def test_a_bot_releases_the_floor_after_each_turn_before_it_asks_again():
@@ -102,9 +131,57 @@ async def test_a_bot_releases_the_floor_after_each_turn_before_it_asks_again():
     bots.seekers[1].seek(one)
     bots.seekers[2].seek(two)
     await bots.settle()
-    assert [(bot, m) for event, bot, m in bots.log if event == 'start'] == [(1, 3), (2, 4), (1, 5)]
+    assert [(bot, m) for event, bot, m in bots.log if event == 'start'] == [(1, 3), (1, 5), (2, 4)]
     assert not overlaps(bots.log)
-    assert bots.releases == [1, 2, 1]
+    assert bots.releases == [1, 1, 2]
+
+
+async def test_a_bot_asks_again_with_its_members_once_they_change_while_it_waits():
+    bots = Bots()
+    hung = asyncio.Event()
+
+    async def hang(member: int):
+        await hung.wait()
+        bots.owed[2][member] -= 1
+
+    bots.add(2, {4: 1})
+    bots.seekers[2].seek(floor.Channel(KEY, bots.channel(2).ready, held(hang)))
+    await asyncio.sleep(0.01)
+    one = bots.add(1, {3: 1})
+    bots.seekers[1].seek(one)
+    await asyncio.sleep(0.01)
+    # A message for member 5 comes while member 4 holds the floor.
+    bots.owed[1][5] = 1
+    bots.seekers[1].seek(one)
+    await asyncio.sleep(0.01)
+    assert bots.keeper._floors[KEY].waiting == {(1, 3), (1, 5)}
+    hung.set()
+    await bots.settle()
+
+
+async def test_a_bot_declines_a_member_that_turned_busy_and_the_keeper_grants_another():
+    bots = Bots()
+    channel = bots.add(1, {3: 1, 5: 1})
+    hung = asyncio.Event()
+
+    async def hang(member: int):
+        await hung.wait()
+        bots.owed[2][member] -= 1
+
+    bots.add(2, {4: 1})
+    bots.seekers[2].seek(floor.Channel(KEY, bots.channel(2).ready, held(hang)))
+    await asyncio.sleep(0.01)
+    bots.seekers[1].seek(channel)
+    await asyncio.sleep(0.01)
+    # Member 3 starts a turn of its own while its bot waits for the floor.
+    bots.busy[1].add(3)
+    hung.set()
+    await asyncio.sleep(0.05)
+    assert [(bot, m) for event, bot, m in bots.log if event == 'start'] == [(1, 5)]
+    bots.busy[1].clear()
+    bots.seekers[1].seek(channel)
+    await bots.settle()
+    assert ('start', 1, 3) in bots.log
 
 
 async def test_a_member_that_runs_another_turn_waits_until_it_ends():
@@ -145,19 +222,19 @@ async def test_a_lease_that_ends_frees_the_floor(caplog: pytest.LogCaptureFixtur
     bots.seekers[2].seek(two)
     await asyncio.sleep(0.1)
     assert ('start', 2, 4) in bots.log
-    assert any('lease of bot 1 ended' in m for m in caplog.messages)
+    assert any('lease of bot 1 agent 3 ended' in m for m in caplog.messages)
     hung.set()
     await bots.seekers[1].stop()
     await bots.settle()
 
 
 async def test_without_the_keeper_the_members_of_a_bot_take_turns_one_after_another():
-    asked: list[bool] = []
+    asked: list[list[int]] = []
     log: list[tuple[str, int, int]] = []
     owed = {3: 1, 5: 1}
 
-    async def ask(_: floor.Key, wait: bool) -> bool:
-        asked.append(wait)
+    async def ask(_: floor.Key, members: Sequence[int]) -> bool:
+        asked.append([*members])
         return False
 
     async def release(_: floor.Key) -> bool:
@@ -175,17 +252,17 @@ async def test_without_the_keeper_the_members_of_a_bot_take_turns_one_after_anot
     assert [m for event, _, m in log if event == 'start'] == [3, 5]
     assert not overlaps(log)
     # The bot gives up the keeper for a while after it failed to answer.
-    assert asked == [True]
+    assert asked == [[3, 5]]
 
 
 async def test_a_grant_that_no_seeker_waits_for_is_refused():
-    async def ask(_: floor.Key, __: bool) -> bool:
+    async def ask(_: floor.Key, __: Sequence[int]) -> bool:
         return True
 
     async def release(_: floor.Key) -> bool:
         return True
 
-    assert not floor.Seekers(ask, release).granted(KEY)
+    assert not floor.Seekers(ask, release).granted(KEY, 3)
 
 
 async def test_the_keeper_passes_over_a_bot_whose_grant_breaks(caplog: pytest.LogCaptureFixture):
@@ -193,10 +270,10 @@ async def test_the_keeper_passes_over_a_bot_whose_grant_breaks(caplog: pytest.Lo
     one, two = bots.add(1, {3: 1}), bots.add(2, {4: 1})
     grant = bots.keeper._grant
 
-    async def breaks(bot: int, key: floor.Key) -> bool:
-        if bot == 1:
+    async def breaks(member: floor.Member, key: floor.Key) -> bool:
+        if member[0] == 1:
             raise RuntimeError('boom')
-        return await grant(bot, key)
+        return await grant(member, key)
 
     bots.keeper._grant = breaks
     bots.seekers[1].seek(one)
@@ -209,20 +286,20 @@ async def test_the_keeper_passes_over_a_bot_whose_grant_breaks(caplog: pytest.Lo
 
 
 async def test_a_bot_that_asks_again_gives_back_the_floor_of_its_member():
-    taken: list[int] = []
+    taken: list[floor.Member] = []
 
-    async def grant(bot: int, _: floor.Key) -> bool:
-        taken.append(bot)
+    async def grant(member: floor.Member, _: floor.Key) -> bool:
+        taken.append(member)
         return True
 
     keeper = floor.Keeper(grant, 60, min)
-    keeper.ask(1, KEY, wait=True)
+    keeper.ask(1, KEY, [3])
     await asyncio.sleep(0.01)
     # The bot restarted and lost its release.
-    keeper.ask(1, KEY, wait=True)
-    keeper.ask(2, KEY, wait=True)
+    keeper.ask(1, KEY, [3])
+    keeper.ask(2, KEY, [4])
     await asyncio.sleep(0.01)
-    assert taken == [1, 2]
+    assert taken == [(1, 3), (2, 4)]
     keeper.stop()
 
 
@@ -241,6 +318,67 @@ async def test_a_bot_asks_again_once_a_member_that_turned_busy_is_idle():
     bots.seekers[1].seek(one)
     await bots.settle()
     assert ('start', 1, 3) in bots.log
+
+
+async def test_a_bot_asks_again_only_once_its_members_change():
+    asked: list[list[int]] = []
+    owed = {3: 1}
+
+    async def ask(_: floor.Key, members: Sequence[int]) -> bool:
+        asked.append([*members])
+        return True
+
+    async def release(_: floor.Key) -> bool:
+        return True
+
+    async def run(member: int):
+        owed[member] -= 1
+
+    seekers = floor.Seekers(ask, release)
+    channel = floor.Channel(KEY, lambda: [m for m, n in owed.items() if n], held(run))
+    seekers.seek(channel)
+    await asyncio.sleep(0.01)
+    # A turn of member 3 about another event ends.
+    seekers.seek(channel)
+    await asyncio.sleep(0.01)
+    assert asked == [[3]]
+    owed[5] = 1
+    seekers.seek(channel)
+    await asyncio.sleep(0.01)
+    assert asked == [[3], [3, 5]]
+    await seekers.stop()
+
+
+async def test_a_bot_takes_no_grant_while_its_ask_is_on_its_way():
+    asked: list[list[int]] = []
+    answer = asyncio.Event()
+    owed = {3: 1}
+
+    async def ask(_: floor.Key, members: Sequence[int]) -> bool:
+        asked.append([*members])
+        if len(asked) == 1:
+            await answer.wait()
+        return True
+
+    async def release(_: floor.Key) -> bool:
+        return True
+
+    async def run(member: int):
+        owed[member] -= 1
+
+    seekers = floor.Seekers(ask, release)
+    seekers.seek(floor.Channel(KEY, lambda: [m for m, n in owed.items() if n], held(run)))
+    await asyncio.sleep(0)
+    # The keeper may take this ask after the answer to the grant, and would take
+    # the floor back.
+    assert not seekers.granted(KEY, 3)
+    answer.set()
+    await asyncio.sleep(0.01)
+    # The bot asks again, since the keeper dropped member 3 when it chose it.
+    assert asked == [[3], [3]]
+    assert seekers.granted(KEY, 3)
+    async with asyncio.timeout(1):
+        await asyncio.gather(*(s.task for s in seekers._seeking.values()))
 
 
 async def test_a_bot_whose_members_turned_busy_declines_the_floor_to_the_next_bot():
@@ -279,46 +417,46 @@ async def test_a_seeker_that_breaks_logs_its_error_after_it_gave_the_floor_back(
 
 
 async def test_the_keeper_grants_the_floor_to_another_bot_after_a_release_with_none_waiting():
-    granted: list[int] = []
+    granted: list[floor.Member] = []
 
-    async def grant(bot: int, _: floor.Key) -> bool:
-        granted.append(bot)
+    async def grant(member: floor.Member, _: floor.Key) -> bool:
+        granted.append(member)
         return True
 
     keeper = floor.Keeper(grant, 60, min)
-    keeper.ask(1, KEY, wait=True)
+    keeper.ask(1, KEY, [3])
     await asyncio.sleep(0.01)
     keeper.release(1, KEY)
     # Bot 2 asks after bot 1 asks again, within the wait of the grant.
-    keeper.ask(1, KEY, wait=True)
-    keeper.ask(2, KEY, wait=True)
+    keeper.ask(1, KEY, [3])
+    keeper.ask(2, KEY, [4])
     await asyncio.sleep(0.01)
-    assert granted == [1, 2]
+    assert granted == [(1, 3), (2, 4)]
     keeper.stop()
 
 
 async def test_a_release_that_comes_before_the_answer_to_its_grant_frees_the_floor_then():
     started = asyncio.Event()
     taken = asyncio.Event()
-    granted: list[int] = []
+    granted: list[floor.Member] = []
 
-    async def grant(bot: int, _: floor.Key) -> bool:
-        granted.append(bot)
+    async def grant(member: floor.Member, _: floor.Key) -> bool:
+        granted.append(member)
         if len(granted) == 1:
             started.set()
             await taken.wait()
         return True
 
     keeper = floor.Keeper(grant, 60, min)
-    keeper.ask(1, KEY, wait=True)
+    keeper.ask(1, KEY, [3])
     await started.wait()
-    keeper.ask(2, KEY, wait=True)
+    keeper.ask(2, KEY, [4])
     # The turn of the member of bot 1 ended before the answer to its grant came.
     keeper.release(1, KEY)
     taken.set()
     await asyncio.sleep(0.01)
-    assert granted == [1, 2]
-    assert keeper._floors[KEY].holder == 2
+    assert granted == [(1, 3), (2, 4)]
+    assert keeper._floors[KEY].holder == (2, 4)
     keeper.stop()
 
 
@@ -328,11 +466,11 @@ async def test_a_bot_releases_the_floor_that_it_holds_while_another_floor_fails(
     granted = asyncio.Event()
     owed = {KEY: {3: 1}, other: {5: 1}}
 
-    async def ask(key: floor.Key, wait: bool) -> bool:
+    async def ask(key: floor.Key, members: Sequence[int]) -> bool:
         if key == other:
             return False
-        if wait:
-            asyncio.get_running_loop().call_soon(seekers.granted, key)
+        if members:
+            asyncio.get_running_loop().call_soon(seekers.granted, key, members[0])
         return True
 
     async def release(key: floor.Key) -> bool:
@@ -364,9 +502,9 @@ async def test_a_stop_withdraws_a_floor_whose_release_failed(monkeypatch: pytest
     withdrawn: list[floor.Key] = []
     owed = {3: 1}
 
-    async def ask(key: floor.Key, wait: bool) -> bool:
-        if wait:
-            asyncio.get_running_loop().call_soon(seekers.granted, key)
+    async def ask(key: floor.Key, members: Sequence[int]) -> bool:
+        if members:
+            asyncio.get_running_loop().call_soon(seekers.granted, key, members[0])
         else:
             withdrawn.append(key)
         return True
@@ -392,11 +530,11 @@ async def test_a_stop_tells_the_keeper_that_the_bot_waits_for_and_holds_no_floor
     withdrawn: list[floor.Key] = []
     running = asyncio.Event()
 
-    async def ask(key: floor.Key, wait: bool) -> bool:
-        if not wait:
+    async def ask(key: floor.Key, members: Sequence[int]) -> bool:
+        if not members:
             withdrawn.append(key)
         elif key == KEY:
-            asyncio.get_running_loop().call_soon(seekers.granted, key)
+            asyncio.get_running_loop().call_soon(seekers.granted, key, members[0])
         return True
 
     async def release(key: floor.Key) -> bool:
@@ -428,9 +566,9 @@ async def test_a_bot_releases_again_a_floor_whose_release_failed(
     released: list[floor.Key] = []
     owed = {3: 1}
 
-    async def ask(key: floor.Key, wait: bool) -> bool:
-        if wait:
-            asyncio.get_running_loop().call_soon(seekers.granted, key)
+    async def ask(key: floor.Key, members: Sequence[int]) -> bool:
+        if members:
+            asyncio.get_running_loop().call_soon(seekers.granted, key, members[0])
         return True
 
     async def release(key: floor.Key) -> bool:
@@ -451,17 +589,17 @@ async def test_an_ask_of_a_bot_whose_grant_is_on_its_way_keeps_the_floor_its_own
     started = asyncio.Event()
     taken = asyncio.Event()
 
-    async def grant(_: int, __: floor.Key) -> bool:
+    async def grant(_: floor.Member, __: floor.Key) -> bool:
         started.set()
         await taken.wait()
         return True
 
     keeper = floor.Keeper(grant, 60, min)
-    keeper.ask(1, KEY, wait=True)
+    keeper.ask(1, KEY, [3])
     await started.wait()
     # The bot asks again before the answer comes.
-    keeper.ask(1, KEY, wait=True)
+    keeper.ask(1, KEY, [3])
     taken.set()
     await asyncio.sleep(0.01)
-    assert keeper._floors[KEY].holder == 1
+    assert keeper._floors[KEY].holder == (1, 3)
     keeper.stop()
