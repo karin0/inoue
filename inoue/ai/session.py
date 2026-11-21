@@ -295,7 +295,8 @@ is true, the page is still waiting for the response.
 - `widget`: the `on_request` of the widget `message`, or of a widget of the agent `agent`, \
 returned the text of `notify`.
 - `pre-compact`: your context is about to be compacted.
-- `undelivered`: a `notify` of your page or widget did not reach a remote agent.
+- `undelivered`: a `notify` of your page or widget did not reach a remote agent, \
+an agent of another bot instance.
 
 A turn \
 whose `ephemeral` is true, such as a `pre-compact` turn, will not be persisted in your \
@@ -2268,7 +2269,7 @@ class Session:
                 raise ValueError(f'No agent {to}.')
             # A file id belongs to the bot that received the file.
             if media is not None or text is None:
-                raise ValueError('An agent of another bot takes only `text`.')
+                raise ValueError('A remote agent takes only `text`.')
             fields = {'agent': far.agent, 'text': text}
             if (name := db.get_ai_agent_name(USER_ID, self._key[1])) is not None:
                 fields['name'] = name

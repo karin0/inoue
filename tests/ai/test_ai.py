@@ -5363,7 +5363,7 @@ async def test_send_to_an_agent_of_another_bot_calls_the_tell_of_that_bot_with_t
         (False, 'Sent to far@other_bot.'),
         (True, 'No agent far@nobody.'),
         (True, 'The text is 128 characters too long.'),
-        (True, 'An agent of another bot takes only `text`.'),
+        (True, 'A remote agent takes only `text`.'),
         (True, 'No agent far@Other_Bot.'),
         (True, 'The bot @Other_Bot did not answer within 0.01 seconds.'),
     ]
