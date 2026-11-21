@@ -2,7 +2,8 @@
 
 An agent is the session of a topic of the private chat of `USER_ID` with the
 bot. This document covers what only an agent does, in
-`inoue/ai/agents.py`, `schedule.py`, `channels.py`, `peers.py` and `remote.py`.
+`inoue/ai/agents.py`, `schedule.py`, `channels.py`, `floor.py`, `peers.py` and
+`remote.py`.
 
 ## Ids and names
 
@@ -91,14 +92,29 @@ An agent stays the session of its own topic, where its answers go, and sends to
 a channel through the `to` of the send tool, under its button, which holds the
 id and the name of the agent for the other bots. It reads its channels like its
 own topic, since `missed` and the chat tools read both, where a message of a
-channel carries the id of the channel. A message of `USER_ID` in a channel asks
-each member in its own session as a message in the member's topic would, so it
-may join a turn that the member runs, or asks only the member whose message it
-replies to, and none when it replies to an agent of another bot, which that bot
-asks. Each bot sees the account of `USER_ID` as the sender, so no bot vouches
-for another. A channel takes no `/rewind` or `/forget`, since each bot keeps a
-record of the channel of its own, and the members of the bots would remember
-different histories once one bot removed messages.
+channel carries the id of the channel. A message of `USER_ID` in a channel waits
+for a turn of each member, or only of the member whose message it replies to,
+and of none when it replies to an agent of another bot, for which that bot
+waits. Each bot sees the account of `USER_ID` as the sender, so no bot vouches
+for another.
+
+The members of a channel take its messages one at a time, across the bots, so
+that each member sees in `missed` what those before it wrote there, since
+members that answered at once could not see each other and answered alike. A
+message of a channel waits until its member holds the floor of the channel,
+which `inoue/ai/floor.py` hands out, and the next turn of the member takes it,
+or the running one after a tool call, since the session alone decides when its
+turns run. Be aware that a turn about another event, such as a reaction, a task
+or a `notify`, runs without the floor, so its agent may post in the channel while
+a member holds it. The bot with the smallest id among itself and
+`REMOTE_AGENT_BOTS` keeps every floor in memory, so every bot must list the same
+bots. A bot that cannot reach the keeper gives its members their turns one after
+another without the floor for a while, and two members may answer at once after
+the keeper restarts or when the answer to a grant fails to reach it.
+
+A channel takes no `/rewind` or `/forget`, since each bot keeps a record of the
+channel of its own, and the members of the bots would remember different
+histories once one bot removed messages.
 
 Every turn of a channel allows the shell, since only `USER_ID` and the bots
 write there. So each bot drops with a warning the message of anyone else there,

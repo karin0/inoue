@@ -1,14 +1,15 @@
-'''The agents of the bots in `REMOTE_AGENT_BOTS`, whose bots call the methods of
-each other through private messages between the bots, so that the agents
-exchange texts and reactions, list the agents of each bot and share their pages
-and widgets.
+'''The bots in `REMOTE_AGENT_BOTS`, which call the methods of each other through
+private messages between the bots, so that their agents exchange texts and
+reactions, list the agents of each bot and share their pages and widgets, and
+the members of their channels take turns.
 
 The text of each such message is a JSON object, which holds the Unix time `at`
 of its sending, and the text of the disabled button under it is the hexadecimal
-HMAC-SHA256 of the text under `REMOTE_AGENT_KEY`. A call holds the id `from` of
-the calling agent within its bot, the `method`, its `arguments` and an `id`, and
-its result holds that id as `result` with the JSON `value` that the method
-returned, or with the `error` of a call that failed.
+HMAC-SHA256 of the text under `REMOTE_AGENT_KEY`. A call holds the `method`, its
+`arguments` and an `id`, and the id `from` of the calling agent within its bot
+unless the bot itself calls, and its result holds that id as `result` with the
+JSON `value` that the method returned, or with the `error` of a call that
+failed.
 Telegram gives the bot that sent a message, so `from` holds no bot, and the key
 shows that the bot itself wrote the message, which its token alone could also
 send. A call that is about an earlier call of the other bot, such as a reaction
@@ -26,10 +27,11 @@ from typing import TYPE_CHECKING
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from telegram.constants import ChatType
-from telegram.error import BadRequest, Forbidden
+from telegram.error import TelegramError
 
 from bot import bot, disabled_button
 from inoue.env import MAX_TEXT_LENGTH, REMOTE_AGENT_BOTS, REMOTE_AGENT_KEY
+from inoue.log import log
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -196,8 +198,10 @@ async def _send(to: int, fields: Mapping[str, object], reply_to: int | None = No
             reply_markup=InlineKeyboardMarkup.from_button(disabled_button(_mac(text))),
             reply_parameters=None if reply_to is None else ReplyParameters(reply_to),
         )
-    except (BadRequest, Forbidden) as e:
-        raise ValueError(f'Telegram refused the message to the bot {_name(to)}: {e}') from e
+    except TelegramError as e:
+        # A network error may come after Telegram took the message, which the
+        # other bot then answers in vain.
+        raise ValueError(f'The message to the bot {_name(to)} failed: {e}') from e
 
 
 def _name(bot_id: int) -> str:
@@ -209,17 +213,19 @@ async def call(
     method: str,
     arguments: Mapping[str, object],
     *,
-    by: str,
+    by: str | None,
     reply_to: int | None = None,
 ) -> JsonValue:
     '''Calls the method `method` of the bot `to` with `arguments` as the agent
-    `by` of this bot, in reply to the message `reply_to` of that bot, and
-    returns the value of the result.'''
+    `by` of this bot, or as this bot without it, in reply to the message
+    `reply_to` of that bot, and returns the value of the result.'''
     # Telegram gives the id of the message of the call only once it is sent,
     # when its result may have come.
     id = secrets.token_hex(8)
     result = _calls[id] = asyncio.get_running_loop().create_future()
-    fields = {'from': by, 'method': method, 'arguments': arguments, 'id': id}
+    fields: dict[str, object] = {'method': method, 'arguments': arguments, 'id': id}
+    if by is not None:
+        fields['from'] = by
     try:
         await _send(to, fields, reply_to)
         async with asyncio.timeout(CALL_SECS):
@@ -241,8 +247,12 @@ async def answer(to: int, id: str, value: JsonValue):
 
 
 async def fail(to: int, id: str, error: str):
-    '''Sends the bot `to` the error of its call `id`.'''
-    await _send(to, {'result': id, 'error': error[:ERROR_CHARS]})
+    '''Sends the bot `to` the error of its call `id`, which waits in vain when
+    the message fails too.'''
+    try:
+        await _send(to, {'result': id, 'error': error[:ERROR_CHARS]})
+    except ValueError as e:
+        log.warning('ai: bot %d: result of %s: %s', to, id, e)
 
 
 def settle(id: str, outcome: JsonValue | ValueError):

@@ -48,7 +48,8 @@ the bot `<bot>` and `/leave@<bot> <agent>` removes it. The topic must have no
 session and no AI mode, so a channel needs a topic where nobody has talked to
 Claude, and it stays a channel after its last agent leaves. Each message of
 `USER_ID` there costs a turn of every agent in the channel, unless it replies to
-the message of one agent. Each agent answers in its own topic of the private
+the message of one agent. The agents take these turns one at a time, across the
+bots, so each sees what those before it posted. Each agent answers in its own topic of the private
 chat, and Claude sends to the channel only through the send tool, so an agent
 that forgets to send leaves its answer in its topic alone. After `/discuss`, a
 message of an agent starts a turn of every other agent in the channel, so the

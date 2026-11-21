@@ -59,7 +59,7 @@ from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
 from bot import MediaPayload, PhotoPayload, StickerPayload, disabled_button, env, tasks
-from inoue.ai import channels, packs, pages, remote, tool_socket
+from inoue.ai import channels, floor, packs, pages, remote, tool_socket
 from inoue.ai import session as ai
 from inoue.ai.chat_tools import Ref
 from inoue.ai.history import agent_markup, record, ref
@@ -300,6 +300,9 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
     monkeypatch.setattr(ai, '_waiters', {})
     monkeypatch.setattr(ai, '_pushed', {})
     monkeypatch.setattr(ai, '_locks', {})
+    monkeypatch.setattr(ai, '_holding', {})
+    monkeypatch.setattr(ai, '_keeper', ai.floor.Keeper(ai._grant_floor, ai.LEASE_SECS, min))
+    monkeypatch.setattr(ai, '_seekers', ai.floor.Seekers(ai._ask_floor, ai._release_floor, min))
     monkeypatch.setattr(ai.quota, 'until', 0)
     gate.set()
     yield instances
@@ -5450,6 +5453,15 @@ async def test_a_result_too_long_for_a_message_goes_back_as_an_error(posts: Asyn
 
 
 @pytest.mark.usefixtures('other_bot')
+async def test_a_result_that_fails_to_go_back_leaves_a_warning(
+    posts: AsyncMock, caplog: pytest.LogCaptureFixture
+):
+    posts.side_effect = BadRequest('Chat not found')
+    await remote.fail(900, 'c1', 'boom')
+    assert [r.levelname for r in caplog.records if 'result of c1' in r.getMessage()] == ['WARNING']
+
+
+@pytest.mark.usefixtures('other_bot')
 async def test_the_agents_of_another_bot_get_the_open_agents_of_this_one(
     monkeypatch: pytest.MonkeyPatch, posts: AsyncMock, fired: list[asyncio.Task]
 ):
@@ -5789,6 +5801,8 @@ def members(monkeypatch: pytest.MonkeyPatch) -> None:
     of `GROUP`, where `OTHER_BOT` posts too.'''
     monkeypatch.setattr(ai.bot.bot, 'id', 7)
     monkeypatch.setitem(remote.bots, 900, remote.Bot(900, 'Other_Bot', 'Other'))
+    # This bot keeps the floors, which it grants at once.
+    monkeypatch.setattr(floor, 'GATHER_SECS', 0)
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
     assert db.set_ai_agent(USER_ID, 5, cast('str', ai.CWD), 'claw', None)
     for agent in (3, 5):
@@ -5818,11 +5832,21 @@ def heard(text: str, id: int, replied: TgMessage | None = None) -> Awaitable[Non
     return ai.handle_channel(rs, msg, text, 1)
 
 
+async def served(fired: list[asyncio.Task]):
+    '''Waits for the tasks of `fired` and for the turns of the members to whom
+    the floors of the channels go.'''
+    while pending := [
+        t for t in (*fired, *(s.task for s in ai._seekers._seeking.values())) if not t.done()
+    ]:
+        await asyncio.gather(*pending)
+    await asyncio.gather(*fired)
+    fired.clear()
+
+
 async def hear(fired: list[asyncio.Task], text: str, replied: TgMessage | None = None):
     '''A message of the owner in the channel, after the turns that it starts.'''
     await heard(text, 20, replied)
-    await asyncio.gather(*fired)
-    fired.clear()
+    await served(fired)
 
 
 @pytest.mark.usefixtures('members')
@@ -5912,7 +5936,7 @@ async def test_a_turn_misses_the_messages_of_its_topic_and_its_channels_but_its_
 
 
 @pytest.mark.usefixtures('members', 'running')
-async def test_a_message_of_the_owner_in_a_channel_joins_the_running_turn_of_a_member(
+async def test_a_message_of_the_owner_in_a_channel_waits_for_the_running_turn_of_a_member(
     clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
 ):
     _, first = waiting('a', 1)
@@ -5920,14 +5944,15 @@ async def test_a_message_of_the_owner_in_a_channel_joins_the_running_turn_of_a_m
     await heard('hi all', 20)
     await spin()
     FakeClient.gate.set()
-    await asyncio.gather(first, *fired)
-    texts = {c.options.session_id or c.options.resume: c.texts for c in clients}
-    assert sorted(texts.values()) == [['a'], ['hi all']]
-    [added] = [a for c in clients for a in c.added if c.texts == ['a']]
-    [joined] = cast('dict', added)['joined']
-    assert joined['message']['channel'] == '#1'
-    # The record numbers the message 20 after the message 1.
-    assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 2
+    await first
+    await served(fired)
+    three, claw = clients
+    # The message of the channel waits for a turn that holds the floor, which
+    # the turn of agent 3 about its own topic does not.
+    assert (three.texts, claw.texts) == (['a', 'hi all'], ['hi all'])
+    assert three.added == []
+    message = json.loads(three.prompts[1])['message']
+    assert (message['id'], message['channel']) == (2, '#1')
 
 
 @pytest.mark.usefixtures('members')
@@ -6290,6 +6315,43 @@ async def test_a_send_in_a_discussion_runs_a_turn_of_each_other_member_while_one
     assert ai._channel_left == {}
 
 
+def give_floor(agent: int, channel: int) -> asyncio.Future[None]:
+    '''Gives the agent of the topic the floor of the channel, as a grant does.'''
+    held = asyncio.get_running_loop().create_future()
+    ai._holding.setdefault(agent, {})[channel] = held
+    return held
+
+
+@pytest.mark.usefixtures('members')
+async def test_a_floor_whose_messages_are_gone_goes_back_at_once(clients: list[FakeClient]):
+    held = give_floor(3, 1)
+    assert not await ai._load((USER_ID, 3), guest=False)._serve_once()
+    assert held.done()
+    assert clients == []
+
+
+@pytest.mark.usefixtures('members', 'running', 'posts')
+async def test_a_floor_given_to_a_member_that_runs_a_turn_joins_it_after_a_tool_call(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, '_poke', MagicMock())
+    monkeypatch.setattr(ai.bot, 'set_message_reaction', AsyncMock())
+    _, running = waiting('a', 1)
+    await spin()
+    record(message := channel_message(20, 'hi all', SENDER))
+    ai._deliver(3, [cast('Ref', ref(message))])
+    held = give_floor(3, 1)
+    FakeClient.gate.set()
+    await running
+    [client] = clients
+    assert client.texts == ['a']
+    assert [
+        j['message']['text'] for a in cast('list[dict]', client.added) for j in a['joined']
+    ] == ['hi all']
+    assert held.done()
+    assert queued() == []
+
+
 @pytest.mark.usefixtures('members')
 async def test_a_turn_that_a_send_to_a_channel_started_takes_the_turns_of_the_channel(
     monkeypatch: pytest.MonkeyPatch,
@@ -6307,8 +6369,12 @@ async def test_a_turn_that_a_send_to_a_channel_started_takes_the_turns_of_the_ch
     monkeypatch.setattr(FakeClient, 'hook', hook)
     record(agent_message(5, 30, 'hi'))
     session = ai._load((USER_ID, 3), guest=False)
-    # The record numbers the text as 1.
+    # The record numbers the text as 1, which waits for the floor of the
+    # channel.
     ai._deliver(3, [Ref(1)])
+    await session.serve()
+    assert clients == []
+    give_floor(3, 1)
     await session.serve()
     [prompt] = [json.loads(p) for p in clients[0].prompts]
     assert prompt['turns_left'] == 1
@@ -6385,8 +6451,7 @@ async def test_a_message_of_an_agent_of_another_bot_in_a_discussion_runs_a_turn_
         record(m)
         ai.handle_bot_message(m, 1)
     assert ai._channel_left == {1: 0}
-    await spin()
-    await asyncio.gather(*fired)
+    await served(fired)
     assert len(clients) == 2
     for c in clients:
         prompt, *rest = [json.loads(p) for p in c.prompts]
@@ -6487,6 +6552,112 @@ async def test_a_reaction_of_an_agent_of_another_bot_in_a_channel_runs_a_turn_of
     assert queued() == []
 
 
+@pytest.mark.usefixtures('members', 'posts')
+async def test_the_members_of_a_channel_answer_one_at_a_time_and_see_the_answers_before(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], fired: list[asyncio.Task]
+):
+    ids = itertools.count(50)
+    running: list[list[int]] = []
+
+    async def hook(_: str):
+        running.append(busy := [k[1] for k, s in ai.sessions.items() if s.busy])
+        # The member posts in the channel, while the others wait.
+        record(agent_message(busy[0], next(ids), f'said by {busy[0]}'))
+        await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    # Both members have seen the record, which is empty.
+    for agent in (3, 5):
+        db.set_ai_last_message(USER_ID, agent, 0)
+    await hear(fired, 'hi all')
+    assert sorted(len(r) for r in running) == [1, 1]
+    first, second = (r[0] for r in running)
+    prompts = prompts_of(clients)
+    [later] = prompts[ai.agent_id(second)]
+    assert [m.get('note') for m in cast('list[dict]', later['missed'])] == [f'said by {first}']
+    [earlier] = prompts[ai.agent_id(first)]
+    assert 'missed' not in earlier
+
+
+@pytest.mark.usefixtures('members', 'other_bot')
+@pytest.mark.parametrize(
+    ('fields', 'error'),
+    [
+        ({'from': 'far', 'method': 'floor'}, 'A bot calls floor.'),
+        ({'method': 'tell'}, 'An agent calls tell.'),
+        ({'method': 'grant'}, 'The bot 900 keeps no floor of @this_bot.'),
+    ],
+)
+async def test_a_method_of_bots_or_of_agents_refuses_the_other_caller(
+    posts: AsyncMock, fired: list[asyncio.Task], fields: dict[str, object], error: str
+):
+    arguments = {'chat': GROUP, 'thread': CHANNEL}
+    if fields['method'] == 'floor':
+        arguments['wait'] = True
+    await handle_remote(letter(40, {**fields, 'arguments': arguments, 'id': 'c1'}), 900)
+    await asyncio.gather(*fired)
+    assert results(posts) == [{'result': 'c1', 'error': error}]
+
+
+@pytest.mark.usefixtures('members', 'other_bot')
+async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_its_grant(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    answered: dict[str, dict[str, object]],
+    fired: list[asyncio.Task],
+):
+    monkeypatch.setattr(ai.bot.bot, 'id', 1000)
+    answered['floor'] = answered['release'] = SENT_OK
+    asked = asyncio.Event()
+    ask = ai._seekers._ask
+
+    async def asking(key: floor.Key, wait: bool) -> bool:
+        answered = await ask(key, wait)
+        asked.set()
+        return answered
+
+    monkeypatch.setattr(ai._seekers, '_ask', asking)
+    await heard('hi all', 20)
+    await asyncio.gather(*fired)
+    await spin()
+    assert calls(posts) == [
+        {
+            'method': 'floor',
+            'arguments': {'chat': GROUP, 'thread': CHANNEL, 'wait': True},
+        }
+    ]
+    assert clients == []
+    asked.clear()
+    grant = {'method': 'grant', 'arguments': {'chat': GROUP, 'thread': CHANNEL}}
+    await handle_remote(letter(41, {**grant, 'id': 'g1'}), 900)
+    await asked.wait()
+    await spin()
+    assert [c.texts for c in clients] == [['hi all']]
+    assert {'result': 'g1', 'value': True} in results(posts)
+    # Agent 5 still owes a turn.
+    assert [c['method'] for c in calls(posts)] == ['floor', 'release', 'floor']
+    assert calls(posts)[-1]['arguments'] == {'chat': GROUP, 'thread': CHANNEL, 'wait': True}
+    await ai._seekers.stop()
+
+
+@pytest.mark.usefixtures('members', 'other_bot')
+async def test_the_members_take_turns_without_the_floor_while_its_keeper_fails_to_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    fired: list[asyncio.Task],
+):
+    monkeypatch.setattr(ai.bot.bot, 'id', 1000)
+    monkeypatch.setattr(remote, 'CALL_SECS', 0.01)
+    await hear(fired, 'hi all')
+    assert sorted(c.texts for c in clients) == [['hi all'], ['hi all']]
+    # The bot asks once, and gives the keeper up for a while.
+    assert [c['method'] for c in calls(posts)] == ['floor']
+    assert [r.levelname for r in caplog.records if 'ai: floor' in r.getMessage()] == ['WARNING']
+
+
 @pytest.mark.usefixtures('running')
 async def test_the_messages_that_wait_through_a_clear_run_once_in_the_next_session(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
@@ -6550,6 +6721,15 @@ async def test_a_message_of_the_owner_waits_before_its_status_goes_out(
     monkeypatch.setattr(ai, '_status_reply', status)
     await handle_ai(rs, msg, 'a')
     assert waited[0] == [(1, None)]
+
+
+@pytest.mark.usefixtures('members', 'posts')
+async def test_the_members_of_a_bot_without_other_bots_take_their_turns(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], fired: list[asyncio.Task]
+):
+    monkeypatch.setattr(remote, 'bots', {})
+    await hear(fired, 'hi all')
+    assert sorted(c.texts for c in clients) == [['hi all'], ['hi all']]
 
 
 @pytest.mark.usefixtures('running')
@@ -6668,6 +6848,57 @@ async def test_the_stop_of_agents_ends_an_idle_wake_with_the_events_that_it_took
     assert [len(c.prompts) for c in clients] == [2]
 
 
+@pytest.mark.usefixtures('members', 'posts')
+@pytest.mark.parametrize('compacts', [True, False])
+async def test_a_member_that_compacts_takes_its_turn_in_the_channel_after_the_compaction(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    fired: list[asyncio.Task],
+    compacts: bool,
+):
+    compacting = asyncio.Event()
+    compacted = asyncio.Event()
+    ran = asyncio.Event()
+
+    async def hook(text: str):
+        if text == '/compact':
+            compacting.set()
+            await compacted.wait()
+        elif text == 'hi all':
+            ran.set()
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    monkeypatch.setattr(FakeClient, 'compacts', compacts)
+    monkeypatch.setattr(floor, 'GATHER_SECS', 0.1)
+    # The keeper grants the floor to agent 3 first.
+    monkeypatch.setattr(ai._keeper, '_choose', min)
+    await ask_in(3, 'a', 10)
+    await heard('hi all', 20)
+    await spin()
+    # Agent 3 starts to compact after its bot asked for the floor.
+    rs, msg = owner_chat('/compact', 3)
+    compaction = asyncio.ensure_future(handle_compact(rs, msg))
+    await compacting.wait()
+    # The floor goes to claw, since agent 3 compacts.
+    async with asyncio.timeout(1):
+        await ran.wait()
+        # The bot stops seeking, since agent 3 still compacts.
+        await asyncio.gather(*(s.task for s in ai._seekers._seeking.values()))
+    compacted.set()
+    # A compaction that fails shows its error.
+    with contextlib.suppress(RuntimeError):
+        await compaction
+    await served(fired)
+    # A copy of agent 3 runs the `pre-compact` turn, and its next client the
+    # turn in the channel.
+    assert sorted(c.texts for c in clients) == [
+        ['a', '/compact'],
+        ['hi all'],
+        ['hi all'],
+        *([['pre-compact']] if compacts else []),
+    ]
+
+
 @pytest.mark.usefixtures('posts')
 @pytest.mark.parametrize('text', ['a', 'fail'])
 async def test_a_message_of_the_owner_whose_status_fails_runs_its_turn_without_it(
@@ -6710,6 +6941,24 @@ async def test_a_fork_that_fails_after_a_tool_call_leaves_no_session_in_its_topi
     assert rs.replies == [('RuntimeError: boom', None, None)]
     assert db.get_ai_session(USER_ID, 9) is None
     assert (USER_ID, 9) not in ai.sessions
+
+
+@pytest.mark.usefixtures('members', 'posts')
+async def test_a_member_takes_the_messages_of_a_channel_only_while_it_holds_its_floor(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai, '_poke', MagicMock())
+    # An ephemeral task fell due before the message of the channel.
+    db.add_ai_task(3, int(time.time()) - 60, 'tidy', unattended=False, ephemeral=True)
+    record(message := channel_message(20, 'hi all', SENDER))
+    ai._deliver(3, [cast('Ref', ref(message))])
+    session = ai._load((USER_ID, 3), guest=False)
+    await session.serve()
+    assert [c.texts for c in clients] == [['tidy']]
+    held = give_floor(3, 1)
+    await session.serve()
+    assert [c.texts for c in clients] == [['tidy'], ['hi all']]
+    assert held.done()
 
 
 async def test_a_message_that_arrives_during_a_compaction_gets_no_reaction_of_a_left_one(
@@ -6764,6 +7013,29 @@ async def test_a_message_that_forget_removes_while_its_status_goes_out_gets_no_t
         await turn
     assert [c.texts for c in clients] == [['a']]
     assert rs.handle.edits[-1][0] == '(empty answer)'
+
+
+@pytest.mark.usefixtures('members', 'posts')
+async def test_a_member_whose_message_a_turn_of_its_cleared_session_took_owes_no_turn(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], fired: list[asyncio.Task]
+):
+    # The keeper grants the floor to agent 3 first.
+    monkeypatch.setattr(ai._keeper, '_choose', min)
+    ran = asyncio.Event()
+
+    async def hook(_: str):
+        ran.set()
+
+    monkeypatch.setattr(FakeClient, 'hook', hook)
+    FakeClient.gate.clear()
+    await heard('hi all', 20)
+    await asyncio.gather(*fired)
+    await spin()
+    await handle_clear(*owner_chat('/clear', 3), '')
+    # The turn of the cleared session holds the message.
+    assert 3 not in ai._ready(1)
+    FakeClient.gate.set()
+    await served(fired)
 
 
 async def test_a_cancel_while_a_turn_ends_waits_until_its_events_are_forgotten(

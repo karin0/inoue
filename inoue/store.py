@@ -736,6 +736,36 @@ class DataStore:
             (thread_id,),
         ).fetchall()
 
+    def ai_channel_inbox(self, channel: int) -> list[tuple[int, int]]:
+        '''The topic of each agent that a message of the channel waits for, with
+        the id of the message.'''
+        return self.conn.execute(
+            '''SELECT i.thread_id, i.message FROM AiInbox i
+               JOIN Message m ON m.id = i.message
+               JOIN AiChannel c ON c.chat_id = m.chat_id AND c.thread_id = m.thread_id
+               WHERE c.id = ?;''',
+            (channel,),
+        ).fetchall()
+
+    def ai_owed_channels(self, thread_id: int) -> list[int]:
+        '''Each channel whose message waits for the agent of the topic.'''
+        return [
+            channel
+            for (channel,) in self.conn.execute(
+                '''SELECT DISTINCT c.id FROM AiInbox i
+                   JOIN Message m ON m.id = i.message
+                   JOIN AiChannel c ON c.chat_id = m.chat_id AND c.thread_id = m.thread_id
+                   WHERE i.thread_id = ? ORDER BY c.id;''',
+                (thread_id,),
+            )
+        ]
+
+    def ai_channel_at(self, channel: int) -> tuple[int, int] | None:
+        '''The chat and the topic of the channel.'''
+        return self.conn.execute(
+            'SELECT chat_id, thread_id FROM AiChannel WHERE id = ?;', (channel,)
+        ).fetchone()
+
     def delete_ai_inbox(self, thread_id: int, messages: Iterable[int]):
         with self.conn:
             self.conn.executemany(

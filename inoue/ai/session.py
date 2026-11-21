@@ -66,7 +66,7 @@ from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
 from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
-from . import pages, remote, shell, tool_socket
+from . import floor, pages, remote, shell, tool_socket
 from .agents import (
     NAME_CHARS,
     agent_id,
@@ -1376,11 +1376,22 @@ class Session:
     async def _serve_once(self) -> bool:
         '''Runs a turn about the events that wait, and returns whether one
         waited.'''
-        async with self._lock:
+        async with self._held():
             if not (events := self._take()):
                 return False
             await self._run_events(events, self._serve)
         return True
+
+    @asynccontextmanager
+    async def _held(self) -> AsyncGenerator[None]:
+        '''Holds the lock of the session, after which the channels whose
+        messages wait for the session seek their floors again.'''
+        try:
+            async with self._lock:
+                yield
+        finally:
+            if self._key[0] == USER_ID:
+                _seek_owed(self._key[1])
 
     async def _run_events(
         self,
@@ -1419,14 +1430,26 @@ class Session:
         compaction is not.'''
         return self._now is not None and bool(self._now.events)
 
+    @property
+    def busy(self) -> bool:
+        '''Whether the session runs a turn or holds its lock otherwise.'''
+        return self._lock.locked()
+
     def _take(self, *, join: bool = False, sourced: bool = False) -> list[_Event]:
         '''The events that the next turn, or else the running one when `join`
         holds, takes, which stay its own until they are finished. A turn takes
-        the `notify` of one page or widget, whose `on_request` its request tool
-        reaches, none when `sourced` holds since the turn has one. A session
-        that `/clear` replaced takes none.'''
+        the messages of the channels whose floors the agent holds alone of those
+        of channels, and the `notify` of one page or widget, whose `on_request`
+        its request tool reaches, none when `sourced` holds since the turn has
+        one. A session that `/clear` replaced takes none.'''
         if sessions.get(self._key) is not self:
             return []
+        if self._key[0] == USER_ID:
+            agent = self._key[1]
+            # A floor whose messages are gone, such as after `/leave`, goes back.
+            waiting = {channel for _, channel in db.ai_inbox(agent)}
+            for channel in [c for c in _holding.get(agent, {}) if c not in waiting]:
+                _unhold(agent, channel)
         pending = sorted(
             (e for e in self._pending() if e.waiter is None or e.waiter.ready), key=_order
         )
@@ -1464,15 +1487,17 @@ class Session:
         contextvars.Context().run(create_task, self._successor().serve())
 
     def _pending(self) -> list[_Event]:
-        '''The events that wait for a turn and that no turn took.'''
+        '''The events that wait for a turn and that no turn took, of which the
+        messages of a channel wait until the agent holds its floor.'''
         events = list(_pushed.get(self._key, ()))
         if self._key[0] != USER_ID:
             return events
         agent = self._key[1]
+        held = _holding.get(agent, {})
         inbox = [
             (Ref(id), channel)
             for id, channel in db.ai_inbox(agent)
-            if ('inbox', agent, id) not in _taken
+            if ('inbox', agent, id) not in _taken and (channel is None or channel in held)
         ]
         events += self._messages(inbox)
         events += (
@@ -1530,6 +1555,9 @@ class Session:
         def forget():
             db.delete_ai_inbox(agent, refs)
             _waiters.pop(first, None)
+            # The turn that took the messages of a channel ends with its floor.
+            if channel is not None:
+                _unhold(agent, channel)
 
         here = (m.chat_id, thread(m)) == self._key
         return _Event(
@@ -1736,7 +1764,7 @@ class Session:
         does the latest message that the session has seen, since the messages
         of its channels that arrived after that turn would come back as missed
         otherwise.'''
-        async with self._lock:
+        async with self._held():
             if (entry := await self._rewind_point(first, gone)) is None:
                 return
             await self._disconnect()
@@ -1751,7 +1779,7 @@ class Session:
     async def lacks(self, first: Ref, gone: Sequence[tuple[Ref, Message]]):
         '''Raises ValueError when the context holds one of `gone`, the messages
         from `first` on, once the running turn ends.'''
-        async with self._lock:
+        async with self._held():
             if await self._rewind_point(first, gone) is not None:
                 raise ValueError('The context holds some of them, which /rewind removes.')
 
@@ -2275,7 +2303,7 @@ class Session:
                 raise RuntimeError(f'not compacted: {result}')
             return before, (await client.get_context_usage())['totalTokens']
 
-        async with self._lock:
+        async with self._held():
             self._cancel_idle()
             tokens = await self._run(compact)
             await self._close(compact=False)
@@ -2352,7 +2380,7 @@ class Session:
         writes its transcript, and the lock keeps the turns of this session out
         until then.'''
         k = (self._key[0], thread_id)
-        async with self._lock:
+        async with self._held():
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
             s = Session(k, guest=False)
             s._resume = self._id
@@ -2363,7 +2391,7 @@ class Session:
                 wake['cwd'] = tilde(s._cwd)
             # The turn may load the session of the topic.
             sessions[k] = s
-            async with s._lock:
+            async with s._held():
                 event = _live('wake', wake)
                 error = await s._run_events([event], s._serve, made=event)
             if error is not None:
@@ -2411,7 +2439,7 @@ class Session:
     async def wake(self):
         '''Runs a wake at once, as the idle timer would, unless no turn without a
         message of `USER_ID` is left.'''
-        async with self._lock:
+        async with self._held():
             if not self._left:
                 return
             self._spend()
@@ -2433,7 +2461,7 @@ class Session:
                     await client.interrupt()
         finally:
             self._halting = False
-        async with self._lock:
+        async with self._held():
             self._cancel_idle()
             await self._close(compact=False)
 
@@ -2445,7 +2473,7 @@ class Session:
         # cancelling it first interrupts that.
         interrupted = again and self._idle is not None and self._lock.locked()
         self._cancel_idle()
-        async with self._lock:
+        async with self._held():
             # A turn that waited for the lock has armed the idle timer again.
             if interrupted and self._idle is None:
                 db.set_ai_idle(*self._key, (int(time.time()), self._guest))
@@ -2488,7 +2516,7 @@ class Session:
 
     async def _expire(self, at: float):
         await asyncio.sleep(max(0, at - time.time()))
-        async with self._lock:
+        async with self._held():
             # The first request of the compaction or the wake renews the cache,
             # so the timer of a session that dies in it falls due before the
             # cache expires.
@@ -2567,6 +2595,16 @@ _pushed: dict[Key, list[_Event]] = {}
 # The lock of each topic, which the session that replaces one after `/clear`
 # shares, so a topic runs one turn at a time while the old one finishes.
 _locks: dict[Key, asyncio.Lock] = {}
+# The floors that the agent of each topic holds by their channels, with the
+# future that the end of the turn about the messages of each resolves.
+_holding: dict[int, dict[int, asyncio.Future[None]]] = {}
+
+
+def _unhold(agent: int, channel: int):
+    if (held := _holding.get(agent, {}).pop(channel, None)) is not None and not held.done():
+        held.set_result(None)
+
+
 # Whether inoue stops, which keeps the events of the turns that it interrupts.
 _stopping = False
 # The timer of each task whose turn has not started, by its id.
@@ -2654,7 +2692,8 @@ def _ref(m: Message) -> Ref:
 
 def _deliver(thread_id: int, messages: Sequence[Ref]):
     '''Passes the recorded `messages` to the agent of the topic, whose next turn
-    takes them.'''
+    takes them, or for those of a channel its next turn that holds the floor of
+    the channel, which the agent seeks once it runs no turn.'''
     db.add_ai_inbox(thread_id, messages)
     _poke(thread_id)
 
@@ -2663,6 +2702,88 @@ def _react_for(thread_id: int, emoji: str, to: Ref | str, by: int | tuple[int, s
     '''Passes the agent of the topic a reaction as `db.add_ai_reaction` takes it.'''
     db.add_ai_reaction(thread_id, emoji, to, by)
     _poke(thread_id)
+
+
+# How long a member may hold the floor of a channel, which covers a turn, the
+# `pre-compact` turn that may run before its compaction, and the clients that
+# they connect.
+LEASE_SECS = 2 * TURN_SECS + 3 * CONNECT_SECS
+
+
+def _keeper_bot() -> int:
+    '''The bot that keeps the floors of the channels, which every bot of
+    `REMOTE_AGENT_BOTS` finds alike when they list the same bots.'''
+    return min((bot.bot.id, *remote.bots))
+
+
+async def _ask_floor(key: floor.Key, wait: bool) -> bool:
+    if (keeper := _keeper_bot()) == bot.bot.id:
+        _keeper.ask(keeper, key, wait=wait)
+        return True
+    try:
+        await remote.call(
+            keeper, 'floor', {'chat': key[0], 'thread': key[1], 'wait': wait}, by=None
+        )
+    except ValueError as e:
+        log.warning('ai: floor %d/%d: %s', *key, e)
+        return False
+    return True
+
+
+async def _release_floor(key: floor.Key) -> bool:
+    if (keeper := _keeper_bot()) == bot.bot.id:
+        _keeper.release(keeper, key)
+        return True
+    try:
+        await remote.call(keeper, 'release', {'chat': key[0], 'thread': key[1]}, by=None)
+    except ValueError as e:
+        log.warning('ai: floor %d/%d: %s', *key, e)
+        return False
+    return True
+
+
+async def _grant_floor(to: int, key: floor.Key) -> bool:
+    if to == bot.bot.id:
+        return _seekers.granted(key)
+    return await remote.call(to, 'grant', {'chat': key[0], 'thread': key[1]}, by=None) is True
+
+
+_keeper = floor.Keeper(_grant_floor, LEASE_SECS)
+_seekers = floor.Seekers(_ask_floor, _release_floor)
+
+
+def _ready(channel: int) -> list[int]:
+    '''The members that a message of the channel waits for and that run no
+    turn, since a member that runs one seeks the floor again once it ends.'''
+    owing = {
+        agent for agent, id in db.ai_channel_inbox(channel) if ('inbox', agent, id) not in _taken
+    }
+    return [
+        agent
+        for agent in sorted(owing)
+        if (s := sessions.get((USER_ID, agent))) is None or not s.busy
+    ]
+
+
+def _seek(channel: int):
+    '''Seeks the floor of the channel for the members that its messages wait
+    for.'''
+    key = cast('floor.Key', db.ai_channel_at(channel))
+
+    def hold(member: int) -> asyncio.Future[None]:
+        held = asyncio.get_running_loop().create_future()
+        _holding.setdefault(member, {})[channel] = held
+        _poke(member)
+        return held
+
+    _seekers.seek(floor.Channel(key, functools.partial(_ready, channel), hold))
+
+
+def _seek_owed(thread_id: int):
+    '''Seeks the floor of each channel whose messages wait for the agent of
+    the topic.'''
+    for channel in db.ai_owed_channels(thread_id):
+        _seek(channel)
 
 
 def _owners(m: Message) -> bool:
@@ -2691,21 +2812,18 @@ def handle_reaction(r: MessageReactionUpdated):
 
 async def handle_remote(msg: Message, bot_id: int):
     '''Takes the message that the bot `bot_id` of `REMOTE_AGENT_BOTS` sent: a
-    call of one of its agents to a method of this bot, or the result of a call
-    of an agent of this bot.'''
+    call of a method of this bot, by one of its agents or by the bot itself, or
+    the result of a call of this bot.'''
     try:
         letter = remote.read(msg)
     except ValueError as e:
         log.warning('ai: bot %d: %s: %s', bot_id, e, shorten(msg.text))
         return
     match letter:
-        case {
-            'from': str(by),
-            'method': str(name),
-            'arguments': dict(args),
-            'id': str(id),
-        } if is_id(by):
-            create_task(_called(msg, Remote(bot_id, by), name, args, id))
+        case {'method': str(name), 'arguments': dict(args), 'id': str(id)} if (
+            (by := letter.get('from')) is None or isinstance(by, str) and is_id(by)
+        ):
+            create_task(_called(msg, bot_id, by, name, args, id))
         case {'result': str(id), 'value': value}:
             remote.settle(id, value)
         case {'result': str(id), 'error': str(text)}:
@@ -2714,52 +2832,123 @@ async def handle_remote(msg: Message, bot_id: int):
             log.warning('ai: bot %d: unknown message: %s', bot_id, shorten(msg.text))
 
 
-async def _called(msg: Message, by: Remote, name: str, args: object, id: str):
-    '''Runs the call `id` of the agent `by` to the method `name` with `args`,
-    which the message `msg` holds, and sends its bot the result.'''
+async def _called(msg: Message, bot_id: int, by: str | None, name: str, args: object, id: str):
+    '''Runs the call `id` of the method `name` with `args` by the agent `by` of
+    the bot `bot_id`, or by that bot itself without it, which the message `msg`
+    holds, and sends the bot the result.'''
+    caller = f'bot {bot_id}' if by is None else f'bot {bot_id}: agent {by}'
     try:
-        value = await _run(msg, by, name, args)
+        value = await _run(msg, bot_id, by, name, args)
     except (ValueError, TelegramError) as e:
-        log.info('ai: bot %d: agent %s: %s failed: %s', by.bot, by.agent, name, e)
-        await remote.fail(by.bot, id, str(e))
+        log.info('ai: %s: %s failed: %s', caller, name, e)
+        await remote.fail(bot_id, id, str(e))
         return
     except Exception:
         # The failure is sent in a task of its own, so that an exception of
         # the send cannot hide this one.
-        create_task(remote.fail(by.bot, id, f'The bot @{bot.bot.username} failed.'))
+        create_task(remote.fail(bot_id, id, f'The bot @{bot.bot.username} failed.'))
         raise
-    log.info('ai: bot %d: agent %s: %s', by.bot, by.agent, name)
-    await remote.answer(by.bot, id, value)
+    log.info('ai: %s: %s', caller, name)
+    await remote.answer(bot_id, id, value)
 
 
-async def _run(msg: Message, by: Remote, name: str, args: object) -> remote.JsonValue:
+async def _run(
+    msg: Message, bot_id: int, by: str | None, name: str, args: object
+) -> remote.JsonValue:
     if (run := _METHODS.get(name)) is None:
         raise ValueError(f'No method {name}.')
-    return await run(msg, by, args)
+    return await run(msg, bot_id, by, args)
 
 
 # A method of this bot, which takes the message of the call, the caller and
 # the arguments, and fails with a `ValueError`, or with the `TelegramError` of a
-# request to Telegram.
-type _Method[T] = Callable[[Message, Remote, T], Awaitable[remote.JsonValue]]
+# request to Telegram. The caller of a method of agents is the agent of the
+# other bot, and that of a method of bots the id of the other bot.
+type _Method[C, T] = Callable[[Message, C, T], Awaitable[remote.JsonValue]]
 
 # The methods of this bot by their names.
-_METHODS: dict[str, _Method[object]] = {}
+_METHODS: dict[str, Callable[[Message, int, str | None, object], Awaitable[remote.JsonValue]]] = {}
 
 
-def _method[T](name: str, args: type[T]) -> Callable[[_Method[T]], _Method[T]]:
-    '''Registers the method `name`, whose arguments are `args`, which forbid
-    other keys.'''
+def _method[T](name: str, args: type[T]) -> Callable[[_Method[Remote, T]], _Method[Remote, T]]:
+    '''Registers the method `name` of agents, whose arguments are `args`,
+    which forbid other keys.'''
     adapter = TypeAdapter(args)
 
-    def register(run: _Method[T]) -> _Method[T]:
-        async def checked(msg: Message, by: Remote, arguments: object) -> remote.JsonValue:
-            return await run(msg, by, adapter.validate_python(arguments, strict=True))
+    def register(run: _Method[Remote, T]) -> _Method[Remote, T]:
+        async def checked(
+            msg: Message, bot_id: int, by: str | None, arguments: object
+        ) -> remote.JsonValue:
+            if by is None:
+                raise ValueError(f'An agent calls {name}.')
+            return await run(
+                msg, Remote(bot_id, by), adapter.validate_python(arguments, strict=True)
+            )
 
         _METHODS[name] = checked
         return run
 
     return register
+
+
+def _bot_method[T](name: str, args: type[T]) -> Callable[[_Method[int, T]], _Method[int, T]]:
+    '''Registers the method `name` of bots, whose arguments are `args`,
+    which forbid other keys.'''
+    adapter = TypeAdapter(args)
+
+    def register(run: _Method[int, T]) -> _Method[int, T]:
+        async def checked(
+            msg: Message, bot_id: int, by: str | None, arguments: object
+        ) -> remote.JsonValue:
+            if by is not None:
+                raise ValueError(f'A bot calls {name}.')
+            return await run(msg, bot_id, adapter.validate_python(arguments, strict=True))
+
+        _METHODS[name] = checked
+        return run
+
+    return register
+
+
+@with_config(extra='forbid')
+class _ChannelArgs(TypedDict):
+    chat: int
+    thread: int
+
+
+@with_config(extra='forbid')
+class _FloorArgs(_ChannelArgs):
+    wait: bool
+
+
+def _keeps() -> None:
+    if _keeper_bot() != bot.bot.id:
+        raise ValueError(f'The bot @{bot.bot.username} keeps no floor.')
+
+
+@_bot_method('floor', _FloorArgs)
+async def _floor(_: Message, bot_id: int, args: _FloorArgs) -> None:
+    '''Lets the bot wait for the floor of the channel of `chat` and `thread`,
+    or wait no more when `wait` is false.'''
+    _keeps()
+    _keeper.ask(bot_id, (args['chat'], args['thread']), wait=args['wait'])
+
+
+@_bot_method('release', _ChannelArgs)
+async def _release(_: Message, bot_id: int, args: _ChannelArgs) -> None:
+    '''Takes back the floor of the channel of `chat` and `thread` from the
+    bot.'''
+    _keeps()
+    _keeper.release(bot_id, (args['chat'], args['thread']))
+
+
+@_bot_method('grant', _ChannelArgs)
+async def _grant(_: Message, bot_id: int, args: _ChannelArgs) -> bool:
+    '''Takes the floor of the channel of `chat` and `thread` for a member, as
+    the bot that keeps it grants it.'''
+    if bot_id != _keeper_bot():
+        raise ValueError(f'The bot {bot_id} keeps no floor of @{bot.bot.username}.')
+    return _seekers.granted((args['chat'], args['thread']))
 
 
 @with_config(extra='forbid')
@@ -3231,6 +3420,8 @@ async def stop():
     # that may take them have stopped.
     for timer in _timers.values():
         timer.cancel()
+    await _seekers.stop()
+    _keeper.stop()
     await asyncio.gather(*(s.retire(again=True) for s in sessions.values()))
     _timers.clear()
     if mtproto is not None:

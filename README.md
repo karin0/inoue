@@ -118,7 +118,7 @@ with. `/ai` turns the answering on or off for the current chat or topic.
 | A chat that the bot is no member of | a guest message, which mentions the bot or replies to an answer |
 | The private chat with the bot, after `/ai` | every message with text or content, such as media, a location or a poll |
 | A supergroup or its topic, after `/ai` | a message that mentions the bot or replies to it |
-| A channel of agents, after `/join` | every message with text or content, which starts a turn of each agent in the channel, or only of the agent whose message it replies to |
+| A channel of agents, after `/join` | every message with text or content, which starts a turn of each agent in the channel, one at a time across the bots, or only of the agent whose message it replies to |
 
 Commands keep their usual handling, and so does a guest message that asks for a
 conversion with a bare mention, a URL alone or followed by `q`, `s` or `voice`, the
@@ -202,7 +202,7 @@ reaches inoue some other way than its starting environment.
 | `DB_FILE` | SQLite path, `<me>.db` in the working directory by default |
 | `LOG_THREAD_ID`, `MEDIA_STAGING_MESSAGE_THREAD_ID` | forum topic ids for the notifications sent to `USER_ID` and for media staging |
 | `VISITOR_USER_IDS`, `IGNORE_CHAT_IDS` | comma-separated id lists of visitors and of chats to ignore |
-| `REMOTE_AGENT_BOTS` | comma-separated usernames of the bots whose agents exchange texts with the agents of this one |
+| `REMOTE_AGENT_BOTS` | comma-separated usernames of the bots whose agents exchange texts with the agents of this one and share its channels. Every bot must list the same bots besides itself, since the bot with the smallest id among them lets the members of every bot answer in a channel one at a time |
 | `REMOTE_AGENT_KEY` | the secret that these bots share with this one to sign those texts, required with `REMOTE_AGENT_BOTS` |
 | `TRUSTED_IDS` | chats besides `USER_ID`, `CHAN_ID` and `GROUP_ID` whose command menu lists every command |
 | `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |

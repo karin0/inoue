@@ -22,9 +22,10 @@ under `docs/` record the design, each for the code it covers:
 - [docs/ai/history.md](docs/ai/history.md): the record of the private chat and
   the channels, `/rewind` and `/forget`, in `inoue/ai/mtproto.py`, `history.py`,
   `chat_tools.py` and `known.py`.
-- [docs/ai/agents.md](docs/ai/agents.md): ids, tasks, texts between agents,
-  channels, the agents of another bot and grants, in `inoue/ai/agents.py`,
-  `schedule.py`, `channels.py`, `peers.py` and `remote.py`.
+- [docs/ai/agents.md](docs/ai/agents.md): ids, the events that wait for turns,
+  texts between agents, channels and their floors, the agents of another bot and
+  grants, in `inoue/ai/agents.py`, `schedule.py`, `channels.py`, `floor.py`,
+  `peers.py` and `remote.py`.
 
 ## Layout
 
