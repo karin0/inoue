@@ -498,8 +498,18 @@ class Record:
         rows = db.find_messages(self._places(), after=after, before=before, limit=MISSED_LIMIT + 1)
         return await entries(loaded(rows[:MISSED_LIMIT])), len(rows) > MISSED_LIMIT
 
-    def _message(self, message_id: Ref) -> Message:
+    def latest(self) -> Ref:
+        '''The latest message of the record, in any chat.'''
+        return Ref(db.last_message_id() or 0)
+
+    def seen(self, message_id: Ref) -> Message | None:
+        '''The recorded message `message_id` when the agent reaches it by its id.'''
         if (m := recorded(message_id)) is None or not sees(self.thread_id, m):
+            return None
+        return m
+
+    def _message(self, message_id: Ref) -> Message:
+        if (m := self.seen(message_id)) is None:
             raise ValueError(f'No message {message_id}.')
         return m
 

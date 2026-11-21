@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, NotRequired, TypedDict, TypeGuard, cast
+from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict, TypeGuard, cast
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -112,7 +112,6 @@ from .history import (
     ref,
     ref_at,
     reply,
-    sees,
     since,
     text_of,
     thread,
@@ -1010,12 +1009,6 @@ def key(msg: Message) -> Key:
     return msg.chat_id, 0 if msg.guest_query_id is not None else thread(msg)
 
 
-def _history(chat_id: int, thread_id: int) -> History | None:
-    if chat_id == USER_ID:
-        return Record(chat_id, thread_id, mtproto, _tools)
-    return None if mtproto is None else mtproto.chat(chat_id)
-
-
 @dataclass(frozen=True, slots=True)
 class _Call:
     '''What a tool call reads of its caller.'''
@@ -1204,6 +1197,210 @@ class _Turn:
     events: list[_Event]
 
 
+class _Inbox(Protocol):
+    '''The events of a session besides those in memory, and the turns that it
+    runs without a message.'''
+
+    @property
+    def me(self) -> str | None:
+        '''The id of the agent of the session.'''
+        ...
+
+    @property
+    def unattended(self) -> bool:
+        '''Whether the session wakes when it idles and runs a `pre-compact` turn
+        before each compaction.'''
+        ...
+
+    def stored(self) -> list[_Event]:
+        '''The events in the database that wait for a turn and that no turn took.'''
+        ...
+
+    def owed(self) -> Iterable[Ref]:
+        '''The stored messages that wait for a turn.'''
+        ...
+
+    def chosen(self, pending: list[_Event], *, join: bool) -> list[_Event]:
+        '''Those of `pending`, in order, that the next turn, or else the running
+        one when `join` holds, may take.'''
+        ...
+
+    def released(self):
+        '''Runs once the session released its lock.'''
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class _ChatInbox:
+    '''The inbox of a session of another chat, whose events live in memory, and
+    each of whose turns takes one event, which no other joins.'''
+
+    @property
+    def me(self) -> None:
+        return None
+
+    @property
+    def unattended(self) -> bool:
+        return False
+
+    def stored(self) -> list[_Event]:
+        return []
+
+    def owed(self) -> Iterable[Ref]:
+        return ()
+
+    def chosen(self, pending: list[_Event], *, join: bool) -> list[_Event]:
+        return [] if join else pending[:1]
+
+    def released(self):
+        pass
+
+
+@dataclass(frozen=True, slots=True)
+class _AgentInbox:
+    '''The inbox of the agent of the topic `agent`, which holds its messages,
+    of which those of a channel wait until the agent holds its floor, the
+    reactions to its messages and its tasks that fell due.'''
+
+    agent: int
+
+    @property
+    def me(self) -> str:
+        return agent_id(self.agent)
+
+    @property
+    def unattended(self) -> bool:
+        return True
+
+    def stored(self) -> list[_Event]:
+        agent = self.agent
+        held = _holding.get(agent, {})
+        inbox = [
+            (Ref(id), channel)
+            for id, channel in db.ai_inbox(agent)
+            if ('inbox', agent, id) not in _taken and (channel is None or channel in held)
+        ]
+        events = self._messages(inbox)
+        events += (
+            self._reaction(*row)
+            for row in db.ai_reactions(agent)
+            if ('reaction', row[0]) not in _taken
+        )
+        # A task falls due when its timer fires.
+        events += (
+            _due(t) for t in _tasks(agent) if t.id not in _timers and ('task', t.id) not in _taken
+        )
+        return events
+
+    def owed(self) -> Iterable[Ref]:
+        return (Ref(id) for id, _ in db.ai_inbox(self.agent))
+
+    def chosen(self, pending: list[_Event], *, join: bool) -> list[_Event]:
+        '''An ephemeral event takes a turn of its own.'''
+        # A floor whose messages are gone, such as after `/leave`, goes back.
+        waiting = {channel for _, channel in db.ai_inbox(self.agent)}
+        for channel in [c for c in _holding.get(self.agent, {}) if c not in waiting]:
+            _unhold(self.agent, channel)
+        if not join and pending and pending[0].ephemeral:
+            return pending[:1]
+        return [e for e in pending if not e.ephemeral and (e.joins or not join)]
+
+    def released(self):
+        '''The channels whose messages wait for the agent seek their floors again.'''
+        _seek_owed(self.agent)
+
+    def _messages(self, rows: Sequence[tuple[Ref, int | None]]) -> list[_Event]:
+        '''The stored messages of `rows`, each with its channel, with the other
+        messages of its album.'''
+        albums: dict[object, list[tuple[Ref, Message]]] = {}
+        for id, _ in rows:
+            # The rows of a message go with its record.
+            m = recorded(id)
+            assert m is not None
+            group = id if m.media_group_id is None else (m.chat_id, m.media_group_id)
+            albums.setdefault(group, []).append((id, m))
+        channels = dict(rows)
+        return [self._message(items, channels[items[0][0]]) for items in albums.values()]
+
+    def _message(self, items: Sequence[tuple[Ref, Message]], channel: int | None) -> _Event:
+        '''The event of a stored message of the channel `channel` with the other
+        messages of its album, which `items` give with their ids.'''
+        (first, m), *rest = items
+        agent = self.agent
+        owner = _owners(m)
+        album = [a for _, a in rest]
+        refs = [id for id, _ in items]
+        shown = set(refs)
+        if (r := reply(m)) is not None and (id := ref(r)) is not None:
+            shown.add(id)
+
+        async def fields(known: Known) -> Fields:
+            text = (m.text or m.caption or '').strip()
+            if owner and text.startswith(SHELL_MARKS):
+                text = text[1:].lstrip()
+            return _folded(known, await _prompt(m, text, album, shell=None, agent=agent))
+
+        def forget():
+            db.delete_ai_inbox(agent, refs)
+            _waiters.pop(first, None)
+            # The turn that took the messages of a channel ends with its floor.
+            if channel is not None:
+                _unhold(agent, channel)
+
+        here = (m.chat_id, thread(m)) == (USER_ID, agent)
+        return _Event(
+            'message',
+            m.date.timestamp(),
+            first,
+            fields,
+            stored=_Stored(tuple(('inbox', agent, id) for id in refs), forget),
+            shown=frozenset(shown),
+            attended=owner,
+            answers=first if here else None,
+            waiter=_waiters.get(first),
+            channel=None if owner else channel,
+            report=(lambda e: f'The turn about message {first} {_failed(e)}') if owner else None,
+        )
+
+    def _reaction(
+        self, id: int, at: int, emoji: str, to: int | str, by: int | tuple[int, str] | None
+    ) -> _Event:
+        '''The event of the stored reaction `id`, as `db.add_ai_reaction` takes it.'''
+        m = None if isinstance(to, str) else recorded(Ref(to))
+
+        async def fields(known: Known) -> Fields:
+            fields: Fields = {'event': 'reaction', 'reaction': emoji.split()}
+            if isinstance(to, str):
+                fields['message'] = {'note': visible(to)}
+            else:
+                fields['message'] = {'id': to} if m is None else known.fold(await entry(m))
+            match by:
+                case int():
+                    fields['agent'] = agent_id(by)
+                case (bot_id, agent):
+                    fields['agent'] = Remote(bot_id, agent).id
+                case None:
+                    pass
+            return fields | {'date': stamp(datetime.fromtimestamp(at))}
+
+        here = m is not None and (m.chat_id, thread(m)) == (USER_ID, self.agent)
+        return _Event(
+            'reaction',
+            at,
+            id,
+            fields,
+            stored=_Stored((('reaction', id),), lambda: db.delete_ai_reaction(id)),
+            shown=frozenset() if isinstance(to, str) else frozenset({Ref(to)}),
+            attended=by is None,
+            answers=Ref(cast('int', to)) if here else None,
+            report=(
+                (lambda e: f'The turn about the reaction {emoji} {_failed(e)}')
+                if by is None
+                else None
+            ),
+        )
+
+
 class Session:
     '''The Claude Code session of a chat or a topic. Its turns run one at a
     time, and inoue is the only process resuming it, since two processes
@@ -1219,6 +1416,8 @@ class Session:
         '_cwd',
         '_key',
         '_history',
+        '_record',
+        '_inbox',
         '_options',
         '_id',
         '_forked_from',
@@ -1263,10 +1462,14 @@ class Session:
             sid = str(uuid.uuid4())
             db.add_ai_session(*key, sid, cwd)
         self._id = sid
-        self._history = history = _history(*key)
-        # Only `USER_ID` reads the answers in its private chat with the bot.
+        # Only `USER_ID` writes in its private chat with the bot and reads the
+        # answers there, where each topic has an agent.
         private: list[Tool] = []
+        history: History | None
         if key[0] == USER_ID:
+            agent: int | None = key[1]
+            self._inbox: _Inbox = _AgentInbox(key[1])
+            self._record = history = Record(*key, mtproto, _tools)
             private += (
                 schedule_tool(self),
                 name_tool(key[1]),
@@ -1278,6 +1481,14 @@ class Session:
                 private.append(page_tool(cwd, key[1], self._allows_shell))
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
+            sends = AgentSends(self._send_widget, self._forward)
+            summary = self._keep_summary
+        else:
+            agent = sends = summary = None
+            self._inbox = _ChatInbox()
+            self._record = None
+            history = None if mtproto is None else mtproto.chat(key[0])
+        self._history = history
         prompt = system_prompt(key[0], cwd, guest=guest)
 
         def options(sid: str) -> ClaudeAgentOptions:
@@ -1290,15 +1501,15 @@ class Session:
                 shell_allowed=self._allows_shell,
                 send=self._send,
                 dice=self._send_dice,
-                sends=AgentSends(self._send_widget, self._forward) if key[0] == USER_ID else None,
+                sends=sends,
                 # The bot is no member of the chat of a guest message.
                 react=None if guest else self._react,
                 known=self.known,
                 latest=self._answered,
                 private=private,
                 before_compaction=self._before_compaction,
-                summary=self._keep_summary if key[0] == USER_ID else None,
-                agent=key[1] if key[0] == USER_ID else None,
+                summary=summary,
+                agent=agent,
                 after_tool=self._join,
                 shell_reached=self._shell,
             )
@@ -1397,8 +1608,7 @@ class Session:
             async with self._lock:
                 yield
         finally:
-            if self._key[0] == USER_ID:
-                _seek_owed(self._key[1])
+            self._inbox.released()
 
     async def _run_events(
         self,
@@ -1469,21 +1679,10 @@ class Session:
         one. A session that `/clear` replaced takes none.'''
         if sessions.get(self._key) is not self:
             return []
-        if self._key[0] == USER_ID:
-            agent = self._key[1]
-            # A floor whose messages are gone, such as after `/leave`, goes back.
-            waiting = {channel for _, channel in db.ai_inbox(agent)}
-            for channel in [c for c in _holding.get(agent, {}) if c not in waiting]:
-                _unhold(agent, channel)
-        pending = sorted(
-            (e for e in self._pending() if e.waiter is None or e.waiter.ready), key=_order
+        pending = self._inbox.chosen(
+            sorted((e for e in self._pending() if e.waiter is None or e.waiter.ready), key=_order),
+            join=join,
         )
-        if self._key[0] != USER_ID:
-            pending = [] if join else pending[:1]
-        elif not join and pending and pending[0].ephemeral:
-            pending = pending[:1]
-        else:
-            pending = [e for e in pending if not e.ephemeral and (e.joins or not join)]
         taken: list[_Event] = []
         for e in pending:
             if e.source is not None:
@@ -1512,29 +1711,8 @@ class Session:
         contextvars.Context().run(create_task, self._successor().serve())
 
     def _pending(self) -> list[_Event]:
-        '''The events that wait for a turn and that no turn took, of which the
-        messages of a channel wait until the agent holds its floor.'''
-        events = list(_pushed.get(self._key, ()))
-        if self._key[0] != USER_ID:
-            return events
-        agent = self._key[1]
-        held = _holding.get(agent, {})
-        inbox = [
-            (Ref(id), channel)
-            for id, channel in db.ai_inbox(agent)
-            if ('inbox', agent, id) not in _taken and (channel is None or channel in held)
-        ]
-        events += self._messages(inbox)
-        events += (
-            self._reaction(*row)
-            for row in db.ai_reactions(agent)
-            if ('reaction', row[0]) not in _taken
-        )
-        # A task falls due when its timer fires.
-        events += (
-            _due(t) for t in _tasks(agent) if t.id not in _timers and ('task', t.id) not in _taken
-        )
-        return events
+        '''The events that wait for a turn and that no turn took.'''
+        return [*_pushed.get(self._key, ()), *self._inbox.stored()]
 
     def _owed(self) -> frozenset[Ref]:
         '''The messages that wait for a turn of the session, which each turn
@@ -1542,100 +1720,8 @@ class Session:
         owed = {id for e in _pushed.get(self._key, ()) for id in e.shown}
         # An album that `_gathered` waits for lands in the inbox only then.
         owed.update(id for items in _albums.values() for _, m, _ in items if (id := ref(m)))
-        if self._key[0] == USER_ID:
-            owed.update(Ref(id) for id, _ in db.ai_inbox(self._key[1]))
+        owed.update(self._inbox.owed())
         return frozenset(owed)
-
-    def _messages(self, rows: Sequence[tuple[Ref, int | None]]) -> list[_Event]:
-        '''The stored messages of `rows`, each with its channel, with the other
-        messages of its album.'''
-        albums: dict[object, list[tuple[Ref, Message]]] = {}
-        for id, _ in rows:
-            # The rows of a message go with its record.
-            m = recorded(id)
-            assert m is not None
-            group = id if m.media_group_id is None else (m.chat_id, m.media_group_id)
-            albums.setdefault(group, []).append((id, m))
-        channels = dict(rows)
-        return [self._message(items, channels[items[0][0]]) for items in albums.values()]
-
-    def _message(self, items: Sequence[tuple[Ref, Message]], channel: int | None) -> _Event:
-        '''The event of a stored message of the channel `channel` with the other
-        messages of its album, which `items` give with their ids.'''
-        (first, m), *rest = items
-        agent = self._key[1]
-        owner = _owners(m)
-        album = [a for _, a in rest]
-        refs = [id for id, _ in items]
-        shown = set(refs)
-        if (r := reply(m)) is not None and (id := ref(r)) is not None:
-            shown.add(id)
-
-        async def fields(known: Known) -> Fields:
-            text = (m.text or m.caption or '').strip()
-            if owner and text.startswith(SHELL_MARKS):
-                text = text[1:].lstrip()
-            return _folded(known, await _prompt(m, text, album, shell=None, agent=agent))
-
-        def forget():
-            db.delete_ai_inbox(agent, refs)
-            _waiters.pop(first, None)
-            # The turn that took the messages of a channel ends with its floor.
-            if channel is not None:
-                _unhold(agent, channel)
-
-        here = (m.chat_id, thread(m)) == self._key
-        return _Event(
-            'message',
-            m.date.timestamp(),
-            first,
-            fields,
-            stored=_Stored(tuple(('inbox', agent, id) for id in refs), forget),
-            shown=frozenset(shown),
-            attended=owner,
-            answers=first if here else None,
-            waiter=_waiters.get(first),
-            channel=None if owner else channel,
-            report=(lambda e: f'The turn about message {first} {_failed(e)}') if owner else None,
-        )
-
-    def _reaction(
-        self, id: int, at: int, emoji: str, to: int | str, by: int | tuple[int, str] | None
-    ) -> _Event:
-        '''The event of the stored reaction `id`, as `db.add_ai_reaction` takes it.'''
-        m = None if isinstance(to, str) else recorded(Ref(to))
-
-        async def fields(known: Known) -> Fields:
-            fields: Fields = {'event': 'reaction', 'reaction': emoji.split()}
-            if isinstance(to, str):
-                fields['message'] = {'note': visible(to)}
-            else:
-                fields['message'] = {'id': to} if m is None else known.fold(await entry(m))
-            match by:
-                case int():
-                    fields['agent'] = agent_id(by)
-                case (bot_id, agent):
-                    fields['agent'] = Remote(bot_id, agent).id
-                case None:
-                    pass
-            return fields | {'date': stamp(datetime.fromtimestamp(at))}
-
-        here = m is not None and (m.chat_id, thread(m)) == self._key
-        return _Event(
-            'reaction',
-            at,
-            id,
-            fields,
-            stored=_Stored((('reaction', id),), lambda: db.delete_ai_reaction(id)),
-            shown=frozenset() if isinstance(to, str) else frozenset({Ref(to)}),
-            attended=by is None,
-            answers=Ref(cast('int', to)) if here else None,
-            report=(
-                (lambda e: f'The turn about the reaction {emoji} {_failed(e)}')
-                if by is None
-                else None
-            ),
-        )
 
     async def notified(
         self, event: str, text: str, source: pages.Source | remote.Wake | Ref
@@ -1692,7 +1778,7 @@ class Session:
     def _latest(self) -> Ref:
         '''The latest message of the record, or 0 for a session of another
         chat, which runs only turns about messages of its chat.'''
-        return Ref((db.last_message_id() or 0) if self._key[0] == USER_ID else 0)
+        return Ref(0) if self._record is None else self._record.latest()
 
     def _seen(self) -> Ref | None:
         '''The latest message that the session has seen.'''
@@ -1709,10 +1795,11 @@ class Session:
         if self._history is None or last is None:
             return {}
         missed, more = await self._history.missed(last, before)
-        me = agent_id(self._key[1]) if self._key[0] == USER_ID else None
         fields: Fields = {}
         if missed := [
-            known.fold(m) for m in missed if m['id'] not in shown and not known.is_own(m, me)
+            known.fold(m)
+            for m in missed
+            if m['id'] not in shown and not known.is_own(m, self._inbox.me)
         ]:
             fields['missed'] = missed
         if more:
@@ -1726,7 +1813,7 @@ class Session:
         that wait for a turn, after a tool call, with the messages that arrived
         since the turn started. A copy of the session takes none, since the
         session never resumes it.'''
-        if self._key[0] != USER_ID or input['session_id'] != self._id:
+        if input['session_id'] != self._id:
             return {}
         # The CLI runs the hooks of parallel tool calls at once, and each sees
         # the turn as the one before it left it.
@@ -2032,7 +2119,7 @@ class Session:
         left = cast('float', deadline.when()) - loop.time()
         deadline.reschedule(None)
         try:
-            if self._key[0] == USER_ID:
+            if self._inbox.unattended:
                 if outer is not None:
                     await outer.reply.step('pre-compact')
                 await self._pre_compact()
@@ -2150,10 +2237,8 @@ class Session:
         another agent to that agent like a text that the send tool sends.'''
         call = self._current()
         message_id = call.out.target(message_id)
-        m = recorded(message_id) if self._key[0] == USER_ID else None
         # A message that the agent does not see tells it nothing.
-        if m is not None and not sees(self._key[1], m):
-            m = None
+        m = None if self._record is None else self._record.seen(message_id)
         writer: int | Told | tuple[Remote, Fields] | None = None
         if m is not None:
             match author(m):
@@ -2321,8 +2406,9 @@ class Session:
 
     async def known(self) -> Known:
         known = await asyncio.to_thread(Known.read, self._id, self._cwd)
-        recorded = self._key[0] == USER_ID
-        return known.posted(db.ai_answers(self._key[0], known.answers, recorded=recorded))
+        return known.posted(
+            db.ai_answers(self._key[0], known.answers, recorded=self._record is not None)
+        )
 
     async def compact(self, reply: Reply) -> tuple[int, int]:
         '''Returns the tokens of the context before and after compacting it, and
@@ -2453,7 +2539,7 @@ class Session:
         if idle is None:
             return None
         # As `_expire` decides.
-        if self._key[0] == USER_ID and self._left:
+        if self._inbox.unattended and self._left:
             end = 'wakes'
         else:
             end = 'compacts' if self._large(self._tokens) else 'closes'
@@ -2559,8 +2645,8 @@ class Session:
             # cache expires.
             db.set_ai_idle(*self._key, (int(time.time()) + IDLE_SECS, self._guest))
             try:
-                if self._key[0] != USER_ID or not self._left:
-                    if self._key[0] == USER_ID:
+                if not (self._inbox.unattended and self._left):
+                    if self._inbox.unattended:
                         log.info('ai: %s: no wake: no turn left', self._id)
                     return await self._close(compact=True)
                 self._spend()

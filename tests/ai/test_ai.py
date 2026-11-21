@@ -2918,7 +2918,7 @@ async def test_a_message_of_the_owner_joins_the_running_turn_after_a_tool_call(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     history = FakeMtproto().chat(USER_ID)
-    monkeypatch.setattr(ai, '_history', lambda *_: history)
+    monkeypatch.setattr(ai.Record, 'missed', lambda _, after, before: history.missed(after, before))
     a, first = waiting('a', 1)
     await spin()
     # The record numbers the messages as Telegram does here.
