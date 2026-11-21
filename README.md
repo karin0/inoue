@@ -101,6 +101,7 @@ marks.
 | `/rg`, `/rg0`, `/rg2`, `/rg4` | search the files of the directory `RG_CWD` with that suffix, where `/rg` equals `/rg4` | |
 | `/run`, `/update` | run a shell command, and the update script of `UPDATE_CWD`, on the host | |
 | `/fetch` | sends a file of the host | |
+| `/md` | sends the text after the command as a rich message of markdown | yes |
 | `/sort` | sorts a list of numbers | yes |
 | `/greet` | shows a greeting and the statistics of the database | |
 | `/whoami` | shows the Telegram user of the sender | yes |
