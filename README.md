@@ -126,8 +126,11 @@ parameters of a voice conversion, or the words `rembg` and `512` of `/sticker`. 
 turn.
 
 In the private chat, a message that arrives while a turn runs joins that turn
-after its next tool call. A turn that calls no more tools leaves the message to
-start the next turn, and the bot marks that message with a 👾 reaction.
+after its next tool call. A turn in a copy of the session, such as one of
+`/btw`, and a turn that calls no more tools leave the message to the next turn,
+which takes every message that waits and answers the first, and the bot marks
+each message that the turn running at its arrival left with a 👾 reaction. A
+message that a crash of inoue interrupted gets its turn once inoue starts again.
 
 A text of Claude that fails with a flood wait or a network error is sent again,
 which may post it twice, and the turn goes on without a text that Telegram
@@ -157,7 +160,7 @@ not ask to show.
 | `/compact` | compacts the context at once and closes the session until its next turn |
 | `/usage` | shows the size of the context and the subscription's quota |
 | `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
-| `/agents` | lists each open session and each agent that has a task, with buttons that stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once |
+| `/agents` | lists each open session and each agent that has a task, a message or a reaction waiting for its turn, with buttons that stop an open session, which interrupts its turn and closes it until its next turn, and wake an agent at once |
 | `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>`. In a channel, `/name <id>` gives the channel an id on each bot, or on one bot with `/name@<bot>`, which it has in place of its number |
 | `/join@<bot> <id>` | adds the agent with that id to the channel of the topic, a topic of a supergroup without a session or AI mode, or the supergroup itself without topics |
 | `/leave@<bot> <id>` | removes the agent from the channel of the topic, which stays a channel without members |

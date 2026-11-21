@@ -111,16 +111,43 @@ class DataStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS AiStickerNote_author
                 ON AiStickerNote (file_unique_id, ifnull(agent, -1));
 
+                -- Each row is a task that the agent of the topic `thread_id`
+                -- of the private chat of `USER_ID` set for itself.
                 CREATE TABLE IF NOT EXISTS AiTask (
                     id         INTEGER PRIMARY KEY NOT NULL,
                     thread_id  INTEGER NOT NULL,
                     at         INTEGER NOT NULL,
                     note       TEXT    NOT NULL,
                     unattended INTEGER NOT NULL,
-                    source     INTEGER NOT NULL,
-                    message_id INTEGER,
-                    peer       TEXT,
                     ephemeral  INTEGER NOT NULL DEFAULT 0
+                );
+
+                -- Each row is the recorded message `message` that waits for a
+                -- turn of the agent of the topic `thread_id`.
+                CREATE TABLE IF NOT EXISTS AiInbox (
+                    thread_id INTEGER NOT NULL,
+                    message   INTEGER NOT NULL,
+                    PRIMARY KEY (thread_id, message)
+                );
+
+                -- Each row is a reaction with `emoji` that waits for a turn of
+                -- the agent of the topic `thread_id`, to the recorded message
+                -- `message` or to the `text` that this bot sent another bot.
+                -- The agent of the topic `by_thread` set it, or the agent
+                -- `by_agent` of the bot `by_bot`, or `USER_ID` without either.
+                CREATE TABLE IF NOT EXISTS AiReaction (
+                    id        INTEGER PRIMARY KEY NOT NULL,
+                    thread_id INTEGER NOT NULL,
+                    at        INTEGER NOT NULL,
+                    emoji     TEXT    NOT NULL,
+                    message   INTEGER,
+                    text      TEXT,
+                    by_thread INTEGER,
+                    by_bot    INTEGER,
+                    by_agent  TEXT,
+                    CHECK ((message IS NULL) <> (text IS NULL)),
+                    CHECK ((by_bot IS NULL) = (by_agent IS NULL)),
+                    CHECK (by_thread IS NULL OR by_bot IS NULL)
                 );
 
                 -- `id` numbers the messages in the order of their arrival
@@ -483,12 +510,17 @@ class DataStore:
                 (agent_name, chat_id, thread_id),
             )
 
-    def ai_agents_with_tasks(self, chat_id: int) -> list[tuple[int, str | None, str]]:
+    def ai_agents_waiting(self, chat_id: int) -> list[tuple[int, str | None, str]]:
         '''The topic, the session id and the directory of each session of the
-        private chat `chat_id` that has a task.'''
+        private chat `chat_id` that has a task, a message or a reaction that
+        waits for its turn.'''
         return self.conn.execute(
             '''SELECT thread_id, session_id, cwd FROM AiSession
-               WHERE chat_id = ? AND thread_id IN (SELECT thread_id FROM AiTask)
+               WHERE chat_id = ? AND thread_id IN (
+                 SELECT thread_id FROM AiTask
+                 UNION SELECT thread_id FROM AiInbox
+                 UNION SELECT thread_id FROM AiReaction
+               )
                ORDER BY thread_id;''',
             (chat_id,),
         ).fetchall()
@@ -656,48 +688,26 @@ class DataStore:
         return notes
 
     def add_ai_task(
-        self,
-        thread_id: int,
-        at: int,
-        note: str,
-        unattended: bool,
-        source: int,
-        message_id: int | None,
-        peer: str | None = None,
-        *,
-        ephemeral: bool = False,
+        self, thread_id: int, at: int, note: str, *, unattended: bool, ephemeral: bool
     ) -> int:
         with self.conn:
             r = self.conn.execute(
-                'INSERT INTO AiTask '
-                '(thread_id, at, note, unattended, source, message_id, peer, ephemeral) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id;',
-                (thread_id, at, note, unattended, source, message_id, peer, ephemeral),
+                'INSERT INTO AiTask (thread_id, at, note, unattended, ephemeral) '
+                'VALUES (?, ?, ?, ?, ?) RETURNING id;',
+                (thread_id, at, note, unattended, ephemeral),
             )
             return r.fetchone()[0]
 
-    def ai_tasks(
-        self,
-    ) -> list[tuple[int, int, int, str, bool, int, int | None, str | None, bool]]:
-        '''The id, topic, time, note, whether an unattended turn set it, the
-        topic or the bot that set it, the message of its reaction, the fields
-        that a task of another bot adds, and whether its turn is ephemeral, of
-        each task, earliest first.'''
+    def ai_tasks(self, thread_id: int | None = None) -> list[tuple[int, int, int, str, bool, bool]]:
+        '''The id, topic, time, note, whether an unattended turn set it, and
+        whether its turn is ephemeral, of each task of the topic `thread_id`, or
+        of every topic without it, earliest first.'''
         return [
-            (id, thread_id, at, note, bool(unattended), source, message_id, peer, bool(ephemeral))
-            for (
-                id,
-                thread_id,
-                at,
-                note,
-                unattended,
-                source,
-                message_id,
-                peer,
-                ephemeral,
-            ) in self.conn.execute(
-                'SELECT id, thread_id, at, note, unattended, source, message_id, peer, ephemeral '
-                'FROM AiTask ORDER BY at, id;'
+            (id, thread, at, note, bool(unattended), bool(ephemeral))
+            for id, thread, at, note, unattended, ephemeral in self.conn.execute(
+                'SELECT id, thread_id, at, note, unattended, ephemeral FROM AiTask '
+                'WHERE ?1 IS NULL OR thread_id = ?1 ORDER BY at, id;',
+                (thread_id,),
             )
         ]
 
@@ -707,6 +717,84 @@ class DataStore:
                 'DELETE FROM AiTask WHERE id = ? AND thread_id = ?;', (id, thread_id)
             )
             return r.rowcount > 0
+
+    def add_ai_inbox(self, thread_id: int, messages: Iterable[int]):
+        with self.conn:
+            self.conn.executemany(
+                'INSERT OR IGNORE INTO AiInbox (thread_id, message) VALUES (?, ?);',
+                ((thread_id, m) for m in messages),
+            )
+
+    def ai_inbox(self, thread_id: int) -> list[tuple[int, int | None]]:
+        '''The id of each message that waits for a turn of the agent of the topic
+        `thread_id`, oldest first, with the channel that the message lies in.'''
+        return self.conn.execute(
+            '''SELECT i.message, c.id FROM AiInbox i
+               JOIN Message m ON m.id = i.message
+               LEFT JOIN AiChannel c ON c.chat_id = m.chat_id AND c.thread_id = m.thread_id
+               WHERE i.thread_id = ? ORDER BY i.message;''',
+            (thread_id,),
+        ).fetchall()
+
+    def delete_ai_inbox(self, thread_id: int, messages: Iterable[int]):
+        with self.conn:
+            self.conn.executemany(
+                'DELETE FROM AiInbox WHERE thread_id = ? AND message = ?;',
+                ((thread_id, m) for m in messages),
+            )
+
+    def add_ai_reaction(
+        self,
+        thread_id: int,
+        emoji: str,
+        to: int | str,
+        by: int | tuple[int, str] | None,
+    ):
+        '''Adds a reaction with `emoji` for the agent of the topic `thread_id` to
+        the recorded message `to`, or to the text `to`, by the agent of the
+        topic `by`, by an agent of another bot as its bot and its id, or by
+        `USER_ID` for None.'''
+        message, text = (to, None) if isinstance(to, int) else (None, to)
+        match by:
+            case int():
+                by_thread, by_bot, by_agent = by, None, None
+            case (bot, agent):
+                by_thread, by_bot, by_agent = None, bot, agent
+            case None:
+                by_thread = by_bot = by_agent = None
+        with self.conn:
+            self.conn.execute(
+                'INSERT INTO AiReaction '
+                '(thread_id, at, emoji, message, text, by_thread, by_bot, by_agent) '
+                'VALUES (?, unixepoch(), ?, ?, ?, ?, ?, ?);',
+                (thread_id, emoji, message, text, by_thread, by_bot, by_agent),
+            )
+
+    def ai_reactions(
+        self, thread_id: int
+    ) -> list[tuple[int, int, str, int | str, int | tuple[int, str] | None]]:
+        '''The id, the time, the emoji, the message or the text and the sender
+        of each reaction for the agent of the topic `thread_id`, as
+        `add_ai_reaction` takes them, oldest first.'''
+        rows = self.conn.execute(
+            'SELECT id, at, emoji, message, text, by_thread, by_bot, by_agent FROM AiReaction '
+            'WHERE thread_id = ? ORDER BY id;',
+            (thread_id,),
+        )
+        return [
+            (
+                id,
+                at,
+                emoji,
+                text if message is None else message,
+                by_thread if by_bot is None else (by_bot, by_agent),
+            )
+            for id, at, emoji, message, text, by_thread, by_bot, by_agent in rows
+        ]
+
+    def delete_ai_reaction(self, id: int):
+        with self.conn:
+            self.conn.execute('DELETE FROM AiReaction WHERE id = ?;', (id,))
 
     def save_message(self, chat_id: int, message_id: int, thread_id: int, data: str):
         '''Records a message, which keeps its `id` through an edit.'''
@@ -729,9 +817,12 @@ class DataStore:
 
     def delete_messages(self, ids: Iterable[int]):
         '''Deletes the recorded messages `ids` with the `AiWidget` rows of their
-        widgets.'''
+        widgets, and their rows of `AiInbox` and `AiReaction`, whose turns would
+        show them by an id that names no message.'''
         with self.conn:
             for id in ids:
+                self.conn.execute('DELETE FROM AiInbox WHERE message = ?;', (id,))
+                self.conn.execute('DELETE FROM AiReaction WHERE message = ?;', (id,))
                 cursor = self.conn.execute(
                     'DELETE FROM Message WHERE id = ? RETURNING chat_id, message_id;', (id,)
                 )
@@ -878,13 +969,20 @@ class DataStore:
             return channel, r.rowcount > 0
 
     def leave_ai_channel(self, chat_id: int, thread_id: int, agent: int) -> int | None:
-        '''Removes the agent from the channel of the topic. Returns the id of the
-        channel, or None when the agent was no member.'''
+        '''Removes the agent from the channel of the topic, with the messages of
+        the channel that wait for its turn. Returns the id of the channel, or
+        None when the agent was no member.'''
         if (channel := self.ai_channel(chat_id, thread_id)) is None:
             return None
         with self.conn:
             r = self.conn.execute(
                 'DELETE FROM AiMember WHERE channel = ? AND agent = ?;', (channel, agent)
+            )
+            self.conn.execute(
+                '''DELETE FROM AiInbox WHERE thread_id = ? AND message IN (
+                     SELECT id FROM Message WHERE chat_id = ? AND thread_id = ?
+                   );''',
+                (agent, chat_id, thread_id),
             )
         return channel if r.rowcount else None
 

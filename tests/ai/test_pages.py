@@ -117,10 +117,10 @@ async def serving(
     of which runs `turn` with its page.'''
     started: list[Started] = []
 
-    async def run(*args: *Started):
+    async def run(*args: *Started) -> bool:
         started.append(args)
-        if turn is not None:
-            await turn(args[2])
+        # A turn that returns False failed, as `Session.notified` reports it.
+        return turn is None or await turn(args[2]) is not False
 
     server = pages.Server(('127.0.0.1', 0), run, agent_tools)
     port = await server.start()
@@ -399,19 +399,23 @@ async def test_a_request_that_waits_ends_with_the_last_of_its_turns(
         assert await request == (200, '{"result": "own"}')
 
 
+@pytest.mark.parametrize('raises', [True, False])
 async def test_a_request_whose_turn_fails_answers_500(
-    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch
+    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch, raises: bool
 ):
     id, _, handler = page
     handler.write_text(f'#!{sys.executable}\n{WAITER}')
     monkeypatch.setattr(type(env.driver), 'on_error', on_error := MagicMock())
 
-    async def turn(_: pages.Source):
-        raise RuntimeError('boom')
+    async def turn(_: pages.Source) -> bool:
+        if raises:
+            raise RuntimeError('boom')
+        # The session logged the error of the turn.
+        return False
 
     async with serving(turn) as (url, _):
         assert await post(f'{url}request', init_data(id), 1) == (500, 'The turn failed.')
-    on_error.assert_called_once()
+    assert on_error.call_count == raises
 
 
 @pytest.mark.parametrize(

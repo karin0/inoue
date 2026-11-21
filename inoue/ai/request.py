@@ -21,8 +21,9 @@ if TYPE_CHECKING:
     from .notify import Agent, Tools
 
 # Runs a turn of an agent about a `notify` text that the `on_request` of a
-# page or of the widget of a message returned.
-type Turn = Callable[[Agent, str, Source | Ref], Coroutine[object, object, None]]
+# page or of the widget of a message returned, and returns whether it ended
+# without an error.
+type Turn = Callable[[Agent, str, Source | Ref], Coroutine[object, object, bool]]
 
 
 class RequestArgs(TypedDict):

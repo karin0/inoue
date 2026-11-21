@@ -277,6 +277,34 @@ def test_a_tool_result_that_reads_like_a_prompt_starts_no_turn(
     assert (known.context, known.sender) == ({'chat': CHAT}, OWNER)
 
 
+def test_the_events_that_a_turn_takes_are_read_in_their_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    agent = {'name': 'Claw', 'agent': 'claw'}
+    events = [
+        {'event': 'task', 'task': {'id': 1, 'note': 'n'}},
+        {'event': 'reaction', 'reaction': ['👍'], 'message': {'note': 'told'}},
+        {'message': {'id': 2, 'from': agent, 'note': 'hi'}},
+    ]
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(chat='c', message={'id': 3, 'from': OWNER, 'text': 'a'}, joined=events)),
+        ('assistant', said('a', *answer('A'))),
+        ('user', tool_result([])),
+        ('added', prompt(joined=[{'event': 'wake'}], sent=[4])),
+    )
+    known = Known.read(SESSION, str(tmp_path))
+    # The message of the agent comes after that of the owner.
+    assert known.sender == agent
+    assert known.context == {'chat': 'c'}
+    assert known.fold({'id': 2, 'from': agent, 'note': 'hi'}) == {'id': 2}
+    assert known.seen({'message': {'id': 5, 'from': OWNER}}).sender == OWNER
+    assert known.seen({'event': 'wake'}).sender == agent
+
+
 def entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *items: tuple[str, object]):
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
     transcript(tmp_path, str(tmp_path), SESSION, *items)
@@ -329,6 +357,31 @@ def test_a_rewind_drops_the_turn_that_a_message_it_removes_joined(
         ('user', prompt(message={'id': 8, 'text': 'e'})),
     )
     assert rewind_point(ms, 6, {6: 'd'}, (), 8) == ms[3].uuid
+
+
+def test_a_rewind_drops_the_turn_that_took_a_message_it_removes_with_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    ms = entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        ('assistant', answer('A')),
+        (
+            'user',
+            prompt(
+                message={'id': 4, 'text': 'c'},
+                joined=[{'event': 'task'}, {'message': {'id': 3, 'text': 'b'}}],
+            ),
+        ),
+        ('assistant', answer('C')),
+        ('user', prompt(event='wake', joined=[{'message': {'id': 6, 'text': 'd'}}])),
+        ('user', tool_result([])),
+        ('added', prompt(joined=[{'event': 'task'}, {'message': {'note': 'told'}}])),
+        ('assistant', answer('W')),
+    )
+    assert rewind_point(ms, 3, {3: 'b'}, (), 6) == ms[1].uuid
+    assert rewind_point(ms, 6, {6: 'd'}, (), 6) == ms[3].uuid
 
 
 def test_a_rewind_takes_no_tool_result_for_the_start_of_a_turn(
@@ -386,3 +439,18 @@ def test_a_rewind_past_the_messages_that_a_summary_may_hold_fails(
     with pytest.raises(ValueError, match='before its last compaction'):
         rewind_point(ms, 3, {}, (), 3)
     assert rewind_point(ms, 4, {4: 'W'}, {'w'}, 3) == ms[0].uuid
+
+
+def test_a_message_that_a_prompt_gives_by_reference_keeps_its_content(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 3, 'from': OWNER, 'text': 'a'})),
+        ('user', prompt(event='reaction', message={'id': 3})),
+    )
+    known = Known.read(SESSION, str(tmp_path))
+    assert known.fold({'id': 3, 'from': OWNER, 'text': 'a'}) == {'id': 3}

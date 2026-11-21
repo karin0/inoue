@@ -1,7 +1,5 @@
 '''The tasks that the sessions of the private chat of `USER_ID` with the bot
-set for turns of their own, the texts that they send each other, the reactions that
-wait for the turns of the agents that wrote their messages, and the quota that the CLI
-reports.'''
+set for themselves, and the quota that the CLI reports.'''
 
 import asyncio
 import json
@@ -18,12 +16,10 @@ from claude_agent_sdk import tool
 
 from inoue.log import log
 
-from .chat_tools import Fields, Ref, ToolResult, error, stamp
+from .chat_tools import Fields, ToolResult, error, stamp
 
 if TYPE_CHECKING:
     from claude_agent_sdk import RateLimitInfo, SdkMcpTool
-
-    from .remote import Peer
 
 # A command that takes the quota on its stdin in the form of the status line
 # input of Claude Code, whose sessions here draw no status line.
@@ -55,30 +51,8 @@ class Task:
     note: str
     # Whether a turn without a message of `USER_ID` set the task.
     unattended: bool
-    # The topic whose session set the task. A task for another topic waits in
-    # the task table until its turn runs. A task of an agent of another bot has
-    # that bot here.
-    source: int
-    # The message of a text that another agent sent, which the bot posted in the
-    # topic of the task under the button of its sender or which a member posted
-    # in a channel, or the message that a reaction is to, whose emoji the note
-    # holds. A reaction of `USER_ID` has its own topic as `source`, and that of
-    # another agent the topic of that agent. A reaction of an agent of another
-    # bot is to a message of a channel or to a text that the record lacks,
-    # which `peer` holds.
-    message_id: Ref | None
-    peer: Peer | None = None
     # Whether the turn of the task runs in a copy of the session.
-    ephemeral: bool = False
-
-    @property
-    def reaction(self) -> bool:
-        '''Whether the task is a reaction, which always has an emoji, rather than
-        a text, whose note is empty, or an undelivered `notify`, whose note
-        holds its text.'''
-        if (peer := self.peer) is not None and peer.text is not None:
-            return True
-        return self.message_id is not None and bool(self.note)
+    ephemeral: bool
 
     def fields(self) -> Fields:
         fields: Fields = {
@@ -117,8 +91,8 @@ def _text(text: str) -> ToolResult:
 def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
     @tool(
         'schedule',
-        'Set, list or cancel your tasks, each of which starts a turn of its own with the '
-        'event `task` at its time. With `at`, `note` or `ephemeral`, set a task at `at`, '
+        'Set, list or cancel your tasks, each of which starts a turn as the event `task` '
+        'at its time. With `at`, `note` or `ephemeral`, set a task at `at`, '
         "a time in the form of a message's `date`, or now without it, with the `note` if "
         'given, whose turn is ephemeral when `ephemeral` is true. In an unattended '
         'turn, each task you set takes one of `turns_left`. Without arguments, list your '

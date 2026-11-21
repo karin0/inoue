@@ -26,7 +26,7 @@ in a topic of the private chat, needs the feature.
 ## Agents
 
 An agent is the session of a topic of the private chat. It sets tasks, each of
-which starts a turn of its own at its time, sends a text or a media to another
+which starts a turn at its time, sends a text or a media to another
 agent by its id through the send tool, and wakes for a turn once it has been
 idle for most of the hour that the prompt cache holds its context. A reaction of
 `USER_ID` to a message of that chat starts a turn of the agent that wrote the

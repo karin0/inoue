@@ -33,8 +33,8 @@ if TYPE_CHECKING:
     from .chat_tools import ToolResult
 
 # Runs a turn of an agent about a `notify` text that the `on_request` of a
-# page returned.
-type Turn = Callable[[notify.Agent, str, Source], Coroutine[object, object, None]]
+# page returned, and returns whether it ended without an error.
+type Turn = Callable[[notify.Agent, str, Source], Coroutine[object, object, bool]]
 
 
 def _address(listen: str) -> tuple[str, int]:
@@ -251,7 +251,7 @@ async def _request(turn: Turn, tools: notify.Tools, request: web.Request) -> web
     return web.json_response({'result': result})
 
 
-async def _wait(id: str, result: object, turns: list[asyncio.Task[None]]) -> object:
+async def _wait(id: str, result: object, turns: list[asyncio.Task[bool]]) -> object:
     '''The `result` of the next request of an agent to the page `id`, or
     `result` once the `turns` that the waiting request started have ended
     without one.'''
@@ -273,7 +273,7 @@ async def _wait(id: str, result: object, turns: list[asyncio.Task[None]]) -> obj
         return response.result()
     if not (turns and all(turn.done() for turn in turns)):
         raise web.HTTPGatewayTimeout(text='No agent sent a request in time.')
-    if any(turn.cancelled() or turn.exception() is not None for turn in turns):
+    if any(turn.cancelled() or turn.exception() is not None or not turn.result() for turn in turns):
         raise web.HTTPInternalServerError(text='The turn failed.')
     return result
 

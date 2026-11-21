@@ -132,12 +132,12 @@ class Known:
         def hold(o: Mapping[str, object], prompt: Mapping[str, object]):
             '''Records the prompt `o` about the message `prompt`.'''
             nonlocal sender
-            recent.clear()
             context.update((k, o[k]) for k in _CONTEXT if k in o)
             if 'from' in prompt:
                 sender = prompt['from']
-            if isinstance(id := prompt.get('id'), int):
-                # A message without its sender is still in full.
+            # A message without its sender is still in full, unlike one that
+            # the prompt gives by reference.
+            if isinstance(id := prompt.get('id'), int) and set(prompt) != {'id'}:
                 messages[id] = _content(prompt)
 
         for m in read(session_id, cwd):
@@ -148,15 +148,12 @@ class Known:
                     recent.append(m.message['id'])
                 continue
             for o, prompted in _objects(content):
-                if not prompted or not isinstance(o, dict):
-                    pass
-                elif isinstance(prompt := o.get('message'), dict):
-                    hold(o, prompt)
-                elif 'event' in o:
+                if prompted and isinstance(o, dict):
                     recent.clear()
-                else:
-                    for j in _joined(o):
-                        hold(j, j['message'])
+                    # Claude reads the events that joined a turn after its own.
+                    for p in (o, *_joined(o)):
+                        if isinstance(prompt := p.get('message'), dict):
+                            hold(p, prompt)
                 for id, text, media, widget in _messages(o):
                     messages[id] = (text, media, widget)
         return cls(answers, messages, context, sender, recent)
@@ -169,6 +166,16 @@ class Known:
         if 'from' in message and message['from'] == self.sender:
             fields['message'] = {k: v for k, v in message.items() if k != 'from'}
         return fields
+
+    def seen(self, prompt: Fields) -> Known:
+        '''`self` once Claude has read `prompt`, the fields of a turn or of an
+        event that joined one, after which the next event leaves out the
+        `chat`, `bot` and sender of `prompt`.'''
+        context = {**self.context, **{k: prompt[k] for k in _CONTEXT if k in prompt}}
+        sender = self.sender
+        if isinstance(message := prompt.get('message'), dict) and 'from' in message:
+            sender = message['from']
+        return replace(self, context=context, sender=sender)
 
     def posted(self, posts: Iterable[tuple[int, str]]) -> Known:
         '''`self` with the chat messages that its answers went out as, where
@@ -222,12 +229,21 @@ def _objects(content: str | list[dict]) -> Iterator[tuple[object, bool]]:
 
 
 def _joined(o: object) -> list[dict]:
-    '''The prompts of the messages that joined a turn in `o`.'''
+    '''The events that a turn takes besides its own in `o`, or that joined it.'''
     match o:
         case {'joined': [*joined]}:
-            return joined
+            return [j for j in joined if isinstance(j, dict)]
         case _:
             return []
+
+
+def _message_id(o: Mapping[str, object]) -> int | None:
+    '''The id of the message of the prompt or of the event `o`.'''
+    match o:
+        case {'message': {'id': int() as id}}:
+            return id
+        case _:
+            return None
 
 
 def _content(m: Mapping[str, object]) -> tuple[object, object, object]:
@@ -269,8 +285,6 @@ def rewind_point(
     may hold a message from before the first turn after it.'''
     compacted = bool(entries) and next(_objects(entries[0].message['content']), None) is None
     turns: list[tuple[int, int | None]] = []
-    # The messages that joined the turns.
-    joined: list[tuple[int, int]] = []
     hit: int | None = None
     for i, m in enumerate(entries):
         content = m.message['content']
@@ -279,19 +293,15 @@ def rewind_point(
                 hit = i
         else:
             for o, prompted in _objects(content):
-                match o:
-                    case _ if not prompted:
-                        pass
-                    case {'message': {'id': int() as id}}:
-                        turns.append((i, id))
-                        if id >= first:
-                            hit = i
-                    case {'message': dict()} | {'event': _}:
-                        turns.append((i, None))
-                    case _:
-                        joined += ((i, j['message']['id']) for j in _joined(o))
-                        if any(id >= first for _, id in joined):
-                            hit = i
+                if prompted and isinstance(o, dict):
+                    ids = [id for j in _joined(o) if (id := _message_id(j)) is not None]
+                    # A system message after a tool result carries only `joined`.
+                    if 'message' in o or 'event' in o:
+                        turns.append((i, id := _message_id(o)))
+                        if id is not None:
+                            ids.append(id)
+                    if any(id >= first for id in ids):
+                        hit = i
                 if any(gone.get(id, _ABSENT) == text for id, text, *_ in _messages(o)):
                     hit = i
         if hit is not None:

@@ -20,7 +20,7 @@ import json
 import re
 import secrets
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from time import time
 from typing import TYPE_CHECKING
 
@@ -146,26 +146,6 @@ def signed_name(text: str) -> str | None:
     '''The name in `text`, the `signature` of an agent, whose id holds no space.'''
     name, paren, rest = text.rpartition(' (')
     return name if paren and rest.endswith(')') else None
-
-
-@dataclass(frozen=True, slots=True)
-class Peer:
-    '''The fields of a task of an agent of another bot beside those of a task of
-    a local one, whose `source` is that bot.'''
-
-    agent: str
-    # The text of this bot that a reaction is to.
-    text: str | None = None
-    # The error of a `notify` for the agent, whose text the note of a task
-    # without a message holds.
-    error: str | None = None
-
-    def dump(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False)
-
-    @staticmethod
-    def load(data: str | None) -> Peer | None:
-        return None if data is None else Peer(**json.loads(data))
 
 
 def _mac(body: str) -> str:

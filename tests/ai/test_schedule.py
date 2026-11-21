@@ -28,7 +28,7 @@ class FakePlanner:
 
     def tasks(self) -> list[Task]:
         return [
-            Task(id, 0, at, note, unattended=False, source=0, message_id=None)
+            Task(id, 0, at, note, unattended=False, ephemeral=False)
             for id, (at, note) in enumerate(self.added, 1)
         ]
 
@@ -93,13 +93,8 @@ async def test_a_task_is_ephemeral_only_when_asked():
 
 
 def test_only_a_task_set_in_a_turn_without_a_message_of_the_owner_is_unattended():
-    assert (
-        Task(1, 3, 0, 'x', unattended=True, source=3, message_id=None).fields()['unattended']
-        is True
-    )
-    assert (
-        'unattended' not in Task(1, 3, 0, 'x', unattended=False, source=3, message_id=None).fields()
-    )
+    assert Task(1, 3, 0, 'x', unattended=True, ephemeral=False).fields()['unattended'] is True
+    assert 'unattended' not in Task(1, 3, 0, 'x', unattended=False, ephemeral=False).fields()
 
 
 async def test_a_time_that_has_passed_sets_no_task():

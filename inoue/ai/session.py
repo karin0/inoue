@@ -122,7 +122,7 @@ from .notify import Agent
 from .packs import stickers_tool
 from .pages import page_tool
 from .peers import Peers
-from .remote import Peer, Remote, Told, remote_of
+from .remote import Remote, Told, remote_of
 from .request import request_tool, send
 from .schedule import Task, quota, report, schedule_tool
 from .send import AgentSends, Deliver, DiceSender, react_tool, send_tool
@@ -135,6 +135,7 @@ if TYPE_CHECKING:
         Awaitable,
         Callable,
         Collection,
+        Coroutine,
         Generator,
         Iterable,
         Mapping,
@@ -223,8 +224,8 @@ def _guide(text: str, *, private: bool = False) -> str:
     fields = (
         '\n- A message from a channel, a chat where the owner and several agents talk '
         'together, has the id of that channel as its `channel`.'
-        '\n- A system message after a tool result may carry a JSON object whose `joined` '
-        'lists the messages that arrived during the turn.'
+        '\n- `joined` lists the messages and events that arrived after the one of the turn. '
+        'A system message after a tool result may also come with this field.'
         if private
         else ''
     )
@@ -269,10 +270,11 @@ _DIALECT = '''Telegram reads GitHub Flavored Markdown with `||spoiler||`, `==mar
 and `$formula$`, so escape a literal dollar sign as `\\$`.'''
 _REPLIES = f'''Each text that you write, before or after a tool call, and each media that \
 the send tool sends reach the chat at once as a message of their own. Each of them \
-replies to the message of the turn, and a text that starts with `[[reply_to:<id>]]` \
-replies to the message with that id instead. A text that starts with `{MARKDOWN}` is sent \
-as a rich message, which Telegram shows formatted and cuts after about {RICH_BYTES} bytes. \
-{_DIALECT} A text can start with both marks. `{SILENT}` as an answer sends no message.'''
+replies to the first message of the turn in your chat, and a text that starts \
+with `[[reply_to:<id>]]` replies to the message with that id instead. A text that \
+starts with `{MARKDOWN}` is sent as a rich message, which Telegram shows formatted and \
+cuts after about {RICH_BYTES} bytes. {_DIALECT} A text can start with both marks. \
+`{SILENT}` as an answer sends no message.'''
 _INLINE_REPLY = f'''Your answer is one inline message, which joins every text that you \
 write and everything that you send. It can carry one media, but no voice message, video \
 note or dice. To add no caption after a media, write only `{SILENT}`. A text that starts \
@@ -587,6 +589,10 @@ class Outbox:
             self.to = self._telegram(answers)
         self.sent = False
 
+    def ref(self, message_id: int) -> Ref | None:
+        '''The id of the message `message_id` of this chat as the session sees it.'''
+        return ref_at(self.chat_id, self._thread_id, message_id)
+
     def _telegram(self, id: Ref | None) -> int | None:
         '''The id from Telegram of the message `id` of this chat.'''
         if id is None or (at := located(self.chat_id, self._thread_id, id)) is None:
@@ -868,7 +874,7 @@ class Reply:
         '''Shows that the turn that runs took the message of this reply, which
         gets no turn of its own.'''
         self._quiet = True
-        await self.step('joined the running turn')
+        await self.step('joined the turn')
 
     async def unjoined(self):
         '''Marks the message that this reply answers, if any, as one that the
@@ -879,6 +885,17 @@ class Reply:
             await bot.set_message_reaction(self.out.chat_id, to, UNJOINED)
         except TelegramError as e:
             log.warning('ai: reaction: %s', e)
+
+    def status(self) -> Ref | None:
+        '''The id of the status message, as the session sees it.'''
+        if (o := self.out.origin) is None or (id := o.status.get_message_id()) is None:
+            return None
+        return self.out.ref(id)
+
+    async def failed(self, e: Exception):
+        '''Shows the error `e` of the turn in its status message.'''
+        if (o := self.out.origin) is not None:
+            await o.status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
 
     async def finish(self):
         if (o := self.out.origin) is None:
@@ -1039,24 +1056,146 @@ def _in_turn(tool: Tool) -> Tool:
     return dataclasses.replace(tool, handler=handler)
 
 
-@dataclass(frozen=True, slots=True)
-class _Turn:
-    '''The turn that a session runs, whose tool calls read `call`.'''
+@dataclass(eq=False, slots=True)
+class _Waiter:
+    '''The caller that waits for the turn of an event, which a restart loses:
+    the reply of a message with its status message, whether a turn of Claude
+    ran when the event arrived, whether a turn may take the event, which a
+    message of `USER_ID` lets only once its status message went out, whether
+    the caller still waits, and the error of the turn once it ended.'''
 
-    reply: Reply
-    call: _Call
+    reply: Reply | None
+    busy: bool
+    ready: bool = True
+    waits: bool = True
+    done: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+    error: Exception | None = None
+
+    async def join(self):
+        if self.reply is not None:
+            await self.reply.join()
+
+    async def settle(self, error: Exception | None):
+        '''Ends the wait once the turn of the event ended with `error`.'''
+        self.error = error
+        try:
+            if self.reply is not None:
+                await self._show(self.reply)
+        finally:
+            self.done.set()
+
+    async def _show(self, reply: Reply):
+        if self.error is None:
+            await reply.finish()
+        else:
+            await reply.failed(self.error)
+
+
+@dataclass(frozen=True, slots=True)
+class _Stored:
+    '''The rows of the database that hold an event, which `forget` deletes once
+    the turn of the event has ended.'''
+
+    keys: tuple[object, ...]
+    forget: Callable[[], object]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class _Waiting:
-    '''A message that waits for the turn that runs, with the ids of the
-    messages that its prompt shows, the reply of its own turn, and whether
-    `USER_ID` sent it.'''
+class _Event:
+    '''An event that waits for a turn of a session, which `fields` shows Claude
+    as a JSON object, and which shows the recorded messages `shown`. An event
+    without `stored` rows lives in memory.'''
 
-    prompt: Fields
-    shown: frozenset[Ref]
+    # What the log calls the event.
+    name: str
+    # The Unix time of the event, and the number that orders the events of one
+    # second.
+    at: float
+    seq: int
+    fields: Callable[[Known], Awaitable[Fields]]
+    stored: _Stored | None = None
+    shown: frozenset[Ref] = frozenset()
+    # Whether `USER_ID` sent the message or set the reaction.
+    attended: bool = False
+    # The message of this chat or topic that a turn about the event answers.
+    answers: Ref | None = None
+    waiter: _Waiter | None = None
+    # The channel whose message of an agent the event is, whose turns left an
+    # unattended turn about it takes instead of those of its session.
+    channel: int | None = None
+    # The page, the message of the widget or the message of another bot whose
+    # `notify` the event is.
+    source: pages.Source | remote.Wake | Ref | None = None
+    # Whether the turn runs alone in a copy of the session.
+    ephemeral: bool = False
+    # Whether the event may join a running turn after a tool call. A task waits
+    # for the next turn, so a task set for now runs after the turn that set it.
+    joins: bool = True
+    shell: bool = True
+    # The text that the topic gets when the turn of the event fails with an
+    # error and nobody waits for it.
+    report: Callable[[Exception], str] | None = None
+
+
+def _order(e: _Event) -> tuple[float, int]:
+    return e.at, e.seq
+
+
+def _replies(e: _Event, k: Key) -> Reply | None:
+    '''The reply in the chat or topic `k` of a turn that answers `e`, when `e`
+    has a message there.'''
+    if (w := e.waiter) is not None and w.reply is not None:
+        return w.reply
+    return None if e.answers is None else Reply(*k, e.answers)
+
+
+def _unwaited(e: _Event) -> bool:
+    '''Whether no caller waits for `e` to show it the error of its turn.'''
+    return e.waiter is None or not e.waiter.waits
+
+
+async def _read_in_order(known: Known, events: Iterable[_Event]) -> list[Fields]:
+    '''The fields of `events` as Claude reads them one after another from the
+    context `known`, so each leaves out what the one before it showed.'''
+    shown: list[Fields] = []
+    for e in events:
+        shown.append(fields := await e.fields(known))
+        known = known.seen(fields)
+    return shown
+
+
+def _live(name: str, fields: Fields, *, ephemeral: bool = False) -> _Event:
+    '''An event in memory that `fields` shows with its time.'''
+    at = time.time()
+
+    async def shown(_: Known) -> Fields:
+        return fields | {'date': stamp(datetime.fromtimestamp(at))}
+
+    return _Event(name, at, 0, shown, ephemeral=ephemeral)
+
+
+def _failed(e: Exception) -> str:
+    return f'failed: {type(e).__name__}'
+
+
+def _source(
+    events: Iterable[_Event], source: pages.Source | remote.Wake | Ref | None
+) -> pages.Source | remote.Wake | Ref | None:
+    '''The source of the latest of `events` that has one, or else `source`.'''
+    for e in sorted(events, key=_order, reverse=True):
+        if e.source is not None:
+            return e.source
+    return source
+
+
+@dataclass(frozen=True, slots=True)
+class _Turn:
+    '''The turn that a session runs about `events`, which the events that join
+    it extend, and whose tool calls read `call`.'''
+
     reply: Reply
-    attended: bool
+    call: _Call
+    events: list[_Event]
 
 
 class Session:
@@ -1088,7 +1227,8 @@ class Session:
         '_compacted',
         '_tokens',
         '_reading',
-        '_waiting',
+        '_halting',
+        '_joining',
     )
 
     def __init__(self, key: Key, *, guest: bool):
@@ -1103,9 +1243,8 @@ class Session:
         self._cwd = cwd
         self._key = key
         self._now: _Turn | None = None
-        # The messages that wait for the lock, which the turn that runs may
-        # take after a tool call.
-        self._waiting: list[_Waiting] = []
+        # Whether the Stop of `/agents` cancels the turn that runs.
+        self._halting = False
         # The deadline of the turn that runs on `_client`.
         self._deadline: asyncio.Timeout | None = None
         # The turns without a message of `USER_ID` that may still run.
@@ -1163,62 +1302,331 @@ class Session:
         # Whether the context was compacted since the client connected.
         self._compacted = False
         self._guest = guest
-        self._lock = asyncio.Lock()
+        self._lock = _locks.setdefault(key, asyncio.Lock())
+        # Lets the hooks of parallel tool calls join events one at a time.
+        self._joining = asyncio.Lock()
         self._client: ClaudeSDKClient | None = None
         self._idle: asyncio.Task | None = None
 
-    async def ask(
-        self,
-        prompt: Fields,
-        shown: Iterable[Ref],
-        reply: Reply,
-        *,
-        shell: bool,
-        attended: bool = True,
-        channel: int | None = None,
-        ephemeral: bool = False,
-    ):
-        '''Answers `prompt` with `reply` about the messages whose ids are `shown`,
-        adding the messages that the session has not seen. A message that
-        `USER_ID` did not send, which only another agent does, is not
-        `attended`, and takes the turns left of its `channel` when a message
-        there sent it. An `ephemeral` turn runs in a copy of the session, which the
-        session never resumes. A turn that runs meanwhile in the private chat of
-        `USER_ID` may take the message after a tool call, which then starts no
-        turn, and a reaction marks the message that such a turn left.'''
-        shown = frozenset(shown)
-        latest = max(shown)
-
-        async def turn(client: ClaudeSDKClient):
-            known = await self.known()
-            fields = await self._asked(known, prompt, shown, self._seen())
-            call = _Call(reply.out, latest, shell, attended=attended, channel=channel)
-            if attended:
-                self._left = UNATTENDED_TURNS
-            else:
-                fields |= self._limits(call)
-                log.info('ai: %s: message, %d turns left', self._id, fields['turns_left'])
-            if ephemeral:
-                fields['ephemeral'] = True
-            fields |= _sent(known)
-            await self._converse(client, fields, _Turn(reply, call))
-
-        if ephemeral:
-            async with self._lock, self._copy() as client:
-                return await turn(client)
-        waiting = _Waiting(prompt, shown, reply, attended)
-        joins = self._key[0] == USER_ID and self._now is not None
-        self._waiting.append(waiting)
+    async def receive(self, rs: Responder, msg: Message, album: Sequence[Message]):
+        '''Answers the message `msg` of `USER_ID` in the topic of this agent and
+        its `album`, which wait in the database for the turn, and which a turn
+        that runs meanwhile may take after a tool call. The message waits before
+        its status message goes out, so no other turn lists it in `missed`, and
+        no turn takes it before then.'''
+        refs = [_ref(m) for m in (msg, *album)]
+        waiter = _Waiter(None, busy=self._running_events(), ready=False)
+        _waiters[refs[0]] = waiter
+        db.add_ai_inbox(self._key[1], refs)
         try:
-            async with self._lock:
-                if waiting in self._waiting:
-                    self._waiting.remove(waiting)
-                    if joins:
-                        await reply.unjoined()
-                    return await self._serve(turn)
-        finally:
-            if waiting in self._waiting:
-                self._waiting.remove(waiting)
+            waiter.reply, _ = await _status_reply(rs, msg)
+        except BaseException:
+            # The message waits for its turn without the status, and the topic
+            # shows the error of that turn.
+            waiter.waits = False
+            waiter.ready = True
+            _poke(self._key[1])
+            raise
+        waiter.ready = True
+        # `/forget` may have removed the message meanwhile.
+        if waiter.done.is_set():
+            return await waiter.settle(None)
+        with rs.keep_chat_action(ChatAction.TYPING):
+            await self._wait(waiter)
+
+    async def ask(self, event: _Event) -> Exception | None:
+        '''Runs the turn of `event` in memory, which has a waiter, and returns
+        its error, which the log keeps.'''
+        assert event.waiter is not None
+        self.push(event)
+        await self._wait(event.waiter)
+        return event.waiter.error
+
+    def push(self, event: _Event):
+        '''Adds an event in memory, which waits for the next turn that `serve`
+        runs, also of the session that replaces this one.'''
+        _pushed.setdefault(self._key, []).append(event)
+
+    def _successor(self) -> Session:
+        '''The session of the key of this one, which `/clear` replaces.'''
+        return _load(self._key, guest=self._guest)
+
+    async def _wait(self, waiter: _Waiter):
+        '''Runs turns until a turn took the event of `waiter` and ended.'''
+        while not waiter.done.is_set():
+            s = self._successor()
+            # A session that `/clear` replaced meanwhile passed the event on.
+            if not await s._serve_once() and s is s._successor():
+                # A turn that took the event runs.
+                await waiter.done.wait()
+
+    async def serve(self):
+        '''Runs turns until no event waits, in the session that replaces this
+        one when `/clear` does meanwhile. A turn of an agent takes every event
+        that waits, and the events that arrive later join it after a tool call,
+        while an ephemeral event takes a turn of its own in a copy of the
+        session, and a session of another chat takes one event in each turn.'''
+        s = self
+        while await s._serve_once() or sessions.get(s._key) is not s:
+            if sessions.get(s._key) is not s:
+                if not s._pending():
+                    return
+                s = s._successor()
+
+    async def _serve_once(self) -> bool:
+        '''Runs a turn about the events that wait, and returns whether one
+        waited.'''
+        async with self._lock:
+            if not (events := self._take()):
+                return False
+            await self._run_events(events, self._serve)
+        return True
+
+    async def _run_events(
+        self,
+        events: list[_Event],
+        run: Callable[[Callable[[ClaudeSDKClient], Awaitable[None]]], Awaitable[None]],
+        *,
+        made: _Event | None = None,
+    ) -> Exception | None:
+        '''Runs a turn about `events` on the client that `run` gives, unless they
+        are ephemeral, and returns its error. The events wait again when a stop
+        interrupts the turn, other than the event `made` that the caller made
+        for the turn, such as a wake, so the stored ones run once inoue starts.
+        A turn that the Stop of `/agents` cancels ends as an interrupted one
+        does.'''
+        error = None
+        try:
+            if events[0].ephemeral:
+                async with self._copy() as client:
+                    await self._turn_of(client, events)
+            else:
+                await run(lambda client: self._turn_of(client, events))
+        except Exception as e:
+            error = e
+        except BaseException:
+            if self._halting:
+                create_task(self._finish(events, None))
+            else:
+                self._untake(e for e in events if e is not made)
+            raise
+        # The lock stays held until the events are forgotten.
+        await _through(self._finish(events, error))
+        return error
+
+    def _running_events(self) -> bool:
+        '''Whether a turn of Claude runs, even in a copy of the session, which a
+        compaction is not.'''
+        return self._now is not None and bool(self._now.events)
+
+    def _take(self, *, join: bool = False, sourced: bool = False) -> list[_Event]:
+        '''The events that the next turn, or else the running one when `join`
+        holds, takes, which stay its own until they are finished. A turn takes
+        the `notify` of one page or widget, whose `on_request` its request tool
+        reaches, none when `sourced` holds since the turn has one. A session
+        that `/clear` replaced takes none.'''
+        if sessions.get(self._key) is not self:
+            return []
+        pending = sorted(
+            (e for e in self._pending() if e.waiter is None or e.waiter.ready), key=_order
+        )
+        if self._key[0] != USER_ID:
+            pending = [] if join else pending[:1]
+        elif not join and pending and pending[0].ephemeral:
+            pending = pending[:1]
+        else:
+            pending = [e for e in pending if not e.ephemeral and (e.joins or not join)]
+        taken: list[_Event] = []
+        for e in pending:
+            if e.source is not None:
+                if sourced:
+                    continue
+                sourced = True
+            taken.append(e)
+        for e in taken:
+            if e.stored is None:
+                _pushed[self._key].remove(e)
+            else:
+                _taken.update(e.stored.keys)
+        return taken
+
+    def _untake(self, events: Iterable[_Event]):
+        '''Lets `events`, which a turn took, wait again, also for the session
+        that replaces this one.'''
+        for e in events:
+            if e.stored is None:
+                _pushed.setdefault(self._key, []).append(e)
+            else:
+                _taken.difference_update(e.stored.keys)
+
+    def _serve_soon(self):
+        '''Runs the turns of the events that wait, in a task of its own.'''
+        contextvars.Context().run(create_task, self._successor().serve())
+
+    def _pending(self) -> list[_Event]:
+        '''The events that wait for a turn and that no turn took.'''
+        events = list(_pushed.get(self._key, ()))
+        if self._key[0] != USER_ID:
+            return events
+        agent = self._key[1]
+        inbox = [
+            (Ref(id), channel)
+            for id, channel in db.ai_inbox(agent)
+            if ('inbox', agent, id) not in _taken
+        ]
+        events += self._messages(inbox)
+        events += (
+            self._reaction(*row)
+            for row in db.ai_reactions(agent)
+            if ('reaction', row[0]) not in _taken
+        )
+        # A task falls due when its timer fires.
+        events += (
+            _due(t) for t in _tasks(agent) if t.id not in _timers and ('task', t.id) not in _taken
+        )
+        return events
+
+    def _owed(self) -> frozenset[Ref]:
+        '''The messages that wait for a turn of the session, which each turn
+        shows Claude on its own.'''
+        owed = {id for e in _pushed.get(self._key, ()) for id in e.shown}
+        # An album that `_gathered` waits for lands in the inbox only then.
+        owed.update(id for items in _albums.values() for _, m, _ in items if (id := ref(m)))
+        if self._key[0] == USER_ID:
+            owed.update(Ref(id) for id, _ in db.ai_inbox(self._key[1]))
+        return frozenset(owed)
+
+    def _messages(self, rows: Sequence[tuple[Ref, int | None]]) -> list[_Event]:
+        '''The stored messages of `rows`, each with its channel, with the other
+        messages of its album.'''
+        albums: dict[object, list[tuple[Ref, Message]]] = {}
+        for id, _ in rows:
+            # The rows of a message go with its record.
+            m = recorded(id)
+            assert m is not None
+            group = id if m.media_group_id is None else (m.chat_id, m.media_group_id)
+            albums.setdefault(group, []).append((id, m))
+        channels = dict(rows)
+        return [self._message(items, channels[items[0][0]]) for items in albums.values()]
+
+    def _message(self, items: Sequence[tuple[Ref, Message]], channel: int | None) -> _Event:
+        '''The event of a stored message of the channel `channel` with the other
+        messages of its album, which `items` give with their ids.'''
+        (first, m), *rest = items
+        agent = self._key[1]
+        owner = _owners(m)
+        album = [a for _, a in rest]
+        refs = [id for id, _ in items]
+        shown = set(refs)
+        if (r := reply(m)) is not None and (id := ref(r)) is not None:
+            shown.add(id)
+
+        async def fields(known: Known) -> Fields:
+            text = (m.text or m.caption or '').strip()
+            if owner and text.startswith(SHELL_MARKS):
+                text = text[1:].lstrip()
+            return _folded(known, await _prompt(m, text, album, shell=None, agent=agent))
+
+        def forget():
+            db.delete_ai_inbox(agent, refs)
+            _waiters.pop(first, None)
+
+        here = (m.chat_id, thread(m)) == self._key
+        return _Event(
+            'message',
+            m.date.timestamp(),
+            first,
+            fields,
+            stored=_Stored(tuple(('inbox', agent, id) for id in refs), forget),
+            shown=frozenset(shown),
+            attended=owner,
+            answers=first if here else None,
+            waiter=_waiters.get(first),
+            channel=None if owner else channel,
+            report=(lambda e: f'The turn about message {first} {_failed(e)}') if owner else None,
+        )
+
+    def _reaction(
+        self, id: int, at: int, emoji: str, to: int | str, by: int | tuple[int, str] | None
+    ) -> _Event:
+        '''The event of the stored reaction `id`, as `db.add_ai_reaction` takes it.'''
+        m = None if isinstance(to, str) else recorded(Ref(to))
+
+        async def fields(known: Known) -> Fields:
+            fields: Fields = {'event': 'reaction', 'reaction': emoji.split()}
+            if isinstance(to, str):
+                fields['message'] = {'note': visible(to)}
+            else:
+                fields['message'] = {'id': to} if m is None else known.fold(await entry(m))
+            match by:
+                case int():
+                    fields['agent'] = agent_id(by)
+                case (bot_id, agent):
+                    fields['agent'] = Remote(bot_id, agent).id
+                case None:
+                    pass
+            return fields | {'date': stamp(datetime.fromtimestamp(at))}
+
+        here = m is not None and (m.chat_id, thread(m)) == self._key
+        return _Event(
+            'reaction',
+            at,
+            id,
+            fields,
+            stored=_Stored((('reaction', id),), lambda: db.delete_ai_reaction(id)),
+            shown=frozenset() if isinstance(to, str) else frozenset({Ref(to)}),
+            attended=by is None,
+            answers=Ref(cast('int', to)) if here else None,
+            report=(
+                (lambda e: f'The turn about the reaction {emoji} {_failed(e)}')
+                if by is None
+                else None
+            ),
+        )
+
+    async def notified(
+        self, event: str, text: str, source: pages.Source | remote.Wake | Ref
+    ) -> bool:
+        '''Runs a turn about a `notify` text that the `on_request` of the page
+        or of the widget `source` returned, of this bot or of another, where
+        `event` tells a page from a widget, and returns whether it ended
+        without an error.'''
+        head: Fields = {'event': event, 'notify': text}
+        m = None
+        match source:
+            case pages.Source(path=path, wait=wait):
+                head['page'] = tilde(path)
+                if wait:
+                    head['wait'] = True
+            case remote.Wake(by=by):
+                head['agent'] = by.id
+            case _:
+                m = recorded(source)
+
+        at = time.time()
+        head['date'] = stamp(datetime.fromtimestamp(at))
+
+        async def fields(known: Known) -> Fields:
+            if isinstance(source, int):
+                return head | {
+                    'message': {'id': source} if m is None else known.fold(await entry(m))
+                }
+            return dict(head)
+
+        here = m is not None and (m.chat_id, thread(m)) == self._key
+        error = await self.ask(
+            _Event(
+                event,
+                at,
+                0,
+                fields,
+                shown=frozenset({source}) if isinstance(source, int) else frozenset(),
+                answers=cast('Ref', source) if here else None,
+                waiter=_Waiter(None, busy=self._running_events()),
+                source=source,
+            )
+        )
+        return error is None
 
     def _limits(self, call: _Call) -> Fields:
         '''The fields of the prompt of `call`, which runs without a message of
@@ -1238,18 +1646,6 @@ class Session:
         # `/clear` may have cleared the row while a turn waited.
         row = db.get_ai_session(*self._key)
         return None if row is None or row[2] is None else Ref(row[2])
-
-    async def _asked(
-        self, known: Known, prompt: Fields, shown: frozenset[Ref], last: Ref | None
-    ) -> Fields:
-        '''`prompt` about the messages `shown` as the context `known` takes it,
-        with the messages missed since `last`.'''
-        fields = known.trim(prompt)
-        if (r := cast('Fields | None', prompt.get('reply_to'))) is not None:
-            fields['reply_to'] = known.fold(r)
-            if 'id' in r:
-                shown |= {cast('Ref', r['id'])}
-        return fields | await self._missed(known, last, max(shown), shown)
 
     async def _missed(
         self, known: Known, last: Ref | None, before: Ref, shown: Collection[Ref]
@@ -1273,43 +1669,55 @@ class Session:
     async def _join(
         self, input: HookInput, _tool_use_id: str | None, _context: HookContext
     ) -> HookJSONOutput:
-        '''Gives the turn that runs in the private chat of `USER_ID` the messages
-        that wait for it, after a tool call. A copy of the session takes none,
-        since the session never resumes it.'''
-        turn = self._now
-        if (
-            turn is None
-            or not self._waiting
-            or self._key[0] != USER_ID
-            or input['session_id'] != self._id
-        ):
+        '''Gives the turn that runs in the private chat of `USER_ID` the events
+        that wait for a turn, after a tool call, with the messages that arrived
+        since the turn started. A copy of the session takes none, since the
+        session never resumes it.'''
+        if self._key[0] != USER_ID or input['session_id'] != self._id:
             return {}
-        # The CLI runs the hooks of parallel tool calls at once.
-        waiting, self._waiting = sorted(self._waiting, key=lambda w: max(w.shown)), []
-        last = turn.call.latest
-        joined: list[Fields] = []
-        known = await self.known()
-        try:
-            for w in waiting:
-                joined.append(await self._asked(known, w.prompt, w.shown, last))
-                last = max(last, *w.shown)
-        except BaseException:
-            self._waiting += waiting
-            raise
-        # A message of another agent leaves the turn and `turns_left` as they
-        # were, or else agents that send to each other would loop forever.
-        attended = any(w.attended for w in waiting)
-        call = dataclasses.replace(
-            turn.call,
-            latest=max(turn.call.latest, last),
-            attended=turn.call.attended or attended,
-        )
-        self._now = dataclasses.replace(turn, call=call)
+        # The CLI runs the hooks of parallel tool calls at once, and each sees
+        # the turn as the one before it left it.
+        async with self._joining:
+            turn = self._now
+            if turn is None:
+                return {}
+            if not (events := self._take(join=True, sourced=turn.call.source is not None)):
+                return {}
+            try:
+                known = await self.known()
+                latest = self._latest_of(events)
+                joined = await _read_in_order(known, events)
+                missed = await self._missed(
+                    known, turn.call.latest, Ref(latest + 1), self._shown([*turn.events, *events])
+                )
+            except BaseException:
+                self._untake(events)
+                raise
+            # A stop may have ended the turn meanwhile.
+            if (now := self._now) is None or now.events is not turn.events:
+                self._untake(events)
+                self._serve_soon()
+                return {}
+            turn.events.extend(events)
+            # A message of another agent leaves the turn and `turns_left` as they
+            # were, or else agents that send to each other would loop forever.
+            attended = any(e.attended for e in events)
+            call = dataclasses.replace(
+                now.call,
+                latest=max(now.call.latest, latest),
+                attended=now.call.attended or attended,
+                channel=(
+                    now.call.channel if all(e.channel == now.call.channel for e in events) else None
+                ),
+                source=_source(events, now.call.source),
+            )
+            self._now = dataclasses.replace(now, call=call)
         if attended:
             self._left = UNATTENDED_TURNS
-        for w in waiting:
-            await w.reply.join()
-        context = json.dumps({'joined': joined, **_sent(known)}, ensure_ascii=False)
+        for e in events:
+            if e.waiter is not None:
+                await e.waiter.join()
+        context = json.dumps({'joined': joined, **missed, **_sent(known)}, ensure_ascii=False)
         if input['hook_event_name'] == 'PostToolUseFailure':
             return {
                 'hookSpecificOutput': {
@@ -1358,151 +1766,111 @@ class Session:
         entries = await asyncio.to_thread(read, self._id, self._cwd)
         return rewind_point(entries, first, texts, answers, last)
 
-    async def run(self, task: Task):
-        if task.reaction:
-            return await self._use(lambda client: self._reaction(client, task))
-        if (message_id := task.message_id) is not None:
-            return await self._told(message_id)
-        if task.source == task.thread_id:
-            due: Fields = {'event': 'task', 'task': task.fields()}
-            if not task.ephemeral:
-                return await self._use(lambda client: self._unattended(client, due))
-            async with self._lock, self._copy() as client:
-                return await self._unattended(client, {**due, 'ephemeral': True})
-        # Only a `notify` that failed to reach an agent of another bot is left.
-        peer = task.peer
-        assert peer is not None
-        fields: Fields = {
-            'event': 'undelivered',
-            'agent': _source(task),
-            'note': visible(task.note),
-            'error': peer.error,
+    def _latest_of(self, events: Iterable[_Event]) -> Ref:
+        '''The latest message of the record, or for a session of another chat
+        the latest message of `events`.'''
+        return max([self._latest(), *(id for e in events for id in e.shown)])
+
+    def _shown(self, events: Iterable[_Event]) -> frozenset[Ref]:
+        '''The messages that `missed` leaves out besides those of the session:
+        those of `events`, those that wait for a turn, and the status messages
+        of their turns.'''
+        events = [*events, *_pushed.get(self._key, ())]
+        waiters = [*(e.waiter for e in events), *_waiters.values()]
+        statuses = {
+            id
+            for w in waiters
+            if w is not None and w.reply is not None and (id := w.reply.status())
         }
-        await self._use(lambda client: self._unattended(client, fields))
+        return frozenset(id for e in events for id in e.shown) | self._owed() | statuses
 
-    async def _told(self, message_id: Ref):
-        '''Asks about the message `message_id` of this topic, which holds a text
-        of another agent under the button of its sender. The turn sends no
-        status message, so the button shows the owner where the text comes
-        from.'''
-        channel = None
-        if (m := recorded(message_id)) is None:
-            prompt: Fields = {'message': {'id': message_id}, 'date': stamp(datetime.now())}
-        else:
-            prompt = {'message': await entry(m), 'date': stamp(m.date)}
-            channel = db.ai_channel(m.chat_id, thread(m))
-        # A reply goes to this topic, so it quotes no message of a channel.
-        reply = Reply(*self._key, message_id if channel is None else None)
-        shell = _allows_shell(*self._key, marked=False)
-        await self.ask(prompt, (message_id,), reply, shell=shell, attended=False, channel=channel)
-
-    async def notify(self, message_id: Ref, text: str):
-        '''Runs a turn about a `notify` text that the `on_request` of the widget
-        of the message `message_id` returned, which replies to a widget of this
-        topic.'''
-        await self._use(lambda client: self._notify(client, message_id, text))
-
-    async def _notify(self, client: ClaudeSDKClient, message_id: Ref, text: str):
-        m = recorded(message_id)
-        fields: Fields = {
-            'event': 'widget',
-            'notify': text,
-            'message': {'id': message_id}
-            if m is None
-            else (await self.known()).fold(await entry(m)),
-        }
-        answers = message_id if m is not None and (m.chat_id, thread(m)) == self._key else None
-        await self._unattended(client, fields, answers, source=message_id)
-
-    async def page_turn(self, text: str, source: pages.Source):
-        '''Runs a turn about a `notify` text that the `on_request` of the page
-        `source` returned.'''
-        fields: Fields = {'event': 'page', 'notify': text, 'page': tilde(source.path)}
-        if source.wait:
-            fields['wait'] = True
-        await self._use(lambda client: self._unattended(client, fields, source=source))
-
-    async def woken(self, event: str, text: str, wake: remote.Wake):
-        '''Runs a turn about the `notify` text of `wake`, whose `event` tells a
-        page from a widget.'''
-        fields: Fields = {'event': event, 'notify': text, 'agent': wake.by.id}
-        await self._use(lambda client: self._unattended(client, fields, source=wake))
-
-    async def _reaction(self, client: ClaudeSDKClient, task: Task):
-        '''Runs a turn about the reaction of `task`, which replies to its message
-        when it lies in this topic.'''
-        if (peer := task.peer) is not None and peer.text is not None:
-            return await self._unattended(
-                client,
-                {
-                    'event': 'reaction',
-                    'reaction': task.note.split(),
-                    'message': {'note': visible(peer.text)},
-                    'agent': _source(task),
-                },
-            )
-        # Every other reaction is to a message of the record.
-        message_id = cast('Ref', task.message_id)
-        m = recorded(message_id)
-        fields: Fields = {
-            'event': 'reaction',
-            'reaction': task.note.split(),
-            'message': {'id': message_id}
-            if m is None
-            else (await self.known()).fold(await entry(m)),
-        }
-        answers = message_id if m is not None and (m.chat_id, thread(m)) == self._key else None
-        if task.source == task.thread_id:
-            await self._unattended(client, fields, answers, attended=True)
-        else:
-            await self._unattended(client, {**fields, 'agent': _source(task)}, answers)
-
-    async def _unattended(
-        self,
-        client: ClaudeSDKClient,
-        fields: Fields,
-        answers: Ref | None = None,
-        *,
-        attended: bool = False,
-        source: pages.Source | remote.Wake | Ref | None = None,
-    ):
-        '''Runs a turn without a message of `USER_ID` about the `event` or the
-        `message` of another agent in `fields`, whose id `answers` gives. An
-        `attended` turn is about a reaction of `USER_ID`, which counts as a
-        message of `USER_ID` for `turns_left`. The page or the message that
-        started the turn is its `source`.'''
-        log.info('ai: %s: %s, %d turns left', self._id, fields.get('event', 'message'), self._left)
+    async def _turn_of(self, client: ClaudeSDKClient, events: list[_Event]):
+        '''Runs a turn about the first of `events`, which lists the others in
+        `joined`, as the events that join the turn later, and answers the first
+        that has a message of this chat or topic.'''
         known = await self.known()
-        latest = self._latest()
-        # The messages that wait for the lock come to Claude on their own.
-        shown = {id for w in self._waiting for id in w.shown}
-        match fields.get('message'):
-            case {'id': int(id)}:
-                shown.add(Ref(id))
-        prompt: Fields = {
-            **fields,
-            **await self._missed(known, self._seen(), Ref(latest + 1), shown),
-            'date': stamp(datetime.now()),
-            **_sent(known),
-        }
-        reply = Reply(*self._key, answers)
-        call = _Call(reply.out, latest, allows_shell=True, attended=attended, source=source)
+        main, *rest = ordered = sorted(events, key=_order)
+        latest = self._latest_of(events)
+        prompt = await main.fields(known)
+        if rest:
+            prompt['joined'] = await _read_in_order(known.seen(prompt), rest)
+        prompt |= await self._missed(known, self._seen(), Ref(latest + 1), self._shown(events))
+        answered = next((e for e in ordered if _replies(e, self._key) is not None), main)
+        reply = _replies(answered, self._key) or Reply(*self._key, None)
+        attended = any(e.attended for e in events)
+        # A turn takes the turns left of a channel only when it is about
+        # messages of that channel alone.
+        channels = {e.channel for e in events}
+        call = _Call(
+            reply.out,
+            latest,
+            allows_shell=all(e.shell for e in events),
+            attended=attended,
+            channel=None if attended or len(channels) != 1 else channels.pop(),
+            source=_source(events, None),
+        )
         if attended:
             self._left = UNATTENDED_TURNS
         else:
             prompt |= self._limits(call)
-        await self._converse(client, prompt, _Turn(reply, call))
-        await reply.finish()
+            log.info(
+                'ai: %s: %s, %d turns left',
+                self._id,
+                ', '.join(e.name for e in events),
+                prompt['turns_left'],
+            )
+        ephemeral = main.ephemeral
+        if ephemeral:
+            prompt['ephemeral'] = True
+        prompt |= _sent(known)
+        for e in events:
+            if (w := e.waiter) is not None:
+                if w.busy and w.reply is not None:
+                    await w.reply.unjoined()
+                if e is not answered:
+                    await w.join()
+        await self._converse(client, prompt, _Turn(reply, call, events), ephemeral=ephemeral)
 
-    async def _converse(self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn):
+    async def _finish(self, events: Sequence[_Event], error: Exception | None):
+        '''Forgets the events of a turn that ended once each that waits shows the
+        `error` of the turn, or the topic shows it for an event of `USER_ID`
+        that nobody waits for. A failure to show it goes to the log, so the
+        event runs no turn again.'''
+        try:
+            for e in events:
+                if e.waiter is not None:
+                    try:
+                        await e.waiter.settle(error)
+                    except TelegramError as failed:
+                        log.warning('ai: %s: status not shown: %r', self._id, failed)
+                if error is not None and _unwaited(e) and e.report is not None:
+                    text = e.report(error)
+                    try:
+                        await bot.send_message(
+                            USER_ID, text, message_thread_id=self._key[1] or None
+                        )
+                    except (TelegramError, TimeoutError) as failed:
+                        log.warning('ai: %s: not sent: %r: %s', self._id, failed, text)
+                if e.stored is not None:
+                    e.stored.forget()
+        finally:
+            for e in events:
+                if e.stored is not None:
+                    _taken.difference_update(e.stored.keys)
+        if error is not None:
+            log.error('ai: %s: turn failed: %r', self._id, error, exc_info=error)
+
+    async def _converse(
+        self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn, *, ephemeral: bool
+    ):
         '''Runs the turn of `prompt`, after which the session has seen the
-        messages up to the latest one that the turn or a message that joined it
+        messages up to the latest one that the turn or an event that joined it
         has seen, unless the turn fails or runs in a copy of the session.'''
         with self._running(turn):
             await self._turn(client, json.dumps(prompt, ensure_ascii=False), turn.reply.see)
             assert self._now is not None
             latest = self._now.call.latest
-        if not prompt.get('ephemeral'):
+        if not ephemeral:
             db.set_ai_last_message(*self._key, latest)
 
     async def _turn(
@@ -1622,12 +1990,12 @@ class Session:
         context before the compaction. Its failure leaves the compaction to go
         on.'''
         text = _read(self._cwd, PRE_COMPACT_FILE)
-        fields: Fields = {'event': 'pre-compact', 'ephemeral': True}
+        fields: Fields = {'event': 'pre-compact'}
         if text:
             fields['instructions'] = text
         try:
             async with self._copy() as client:
-                await self._unattended(client, fields)
+                await self._turn_of(client, [_live('pre-compact', fields, ephemeral=True)])
         except Exception as e:
             log.warning('ai: %s: pre-compact: %r', self._id, e)
 
@@ -1743,7 +2111,7 @@ class Session:
             return
         match writer:
             case int():
-                _waits(writer, emoji, self._key[1], message_id, unattended=not call.attended)
+                _react_for(writer, emoji, message_id, self._key[1])
             case Told():
                 await remote.call(
                     writer.by.bot,
@@ -1762,7 +2130,7 @@ class Session:
             case None:
                 return
         if counts:
-            self._take(call)
+            self._charge(call)
 
     def _answered(self) -> Ref:
         return self._current().latest
@@ -1774,7 +2142,7 @@ class Session:
             return self._left
         return _channel_left.get(call.channel, UNATTENDED_TURNS)
 
-    def _take(self, call: _Call):
+    def _charge(self, call: _Call):
         if call.channel is None:
             return self._spend()
         _take_channel(call.channel)
@@ -1795,9 +2163,9 @@ class Session:
     def add_task(self, at: int, note: str, *, ephemeral: bool) -> int:
         thread_id = self._key[1]
         if unattended := self._unattended_turn():
-            self._take(self._current())
-        id = db.add_ai_task(thread_id, at, note, unattended, thread_id, None, ephemeral=ephemeral)
-        _arm(Task(id, thread_id, at, note, unattended, thread_id, None, ephemeral=ephemeral), at)
+            self._charge(self._current())
+        id = db.add_ai_task(thread_id, at, note, unattended=unattended, ephemeral=ephemeral)
+        _arm(Task(id, thread_id, at, note, unattended, ephemeral))
         return id
 
     async def _forward(
@@ -1825,11 +2193,11 @@ class Session:
             if not call.attended:
                 if not self._left_of(call):
                     return m
-                self._take(call)
+                self._charge(call)
             if db.ai_discussion(channel):
                 for agent in db.ai_channel_members(channel):
                     if agent != self._key[1]:
-                        _waits(agent, '', self._key[1], _ref(m), unattended=not call.attended)
+                        _deliver(agent, [_ref(m)])
             return m
         unattended = self._unattended_turn()
         m = None
@@ -1849,9 +2217,9 @@ class Session:
             if thread_id == self._key[1]:
                 raise ValueError(f'You are agent {to}.')
             m = await self._post_signed(USER_ID, thread_id, media, text)
-            _waits(thread_id, '', self._key[1], _ref(m), unattended=unattended)
+            _deliver(thread_id, [_ref(m)])
         if unattended:
-            self._take(call)
+            self._charge(call)
         return m
 
     async def _post_signed(
@@ -1878,9 +2246,7 @@ class Session:
         )
 
     def tasks(self) -> list[Task]:
-        return [
-            t for t in _tasks() if t.thread_id == t.source == self._key[1] and t.message_id is None
-        ]
+        return _tasks(self._key[1])
 
     def cancel_task(self, id: int) -> bool:
         if not db.delete_ai_task(id, self._key[1]):
@@ -1903,7 +2269,7 @@ class Session:
         async def compact(client: ClaudeSDKClient) -> tuple[int, int]:
             before = (await client.get_context_usage())['totalTokens']
             call = _Call(reply.out, self._latest(), allows_shell=False, attended=True)
-            with self._running(_Turn(reply, call)):
+            with self._running(_Turn(reply, call, [])):
                 result = await self._compact(client, 'command')
             if result is not None:
                 raise RuntimeError(f'not compacted: {result}')
@@ -1936,10 +2302,6 @@ class Session:
         # The CLI leaves out a category that has no tokens.
         messages = sum(c['tokens'] for c in usage['categories'] if c['name'] == 'Messages')
         return usage['totalTokens'] - messages
-
-    async def _use[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
-        async with self._lock:
-            return await self._serve(work)
 
     async def _serve[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
         self._cancel_idle()
@@ -1983,29 +2345,36 @@ class Session:
         s._arm_idle(at)
         return s
 
-    async def fork(self, thread_id: int, cwd: str | None):
+    async def fork(self, thread_id: int, cwd: str | None) -> Exception | None:
         '''Copies the session into the topic `thread_id` of its chat, where the
-        copy runs in `cwd` or in the directory of this session. The first turn
-        of the copy runs at once, which writes its transcript, and the lock keeps
-        the turns of this session out until then.'''
+        copy runs in `cwd` or in the directory of this session, and returns the
+        error that left no copy. The first turn of the copy runs at once, which
+        writes its transcript, and the lock keeps the turns of this session out
+        until then.'''
         k = (self._key[0], thread_id)
         async with self._lock:
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
             s = Session(k, guest=False)
             s._resume = self._id
-            turn: Fields = {'event': 'wake'}
+            wake: Fields = {'event': 'wake'}
             # The copy keeps the tool definitions of this session, whose shell
             # tool gives the directory of this session.
             if s._cwd != self._cwd:
-                turn['cwd'] = tilde(s._cwd)
-            try:
-                await s._use(lambda client: s._unattended(client, turn))
-            except Exception:
-                db.delete_ai_session(*k)
-                raise
+                wake['cwd'] = tilde(s._cwd)
+            # The turn may load the session of the topic.
+            sessions[k] = s
+            async with s._lock:
+                event = _live('wake', wake)
+                error = await s._run_events([event], s._serve, made=event)
+            if error is not None:
+                # `/clear` in the topic may have replaced the copy meanwhile.
+                if sessions.get(k) is s:
+                    del sessions[k]
+                    db.delete_ai_session(*k)
+                return error
         db.copy_ai_grants(self._key[1], thread_id)
         db.add_ai_chat(*k)
-        sessions[k] = s
+        return None
 
     def state(self, idle: int | None) -> str | None:
         '''The state of the session in `/agents`, whose idle timer falls due
@@ -2046,17 +2415,24 @@ class Session:
             if not self._left:
                 return
             self._spend()
-        await self._use(lambda client: self._unattended(client, {'event': 'wake'}))
+            wake = _live('wake', {'event': 'wake'})
+            await self._run_events([wake, *self._take(join=True)], self._serve, made=wake)
 
     async def stop(self):
         '''Interrupts the turn that runs and closes the session, which wakes
         no more until its next turn.'''
         # Cancelling first interrupts an idle compaction or wake that holds the
-        # lock.
-        self._cancel_idle()
-        if self._now is not None and (client := self._client) is not None:
-            async with asyncio.timeout(CONNECT_SECS):
-                await client.interrupt()
+        # lock, which takes its events with it, as the interrupt does.
+        self._halting = True
+        try:
+            if (idle := self._idle) is not None:
+                self._cancel_idle()
+                await asyncio.wait({idle})
+            if self._now is not None and (client := self._client) is not None:
+                async with asyncio.timeout(CONNECT_SECS):
+                    await client.interrupt()
+        finally:
+            self._halting = False
         async with self._lock:
             self._cancel_idle()
             await self._close(compact=False)
@@ -2123,7 +2499,17 @@ class Session:
                         log.info('ai: %s: no wake: no turn left', self._id)
                     return await self._close(compact=True)
                 self._spend()
-                await self._run(lambda client: self._unattended(client, {'event': 'wake'}))
+                wake = _live('wake', {'event': 'wake'})
+                # The events that join the wake after a tool call extend it.
+                events = [wake, *self._take(join=True)]
+                try:
+                    await self._run_events(events, self._run, made=wake)
+                except asyncio.CancelledError:
+                    # Only a stop of inoue leaves the events that the wake
+                    # gave back to the next start.
+                    if len(events) > 1 and not _stopping:
+                        self._serve_soon()
+                    raise
             finally:
                 self._idle = None
             self._arm_idle(time.time() + IDLE_SECS)
@@ -2149,6 +2535,17 @@ class Session:
             await client.disconnect()
 
 
+async def _through(work: Coroutine[object, object, None]):
+    '''Runs `work` to its end in a task of the bot, whose driver gets its
+    error, even when a cancel comes meanwhile, which this raises then.'''
+    task = create_task(work)
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        raise
+
+
 async def _connected(client: ClaudeSDKClient):
     '''Connects `client` in an empty context. The SDK runs each tool call of
     the client in a task that inherits the context of the connection, and the
@@ -2159,6 +2556,19 @@ async def _connected(client: ClaudeSDKClient):
 
 
 sessions: dict[Key, Session] = {}
+# The keys of the stored events that a running turn took, which a session that
+# `/clear` replaced may still run.
+_taken: set[object] = set()
+# The callers that wait for the turns of the stored messages of `USER_ID`, by
+# the first of each message and its album.
+_waiters: dict[Ref, _Waiter] = {}
+# The events in memory that wait for a turn of each session, by its key.
+_pushed: dict[Key, list[_Event]] = {}
+# The lock of each topic, which the session that replaces one after `/clear`
+# shares, so a topic runs one turn at a time while the old one finishes.
+_locks: dict[Key, asyncio.Lock] = {}
+# Whether inoue stops, which keeps the events of the turns that it interrupts.
+_stopping = False
 # The timer of each task whose turn has not started, by its id.
 _timers: dict[int, asyncio.TimerHandle] = {}
 
@@ -2173,18 +2583,36 @@ def _take_channel(channel: int):
     _warn_low(channel_id(channel), left)
 
 
-def _tasks() -> list[Task]:
-    return [
-        Task(*row[:6], None if row[6] is None else Ref(row[6]), Peer.load(row[7]), row[8])
-        for row in db.ai_tasks()
-    ]
+def _tasks(thread_id: int | None = None) -> list[Task]:
+    '''The tasks of the agent of the topic `thread_id`, or of every agent.'''
+    return [Task(*row) for row in db.ai_tasks(thread_id)]
 
 
-def _source(task: Task) -> str:
-    '''The id of the agent that set `task`.'''
-    if (peer := task.peer) is None:
-        return agent_id(task.source)
-    return Remote(task.source, peer.agent).id
+def _due(task: Task) -> _Event:
+    '''The event of `task`, which has fallen due.'''
+
+    async def fields(_: Known) -> Fields:
+        return {
+            'event': 'task',
+            'task': task.fields(),
+            'date': stamp(datetime.fromtimestamp(task.at)),
+        }
+
+    def report(e: Exception) -> str:
+        head = f'Task {task.id}, due {stamp(datetime.fromtimestamp(task.at))}, {_failed(e)}'
+        return f'{head}\n\n{task.note}' if task.note else head
+
+    return _Event(
+        'task',
+        task.at,
+        task.id,
+        fields,
+        stored=_Stored((('task', task.id),), lambda: db.delete_ai_task(task.id, task.thread_id)),
+        ephemeral=task.ephemeral,
+        joins=False,
+        # `USER_ID` set the task, which reaches the chat even without a turn.
+        report=None if task.unattended else report,
+    )
 
 
 def _warn_low(holder: str, left: int):
@@ -2194,29 +2622,26 @@ def _warn_low(holder: str, left: int):
         log.warning('ai: %s: %d unattended turns left', holder, left)
 
 
-def _arm(task: Task, at: float):
+def _arm(task: Task):
     # In an empty context, as in `Session._arm_idle`.
     _timers[task.id] = asyncio.get_running_loop().call_later(
-        max(0, at - time.time()), _fire, task, context=contextvars.Context()
+        max(0, task.at - time.time()), _fire, task, context=contextvars.Context()
     )
 
 
 def _fire(task: Task):
     del _timers[task.id]
-    create_task(_due(task))
+    _poke(task.thread_id)
 
 
-async def _due(task: Task):
-    try:
-        await _load((USER_ID, task.thread_id), guest=False).run(task)
-    except Exception as e:
-        # `USER_ID` set the task, which reaches the chat even without a turn.
-        if not task.unattended:
-            due = stamp(datetime.fromtimestamp(task.at))
-            await _post(task, f'Task {task.id}, due {due}, failed: {type(e).__name__}')
-        db.delete_ai_task(task.id, task.thread_id)
-        raise
-    db.delete_ai_task(task.id, task.thread_id)
+def _poke(thread_id: int):
+    '''Runs the turns of the events that wait for the agent of the topic, which
+    answer no update that the caller handles, as a timer would.'''
+    contextvars.Context().run(create_task, _serve_agent(thread_id))
+
+
+async def _serve_agent(thread_id: int):
+    await _load((USER_ID, thread_id), guest=False).serve()
 
 
 def _ref(m: Message) -> Ref:
@@ -2227,21 +2652,22 @@ def _ref(m: Message) -> Ref:
     return id
 
 
-def _waits(
-    thread_id: int,
-    note: str,
-    source: int,
-    message_id: Ref | None,
-    peer: Peer | None = None,
-    *,
-    unattended: bool,
-):
-    '''Sets a task of the agent of the topic `thread_id` that falls due at once,
-    such as a text or a reaction, which the topic or the bot `source` set.'''
-    at = int(time.time())
-    dumped = None if peer is None else peer.dump()
-    id = db.add_ai_task(thread_id, at, note, unattended, source, message_id, dumped)
-    _arm(Task(id, thread_id, at, note, unattended, source, message_id, peer), at)
+def _deliver(thread_id: int, messages: Sequence[Ref]):
+    '''Passes the recorded `messages` to the agent of the topic, whose next turn
+    takes them.'''
+    db.add_ai_inbox(thread_id, messages)
+    _poke(thread_id)
+
+
+def _react_for(thread_id: int, emoji: str, to: Ref | str, by: int | tuple[int, str] | None):
+    '''Passes the agent of the topic a reaction as `db.add_ai_reaction` takes it.'''
+    db.add_ai_reaction(thread_id, emoji, to, by)
+    _poke(thread_id)
+
+
+def _owners(m: Message) -> bool:
+    '''Whether `USER_ID` wrote the recorded message `m`.'''
+    return author(m) is None and (u := m.from_user) is not None and u.id == USER_ID
 
 
 def handle_reaction(r: MessageReactionUpdated):
@@ -2260,7 +2686,7 @@ def handle_reaction(r: MessageReactionUpdated):
         agent = agent_of(m.chat_id, thread(m))
     emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
     if emoji and _is_agent(agent):
-        _waits(agent, emoji, agent, id, unattended=False)
+        _react_for(agent, emoji, id, None)
 
 
 async def handle_remote(msg: Message, bot_id: int):
@@ -2395,7 +2821,7 @@ async def _tell(msg: Message, by: Remote, args: _TellArgs) -> None:
         message_thread_id=thread_id or None,
         reply_markup=Told(by, msg.message_id, name).markup(),
     )
-    _waits(thread_id, '', by.bot, _ref(m), Peer(by.agent), unattended=True)
+    _deliver(thread_id, [_ref(m)])
 
 
 @_method('react', _ReactArgs)
@@ -2411,14 +2837,14 @@ async def _react_to(msg: Message, by: Remote, args: _ReactArgs) -> None:
             or not (isinstance(writer := author(found[1]), int) and _is_agent(writer))
         ):
             raise ValueError(f'No agent of @{bot.bot.username} wrote this message.')
-        _waits(writer, args['emoji'], by.bot, found[0], Peer(by.agent), unattended=True)
+        _react_for(writer, args['emoji'], found[0], (by.bot, by.agent))
         return
     if (sent := remote.sent(msg)) is None:
         raise ValueError('The call replies to no text of this bot.')
     writer, text = sent
     if (thread_id := thread_of(writer)) is None:
         raise _no_agent(writer)
-    _waits(thread_id, args['emoji'], by.bot, None, Peer(by.agent, text=text), unattended=True)
+    _react_for(thread_id, args['emoji'], text, (by.bot, by.agent))
 
 
 @_method('notify', _NotifyArgs)
@@ -2431,7 +2857,7 @@ async def _notify(msg: Message, by: Remote, args: _NotifyArgs) -> None:
         raise _no_agent(args['agent'])
     event = 'page' if 'page' in args else 'widget'
     wake = remote.Wake(by, msg.message_id)
-    create_task(_load((USER_ID, thread_id), guest=False).woken(event, args['text'], wake))
+    create_task(_load((USER_ID, thread_id), guest=False).notified(event, args['text'], wake))
 
 
 @_method('request', _RequestArgs)
@@ -2468,13 +2894,14 @@ def _notified(agent: Agent, text: str, source: pages.Source | Ref):
     the page or of the widget of the message `source` returned.'''
     if isinstance(agent, Remote):
         return _wake(agent, text, source)
-    s = _load((USER_ID, agent), guest=False)
-    return s.page_turn(text, source) if isinstance(source, pages.Source) else s.notify(source, text)
+    event = 'page' if isinstance(source, pages.Source) else 'widget'
+    return _load((USER_ID, agent), guest=False).notified(event, text, source)
 
 
-async def _wake(agent: Remote, text: str, source: pages.Source | Ref):
+async def _wake(agent: Remote, text: str, source: pages.Source | Ref) -> bool:
     '''Passes `agent` the `notify` text like `_notified`, as the agent of the
-    page or the widget, and runs a turn of that agent when it fails.'''
+    page or the widget, and runs a turn of that agent when it fails. The turn
+    of the other bot leaves no error here.'''
     args: dict[str, object] = {'agent': agent.agent, 'text': text}
     if isinstance(source, pages.Source):
         page = db.ai_page(source.id)
@@ -2489,7 +2916,15 @@ async def _wake(agent: Remote, text: str, source: pages.Source | Ref):
     try:
         await remote.call(agent.bot, 'notify', args, by=agent_id(owner))
     except ValueError as e:
-        _waits(owner, text, agent.bot, None, Peer(agent.agent, error=str(e)), unattended=True)
+        fields: Fields = {
+            'event': 'undelivered',
+            'agent': agent.id,
+            'note': visible(text),
+            'error': str(e),
+        }
+        _load((USER_ID, owner), guest=False).push(_live('undelivered', fields))
+        _poke(owner)
+    return True
 
 
 def _tools(owner: int) -> AbstractAsyncContextManager[str]:
@@ -2508,12 +2943,6 @@ def _is_agent(thread_id: int | None) -> TypeGuard[int]:
 @callback_query(AGENT_KEY)
 async def handle_agent(query: CallbackQuery, *_: str):
     await query.answer()
-
-
-def _post(task: Task, head: str) -> Awaitable[Message]:
-    '''Posts `head` and the note of `task` in its topic.'''
-    text = f'{head}\n\n{task.note}' if task.note else head
-    return bot.send_message(USER_ID, text, message_thread_id=task.thread_id or None)
 
 
 def is_answer(m: Message | None) -> bool:
@@ -2641,21 +3070,23 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     if (gathered := await _gathered(rs, msg, text)) is None:
         return
     rs, msg, text, album = gathered
-    if marked := text.startswith(SHELL_MARKS):
-        text = text[1:].lstrip()
     s = _session(msg, create=True)
     assert s is not None
-    await _ask(rs, msg, s, text, album, marked=marked)
+    if msg.chat_id == USER_ID:
+        await s.receive(rs, msg, album)
+    else:
+        marked = text.startswith(SHELL_MARKS)
+        await _ask(rs, msg, s, text[1:].lstrip() if marked else text, album, marked=marked)
 
 
 async def handle_channel(rs: Responder, msg: Message, text: str, channel: int):
-    '''Asks each member of the channel `channel` of `msg` about it, or only the
-    member whose message it replies to, or none for a reply to an agent of
-    another bot, which asks that agent. Each member answers in its own topic, so
-    the channel gets no status message.'''
+    '''Passes `msg` to each member of the channel `channel` of `msg`, or only
+    to the member whose message it replies to, or to none for a reply to an
+    agent of another bot, which passes it to that agent. Each member answers in
+    its own topic, so the channel gets no status message.'''
     if (gathered := await _gathered(rs, msg, text)) is None:
         return
-    _, msg, text, album = gathered
+    _, msg, _, album = gathered
     _channel_left.pop(channel, None)
     members = db.ai_channel_members(channel)
     match None if (r := reply(msg)) is None else author(r):
@@ -2665,14 +3096,9 @@ async def handle_channel(rs: Responder, msg: Message, text: str, channel: int):
             members = []
         case _:
             pass
-    shown = [_ref(m) for m in (msg, *album)]
-    shell = _allows_shell(msg.chat_id, thread(msg), marked=False)
-    prompt = await _prompt(msg, text, album, shell=None, agent=None)
+    refs = [_ref(m) for m in (msg, *album)]
     for agent in members:
-        s = _load((USER_ID, agent), guest=False)
-        create_task(
-            s.ask({**prompt, 'bot': _me(agent)}, shown, Reply(USER_ID, agent, None), shell=shell)
-        )
+        _deliver(agent, refs)
 
 
 def handle_bot_message(msg: Message, channel: int):
@@ -2681,14 +3107,14 @@ def handle_bot_message(msg: Message, channel: int):
     message of a local agent there, while discussion is on and the channel has
     a turn left.'''
     if (
-        not isinstance(writer := author(msg), Remote)
+        not isinstance(author(msg), Remote)
         or not db.ai_discussion(channel)
         or not _channel_left.get(channel, UNATTENDED_TURNS)
     ):
         return
     _take_channel(channel)
     for agent in db.ai_channel_members(channel):
-        _waits(agent, '', writer.bot, _ref(msg), Peer(writer.agent), unattended=True)
+        _deliver(agent, [_ref(msg)])
 
 
 def _allows_shell(chat_id: int, thread_id: int, *, marked: bool) -> bool:
@@ -2708,22 +3134,42 @@ async def _ask(
     marked: bool,
     ephemeral: bool = False,
 ):
-    '''Answers `msg` with `text` in `s`.'''
+    '''Answers `msg` with `text` in `s` in a turn of its own.'''
     shell = _allows_shell(msg.chat_id, thread(msg), marked=marked)
     agent = agent_of(*key(msg))
     r, status = await _status_reply(rs, msg)
     async with _shows_error(status):
-        with rs.keep_chat_action(ChatAction.TYPING):
-            await s.ask(
-                await _prompt(
-                    msg, text, album, shell=None if agent is not None else shell, agent=agent
-                ),
-                (_ref(m) for m in (msg, *album)),
-                r,
-                shell=shell,
-                ephemeral=ephemeral,
-            )
-    await r.finish()
+        prompt = await _prompt(
+            msg, text, album, shell=None if agent is not None else shell, agent=agent
+        )
+    shown = frozenset(_ref(m) for m in (msg, *album))
+    if (q := cast('Fields | None', prompt.get('reply_to'))) is not None and 'id' in q:
+        shown |= {cast('Ref', q['id'])}
+
+    async def fields(known: Known) -> Fields:
+        return _folded(known, prompt)
+
+    event = _Event(
+        'message',
+        time.time(),
+        0,
+        fields,
+        shown=shown,
+        attended=True,
+        waiter=_Waiter(r, busy=False),
+        ephemeral=ephemeral,
+        shell=shell,
+    )
+    with rs.keep_chat_action(ChatAction.TYPING):
+        await s.ask(event)
+
+
+def _folded(known: Known, prompt: Fields) -> Fields:
+    '''The `prompt` of a message as the context `known` takes it.'''
+    fields = known.trim(prompt)
+    if (r := cast('Fields | None', prompt.get('reply_to'))) is not None:
+        fields['reply_to'] = known.fold(r)
+    return fields
 
 
 async def _status_reply(rs: Responder, msg: Message) -> tuple[Reply, EditHandle]:
@@ -2760,9 +3206,12 @@ def agents() -> list[str]:
 
 async def start():
     await remote.resolve()
-    # A task that fell due while inoue was stopped runs at once.
+    # A task that fell due while inoue was stopped runs at once, and so do the
+    # messages and the reactions that wait.
     for task in _tasks():
-        _arm(task, task.at)
+        _arm(task)
+    for thread_id, _, _ in db.ai_agents_waiting(USER_ID):
+        _poke(thread_id)
     for chat_id, thread_id, at, guest in db.ai_idle_sessions():
         k = (chat_id, thread_id)
         if (s := Session.restore(k, at, guest=guest)) is None:
@@ -2776,10 +3225,14 @@ async def start():
 
 
 async def stop():
+    global _stopping
+    _stopping = True
+    # A task without a timer counts as due, so the timers stay until the turns
+    # that may take them have stopped.
     for timer in _timers.values():
         timer.cancel()
-    _timers.clear()
     await asyncio.gather(*(s.retire(again=True) for s in sessions.values()))
+    _timers.clear()
     if mtproto is not None:
         await mtproto.stop()
     if _pages is not None:
@@ -2846,11 +3299,8 @@ async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
     except ValueError as e:
         return await rs.reply_cached(str(e))
     topic = await bot.create_forum_topic(USER_ID, 'Fork')
-    try:
-        await s.fork(topic.message_thread_id, cwd)
-    except Exception as e:
-        await rs.reply_cached(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
-        raise
+    if (e := await s.fork(topic.message_thread_id, cwd)) is not None:
+        return await rs.reply_cached(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
     await rs.reply_cached('Forked the session into a new topic.')
 
 
@@ -2900,25 +3350,50 @@ def _code(v: object) -> str:
     return f'<code>{v}</code>'
 
 
-def _task_line(task: Task) -> str:
-    if task.reaction:
-        line = 'Reaction' if task.message_id is None else f'Reaction to {_code(task.message_id)}'
-        if task.source != task.thread_id:
-            line += f' from agent {_code(_source(task))}'
-    elif task.message_id is not None:
-        line = f'Text {_code(task.message_id)} from agent {_code(_source(task))}'
-    elif task.source == task.thread_id:
-        line = f'Task {_code(task.id)} at {_clock(task.at)}'
-        # A task whose turn runs has no timer.
-        if task.id not in _timers:
-            line += ', running'
-    else:
-        line = f'Undelivered notify for agent {_code(_source(task))}'
-    if task.unattended:
-        line += ', unattended'
-    if task.note:
-        line += f': {html.escape(shorten(task.note, NOTE_CHARS))}'
-    return line
+def _waiting_lines(thread_id: int) -> list[str]:
+    '''The lines of `/agents` of the tasks, the messages and the reactions that
+    wait for the agent of the topic, which no turn took.'''
+    lines: list[str] = []
+    for t in _tasks(thread_id):
+        if ('task', t.id) in _taken:
+            continue
+        line = f'Task {_code(t.id)} at {_clock(t.at)}'
+        # A task whose turn waits has no timer.
+        if t.id not in _timers:
+            line += ', due'
+        if t.unattended:
+            line += ', unattended'
+        if t.note:
+            line += f': {html.escape(shorten(t.note, NOTE_CHARS))}'
+        lines.append(line)
+    for id, _ in db.ai_inbox(thread_id):
+        if ('inbox', thread_id, id) in _taken:
+            continue
+        line = f'Message {_code(id)}'
+        # The rows of a message go with its record.
+        match author(cast('Message', recorded(Ref(id)))):
+            case int(agent):
+                line += f' from agent {_code(html.escape(agent_id(agent)))}'
+            case Told(by=far) | (Remote() as far):
+                line += f' from agent {_code(html.escape(far.id))}'
+            case None:
+                pass
+        lines.append(line)
+    for id, _, emoji, to, by in db.ai_reactions(thread_id):
+        if ('reaction', id) in _taken:
+            continue
+        line = f'Reaction {html.escape(emoji)} to ' + (
+            _code(to) if isinstance(to, int) else 'a text'
+        )
+        match by:
+            case int():
+                line += f' from agent {_code(html.escape(agent_id(by)))}'
+            case (bot_id, agent):
+                line += f' from agent {_code(html.escape(Remote(bot_id, agent).id))}'
+            case None:
+                pass
+        lines.append(line)
+    return lines
 
 
 def _button(text: str, style: str, data: str) -> str:
@@ -2927,17 +3402,15 @@ def _button(text: str, style: str, data: str) -> str:
 
 async def _listing() -> str:
     '''The body of `/agents` as the HTML of a rich message, which lists each open
-    session and each agent that has a task, with a button that stops each open
-    session, one that wakes each agent that has a turn left and runs none, and
-    one that shows the list again, under the time of the list.'''
+    session and each agent that has a task, a message or a reaction waiting,
+    with a button that stops each open session, one that wakes each agent that
+    has a turn left and runs none, and one that shows the list again, under the
+    time of the list.'''
     loaded = dict(sessions)
     sizes = await asyncio.gather(*(asyncio.gather(s.context(), s.fixed()) for s in loaded.values()))
     context = dict(zip(loaded, sizes, strict=True))
     idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
-    tasks: dict[int, list[Task]] = {}
-    for t in _tasks():
-        tasks.setdefault(t.thread_id, []).append(t)
-    waiting = {(USER_ID, t): (sid, cwd) for t, sid, cwd in db.ai_agents_with_tasks(USER_ID)}
+    waiting = {(USER_ID, t): (sid, cwd) for t, sid, cwd in db.ai_agents_waiting(USER_ID)}
     blocks: list[str] = []
     for k in dict.fromkeys((*sessions, *waiting)):
         chat_id, thread_id = k
@@ -2966,7 +3439,7 @@ async def _listing() -> str:
             _code(html.escape(tilde(cwd))),
         ]
         if chat_id == USER_ID:
-            lines += (f'• {_task_line(t)}' for t in tasks.get(thread_id, ()))
+            lines += (f'• {line}' for line in _waiting_lines(thread_id))
         block = f'<h4>{head}</h4><p>{"<br>".join(lines)}</p>'
         buttons: list[str] = []
         if s is not None and state is not None:
@@ -3071,6 +3544,10 @@ async def _remove(
         except ValueError as e:
             return await rs.reply_cached(str(e))
     db.delete_messages({id for id, _ in gone} | {_ref(msg)})
+    # A removed message of `USER_ID` that waited for a turn gets none.
+    for id, _ in gone:
+        if (waiter := _waiters.pop(id, None)) is not None:
+            await waiter.settle(None)
     await msg.set_reaction(ReactionEmoji.RED_HEART)
 
 

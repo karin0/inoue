@@ -15,23 +15,30 @@ message of `USER_ID`, while a text of another agent leaves the turn as it was.
 ## Prompts
 
 Each prompt is a JSON object that describes the message and the context around
-it, since a guest message carries no other context. Every name and text that
+it, since a guest message carries no other context. The prompt of a turn that
+takes several events describes the first at its top level and lists the
+others in `joined`, as the events that join a running turn, so that every turn
+has one form, and the usual turn, which takes one event, stays as small as it
+can. Every name and text that
 people wrote stays inside a JSON string, and a `role` field marks the bot and
 `USER_ID` by their sender ids, so no text or display name can forge a message or
 a role. A forwarded message gives the text of its original author as
-`forwarded_text`, since the system prompt takes only the `text` of the turn's
-message as an instruction of `USER_ID`.
+`forwarded_text`, since the system prompt takes only the `text` of a message of
+`USER_ID` as an instruction.
 
 Every prompt, also of a turn without a message, lists the messages of the chat
 that the session has not seen, those after the latest message that a successful
-turn of the session saw, which the `AiSession` table records. A turn sees the
-messages up to the one that it answers, or every recorded message when it answers
-none, and those that join it. The chat tools read the chat only up to there,
-which leaves out the status message and the replies of the turn, and the next
-turn lists the messages that arrived meanwhile. A turn without a message leaves
-out the messages that wait for it to end, since each of them joins it or starts
-a turn of its own. Claude writes an answer without learning the ids of its
-messages, so the next prompt lists them in `sent`.
+turn of the session saw, which the `AiSession` table records. A turn of an
+agent sees every message that the record holds when it starts, so it sees what
+the agents of its channels wrote before it, and an event that joins it shows it
+the messages that arrived until then. A session of another chat sees the
+messages up to the one that it answers. The chat tools read the chat only up to
+there, which leaves out the replies of the turn, and the next turn lists the
+messages that arrived meanwhile. `missed` leaves out the messages that wait for a
+turn of the session, since each of them comes to Claude in a later turn or joins
+this one, and the status messages of the turns. Claude writes an answer
+without learning the ids of its messages, so the next prompt lists them in
+`sent`.
 
 A message that the session's context already holds appears again as only its
 id, while a message whose text, media or widget has changed since appears in full.

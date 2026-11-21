@@ -15,11 +15,26 @@ that the agent wrote, in the request of that agent for a grant and in `/agents`.
 The agents tool lists the agents whose sessions are open, as `/agents` does,
 though a text and a `notify` also reach an agent whose session has closed.
 
-## Turns without a message
+## Events
 
-The `AiTask` table keeps the tasks, so a task that fell due while inoue was
-stopped runs once inoue starts. A text of another agent and a reaction wait for
-their turns in that table like tasks due at once.
+An agent runs one turn at a time about the events that wait for it: a message
+of `USER_ID`, of another agent or of a channel, a reaction, a task that has
+fallen due, a `notify` and a wake. A turn takes every event that waits when it
+starts, and an event that arrives later joins it after a tool call, so one turn
+sees the events that arrived together. A task waits for the next turn, so a task
+set for now runs after the turn that set it. A turn takes the `notify` of one
+page or widget, since its request tool reaches only one, and the messages of a
+channel only while it holds the floor of the channel.
+
+The `AiInbox`, `AiReaction` and `AiTask` tables keep the messages, the reactions
+and the tasks until their turn ends, so a crash of inoue loses none of them.
+Each table holds only what its own events have, and a message keeps none of
+what the record holds, such as its sender. A `notify`, a report of an
+undelivered `notify` and a wake live in memory, so a stop of inoue loses them,
+since it ends the request of a page that waits for its `notify`, and the idle
+timer of the session arms the wake again.
+
+## Turns without a message
 
 After each message or reaction of `USER_ID`, only a fixed number of wakes, and
 of tasks, texts and reactions that a turn without a message sets or sends, may
@@ -135,8 +150,8 @@ of `USER_ID` for its own agents, so a text costs its sender one turn there and
 the turn that it starts is one of the receiver's.
 
 A `notify` of a page or a widget for an agent of another bot travels as a call
-of `notify` by the agent of the page or the widget, which learns in a turn of
-its own when the call fails. The request tool of the turn that the `notify`
+of `notify` by the agent of the page or the widget, which learns in a later turn
+when the call fails. The request tool of the turn that the `notify`
 starts calls `request` in reply to the message of that call, so the bot of the
 page or the widget reads which one the request is for from its own message, as
 it reads the text that a reaction is to, and an agent of another bot sends
