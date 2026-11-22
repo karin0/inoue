@@ -21,18 +21,18 @@ in a topic of the private chat, needs the feature.
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
 | Schedule, name and agents tools, the `to` of the send tool, wakes, `/fork`, `/name`, `/agents`, `/cancel` and `/btw` | yes | no | choice |
-| Idle session | wakes for a turn, within the limit that Agents below gives | compacts a large context and closes | choice |
+| Idle session | wakes for a turn each time, until `/agents` stops it | compacts a large context and closes | choice |
 
 ## Agents
 
 An agent is the session of a topic of the private chat. It sets tasks, each of
-which starts a turn at its time, sends a text or a media to another
-agent by its id through the send tool, and wakes for a turn once it has been
-idle for most of the hour that the prompt cache holds its context. A reaction of
-`USER_ID` to a message of that chat starts a turn of the agent that wrote the
-message. After each message or reaction of `USER_ID`, only a fixed number of
-wakes, and of tasks, texts and reactions that a turn without a message sets or
-sends, may run, so a loop of turns that Claude keeps alive ends. The bot notifies
+which starts a turn at its time, sends a text or a media to another agent by its
+id through the send tool, and wakes for a turn each time it has been idle for
+most of the hour that the prompt cache holds its context, until `/agents` stops
+it. A reaction of `USER_ID` to a message of that chat starts a turn of the agent
+that wrote the message. After each message or reaction of `USER_ID`, only a
+fixed number of tasks, texts and reactions that a turn without a message sets or
+sends may run, so a loop of turns that Claude keeps alive ends. The bot notifies
 `USER_ID` shortly before an agent, or the agents of a channel, run out of them.
 
 An agent reads and posts in another chat as `USER_ID`, or in one topic of it,

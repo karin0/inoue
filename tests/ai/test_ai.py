@@ -457,8 +457,6 @@ async def test_an_idle_session_compacts_a_large_context_and_resumes_later(
     assert compactions(caplog) == [
         f'ai: sid: compacted (idle): {tokens} tokens of context -> {tokens // 2} tokens of messages'
     ]
-    # Only a session of the private chat wakes.
-    assert not [r for r in caplog.records if 'no wake' in r.getMessage()]
 
     await ask('b')
     assert clients[1].options.resume == stored_session()
@@ -2199,7 +2197,7 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
     )
 
 
-async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
+async def test_a_private_session_without_a_turn_left_still_wakes(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
@@ -2207,11 +2205,12 @@ async def test_a_private_session_without_a_turn_left_closes_at_its_idle_time(
     await handle_ai(rs, msg, 'a')
     [(_, _, at, _)] = db.ai_idle_sessions()
     text = await listing()
-    assert f'<p>closes at {clock(at)} · 0 turns left · 89k tokens, 7k fixed<br>' in text
-    assert text.endswith(f'{stop_button(USER_ID, 3)}</tg-button-row>{REFRESH}')
-    # A wake of the idle timer may have taken the last turn after the list.
-    await ai.sessions[USER_ID, 3].wake()
-    assert clients[0].texts == ['a']
+    assert f'<p>wakes at {clock(at)} · 0 turns left · 89k tokens, 7k fixed<br>' in text
+    assert wake_button(3) in text
+    query, _ = await wake(3)
+    assert clients[0].texts == ['a', 'wake']
+    assert [o['turns_left'] for o in unattended(clients[0])] == [0]
+    query.answer.assert_awaited_once_with()
 
 
 async def test_the_list_shows_when_a_large_session_compacts(monkeypatch: pytest.MonkeyPatch):
@@ -2250,11 +2249,12 @@ async def test_the_wake_button_runs_a_wake_of_its_agent_at_once(
     query, handle = await wake(3)
     [client] = clients
     assert client.texts == ['a', 'wake']
-    assert [o['turns_left'] for o in unattended(client)] == [ai.UNATTENDED_TURNS - 1]
+    # A wake takes no turn, and many turns left stay out of its prompt.
+    assert [o.get('turns_left') for o in unattended(client)] == [None]
     assert posts.call_args.args == (USER_ID, 'answer to wake')
     query.answer.assert_awaited_once_with()
     [call] = handle.edit_rich.await_args_list
-    assert f'{ai.UNATTENDED_TURNS - 1} turns left' in call.args[0]
+    assert f'{ai.UNATTENDED_TURNS} turns left' in call.args[0]
     assert call.kwargs == {'html': True}
 
 
@@ -2263,17 +2263,6 @@ async def test_the_wake_button_loads_a_closed_agent(clients: list[FakeClient], p
     await wake(9)
     [client] = clients
     assert client.texts == ['wake']
-
-
-async def test_the_wake_button_takes_a_turn_that_is_left(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
-):
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
-    await handle_ai(*owner_chat('a', 3), 'a')
-    query, handle = await wake(3)
-    assert clients[0].texts == ['a']
-    query.answer.assert_awaited_once_with('No turn without a message of yours is left.')
-    handle.edit_rich.assert_not_awaited()
 
 
 async def stop(chat_id: int, thread_id: int) -> tuple[MagicMock, MagicMock]:
@@ -2629,13 +2618,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     copy = clients[1]
     assert (copy.options.resume, copy.options.fork_session) == (sid, True)
     assert (copy.options.session_id, copy.options.cwd) == (fork[0], ai.CWD)
-    assert unattended(copy) == [
-        {
-            'event': 'wake',
-            'date': unattended(copy)[0]['date'],
-            'turns_left': ai.UNATTENDED_TURNS,
-        }
-    ]
+    assert unattended(copy) == [{'event': 'wake', 'date': unattended(copy)[0]['date']}]
     assert copy.texts == ['wake', 'b']
     assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
         ('answer to wake', 9)
@@ -3311,6 +3294,28 @@ def lows(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
+@pytest.fixture
+def told_turns(monkeypatch: pytest.MonkeyPatch):
+    '''Makes every turn without a message tell its turns left.'''
+    monkeypatch.setattr(ai, 'LOW_TURNS', ai.UNATTENDED_TURNS)
+
+
+def wakes(monkeypatch: pytest.MonkeyPatch, times: int):
+    '''Lets the idle timer of each session fall due at once for `times`
+    periods, after which it falls due no more in the test, since a private
+    session wakes until it stops.'''
+    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    expire = ai.Session._expire
+    due: dict[ai.Session, int] = {}
+
+    async def limited(self: ai.Session, at: float):
+        if (n := due.get(self, 0)) < times:
+            due[self] = n + 1
+            await expire(self, at)
+
+    monkeypatch.setattr(ai.Session, '_expire', limited)
+
+
 def unattended(client: FakeClient) -> list[dict[str, object]]:
     '''The prompts of the turns without a message.'''
     return [o for p in client.prompts if p[0] == '{' and 'event' in (o := json.loads(p))]
@@ -3321,8 +3326,7 @@ async def test_every_prompt_and_the_messages_that_join_a_turn_tell_the_ids_of_th
 ):
     told = Known({}, {}, {}, None, told=(8, 9))
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=told))
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    wakes(monkeypatch, 1)
     FakeClient.gate.clear()
     _, first = waiting('a', 1)
     await spin()
@@ -3339,33 +3343,27 @@ async def test_every_prompt_and_the_messages_that_join_a_turn_tell_the_ids_of_th
     assert [o['sent'] for o in unattended(client)] == [[8, 9]]
 
 
-async def test_an_idle_private_session_wakes_until_no_turn_is_left(
+@pytest.mark.parametrize(
+    ('left', 'told'), [(0, 0), (ai.LOW_TURNS, ai.LOW_TURNS), (ai.LOW_TURNS + 1, None)]
+)
+async def test_an_idle_private_session_wakes_whatever_turns_are_left(
     monkeypatch: pytest.MonkeyPatch,
     clients: list[FakeClient],
     posts: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
+    left: int,
+    told: int | None,
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
-    monkeypatch.setattr(ai, 'LOW_TURNS', 1)
+    wakes(monkeypatch, 3)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', left)
     monkeypatch.setattr(FakeClient, 'tokens', ai.COMPACT_TOKENS + 1)
     rs = await owner('a')
     await settle()
-    client, fork = clients
-    assert client.texts == ['a', 'wake', 'wake', '/compact']
-    assert [(o['event'], o['turns_left']) for o in unattended(client)] == [('wake', 1), ('wake', 0)]
-    assert [r.getMessage() for r in caplog.records if 'no wake' in r.getMessage()] == [
-        f'ai: {client.options.session_id}: no wake: no turn left'
-    ]
-    assert lows(caplog) == [f'ai: {ai.agent_id(0)}: 1 unattended turns left']
-    # The turn before the compaction takes no turn without a message.
-    assert [(o['event'], o['turns_left']) for o in unattended(fork)] == [('pre-compact', 0)]
-    assert client.disconnected
-    assert [c.args for c in posts.call_args_list] == [
-        (USER_ID, 'answer to wake'),
-        (USER_ID, 'answer to wake'),
-        (USER_ID, 'answer to pre-compact'),
-    ]
+    [client] = clients
+    assert client.texts == ['a', 'wake', 'wake', 'wake']
+    # A wake takes no turn, and its prompt tells the turns left only when few are.
+    assert [o.get('turns_left') for o in unattended(client)] == [told] * 3
+    assert not client.disconnected
+    assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to wake')] * 3
     assert posts.call_args.kwargs == {'message_thread_id': None, 'reply_parameters': None}
     # A wake sends no status message.
     assert rs.output == ['…', 'answer to a']
@@ -3375,8 +3373,7 @@ async def test_an_idle_private_session_wakes_until_no_turn_is_left(
 async def test_a_timer_runs_its_turn_outside_the_update_that_set_it(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    wakes(monkeypatch, 1)
     updates: dict[str, Context | None] = {}
 
     async def hook(text: str):
@@ -3476,10 +3473,9 @@ async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     assert fork.options.env['DISABLE_AUTO_COMPACT'] == '1'
     assert fork.options.extra_args == client.options.extra_args
     assert fork.disconnected
-    assert [
-        (o['event'], o['turns_left'], o.get('instructions'), o['ephemeral'])
-        for o in unattended(fork)
-    ] == [('pre-compact', ai.UNATTENDED_TURNS, (instructions or '').strip() or None, True)]
+    assert [(o['event'], o.get('instructions'), o['ephemeral']) for o in unattended(fork)] == [
+        ('pre-compact', (instructions or '').strip() or None, True)
+    ]
     assert [c.args for c in posts.call_args_list] == [(USER_ID, 'answer to pre-compact')]
     # The turn that compacted runs as its own turn again after the copy.
     assert turns == [('a', True), ('pre-compact', False), ('full', True)]
@@ -3636,14 +3632,11 @@ async def test_a_restart_wakes_an_idle_private_session_at_its_time(
     sid = clients[0].options.session_id
     assert sid is not None
     transcript(tmp_path, ai.workdir(USER_ID), sid, ('user', 'a'))
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    wakes(monkeypatch, 1)
     await restart(monkeypatch, ahead=1)
     await settle()
     assert [c.texts for c in clients] == [['a'], ['wake']]
     assert clients[1].options.resume == clients[0].options.session_id
-    assert all(c.disconnected for c in clients)
-    assert not db.ai_idle_sessions()
 
 
 async def start_again(monkeypatch: pytest.MonkeyPatch):
@@ -3673,9 +3666,7 @@ async def test_a_drain_waits_for_the_running_turn_and_leaves_a_later_message_to_
     assert [c.texts for c in clients] == [['think']]
     assert rs.handle.edits[-1][0] == '(answered once inoue starts again)'
     assert len(db.ai_inbox(0)) == 1
-    # The session closes once its turn ends.
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 0)
+    wakes(monkeypatch, 0)
     await start_again(monkeypatch)
     await settle()
     assert clients[-1].texts == ['b']
@@ -3697,7 +3688,6 @@ async def test_a_wake_that_falls_due_in_a_drain_runs_once_inoue_starts(
     sid = clients[0].options.session_id
     assert sid is not None
     transcript(tmp_path, ai.workdir(USER_ID), sid, ('user', 'a'))
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     await ai.drain()
     s = ai.sessions[(USER_ID, 0)]
     s._cancel_idle()
@@ -3705,7 +3695,7 @@ async def test_a_wake_that_falls_due_in_a_drain_runs_once_inoue_starts(
     await spin()
     assert s._idle is None
     assert [c.texts for c in clients] == [['a']]
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    wakes(monkeypatch, 1)
     await start_again(monkeypatch)
     await settle()
     assert [c.texts for c in clients] == [['a'], ['wake']]
@@ -3801,12 +3791,10 @@ async def test_a_restart_wakes_at_once_a_session_whose_idle_timer_passed_while_i
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
 ):
     await owner('a')
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    wakes(monkeypatch, 1)
     await restart(monkeypatch, ahead=-1)
     await settle()
     assert [c.texts for c in clients] == [['a'], ['wake']]
-    assert not db.ai_idle_sessions()
 
 
 @pytest.mark.parametrize(('private', 'text'), [(True, 'wake'), (False, '/compact')])
@@ -3878,19 +3866,6 @@ async def test_a_restart_keeps_an_idle_session_whose_tools_or_system_prompt_chan
     await ai.stop()
 
 
-async def test_a_message_of_the_owner_restores_the_turns_without_a_message(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
-):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
-    await owner('a')
-    await settle()
-    await owner('b')
-    await settle()
-    assert [c.texts for c in clients] == [['a', 'wake'], ['b', 'wake']]
-    assert all(c.disconnected for c in clients)
-
-
 @pytest.mark.parametrize(
     ('status', 'utilization', 'low'),
     [
@@ -3908,8 +3883,7 @@ async def test_a_wake_carries_the_quota_while_it_is_low(
     utilization: float,
     low: bool,
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
+    wakes(monkeypatch, 1)
     now = time.time()
     windows = {
         'five_hour': {'utilization': utilization, 'resetsAt': now + 5 * 3600},
@@ -4098,8 +4072,8 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     posts: AsyncMock,
     schedule: Callable[[dict], Awaitable[dict]],
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     results: list[dict] = []
 
     async def hook(text: str):
@@ -4119,6 +4093,7 @@ async def test_a_task_set_without_a_message_takes_a_turn(
     ]
 
 
+@pytest.mark.usefixtures('told_turns')
 async def test_a_text_sent_to_another_agent_goes_to_its_topic_and_runs_a_turn_there(
     monkeypatch: pytest.MonkeyPatch,
     clients: list[FakeClient],
@@ -4230,8 +4205,8 @@ async def test_send_to_refuses_an_unknown_agent_and_its_own_and_takes_no_turn_th
     schedule: Callable[[dict], Awaitable[dict]],
     send: Callable[[dict], Awaitable[dict]],
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', None)
     results: list[dict] = []
 
@@ -4266,8 +4241,8 @@ async def test_a_text_sent_to_an_agent_without_a_message_takes_a_turn(
     schedule: Callable[[dict], Awaitable[dict]],
     send: Callable[[dict], Awaitable[dict]],
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
     results: list[dict] = []
 
@@ -4287,6 +4262,7 @@ async def test_a_text_sent_to_an_agent_without_a_message_takes_a_turn(
     ]
 
 
+@pytest.mark.usefixtures('told_turns')
 async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
     clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
 ):
@@ -5020,6 +4996,7 @@ def reacts(
     return reacts
 
 
+@pytest.mark.usefixtures('told_turns')
 @pytest.mark.usefixtures('agents')
 async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_agent(
     monkeypatch: pytest.MonkeyPatch,
@@ -5059,6 +5036,7 @@ async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_a
     assert queued() == []
 
 
+@pytest.mark.usefixtures('told_turns')
 async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     monkeypatch: pytest.MonkeyPatch,
     clients: list[FakeClient],
@@ -5322,6 +5300,7 @@ async def test_a_notify_of_a_widget_for_another_agent_runs_a_turn_in_the_topic_o
     assert answered.kwargs.get('reply_parameters') is None
 
 
+@pytest.mark.usefixtures('told_turns')
 @pytest.mark.parametrize('wait', [False, True])
 async def test_a_request_of_a_page_runs_a_turn_of_the_topic_that_published_it(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock, wait: bool
@@ -5353,8 +5332,8 @@ async def test_a_reaction_of_an_agent_without_a_message_takes_a_turn(
     posts: AsyncMock,
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]],
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     monkeypatch.setattr(ai.bot, 'set_message_reaction', set_reaction := AsyncMock())
     errors: list[str] = []
 
@@ -5544,8 +5523,8 @@ async def test_a_text_sent_to_an_agent_of_another_bot_without_a_message_takes_a_
     answered: dict[str, dict[str, object]],
     send: Callable[[dict], Awaitable[dict]],
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     told: list[dict] = []
 
     async def hook(text: str):
@@ -5567,6 +5546,7 @@ async def test_a_text_sent_to_an_agent_of_another_bot_without_a_message_takes_a_
     assert len(calls(posts)) == 2
 
 
+@pytest.mark.usefixtures('told_turns')
 @pytest.mark.usefixtures('other_bot')
 @pytest.mark.parametrize(('given', 'name'), [('Far', 'Far'), (None, 'Other')])
 async def test_a_text_of_an_agent_of_another_bot_runs_a_turn_as_a_message_of_that_agent(
@@ -5776,8 +5756,8 @@ async def test_a_reaction_to_a_text_of_an_agent_of_another_bot_goes_to_that_bot(
     answered: dict[str, dict[str, object]],
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]],
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
     monkeypatch.setattr(ai.bot, 'set_message_reaction', set_reaction := AsyncMock())
     # The record numbers the text 54 after the messages of `agents`.
     record(told_by_other(54, 3, 'Far'))
@@ -5822,6 +5802,7 @@ async def test_a_reaction_of_the_owner_to_a_text_of_another_bot_reaches_the_agen
 SENT: dict[str, object] = remote_call('tell', {'agent': 'far', 'text': 'hello'}, 'topic-3', 't1')
 
 
+@pytest.mark.usefixtures('told_turns')
 @pytest.mark.usefixtures('agents', 'other_bot')
 async def test_each_reaction_of_an_agent_of_another_bot_runs_a_turn_of_the_agent_that_it_is_to(
     clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
@@ -5917,6 +5898,7 @@ async def test_a_notify_for_an_agent_of_another_bot_calls_the_notify_of_that_bot
     assert queued() == []
 
 
+@pytest.mark.usefixtures('told_turns')
 @pytest.mark.usefixtures('agents', 'other_bot')
 async def test_a_notify_that_fails_to_reach_another_bot_runs_a_turn_of_the_agent_of_its_widget(
     monkeypatch: pytest.MonkeyPatch,
@@ -5944,6 +5926,7 @@ async def test_a_notify_that_fails_to_reach_another_bot_runs_a_turn_of_the_agent
 @pytest.mark.parametrize(
     ('target', 'event'), [({'page': 'shared'}, 'page'), ({'widget': 80}, 'widget')]
 )
+@pytest.mark.usefixtures('told_turns')
 async def test_a_notify_of_another_bot_runs_a_turn_whose_requests_go_to_that_bot(
     monkeypatch: pytest.MonkeyPatch,
     clients: list[FakeClient],
@@ -6502,8 +6485,8 @@ async def test_a_text_of_another_agent_joins_the_running_turn_and_leaves_it_unat
     assert (joined['message']['id'], joined['message']['note']) == (1, 'hi')
     assert 'turns_left' not in joined
     assert attended == [False]
-    # The wake took a turn, and the text none.
-    assert session.left == 4
+    # Neither the wake nor the text takes a turn.
+    assert session.left == 5
     assert cast('tuple', db.get_ai_session(USER_ID, 3))[2] == 1
 
 
@@ -6759,7 +6742,7 @@ async def test_a_reaction_to_an_agent_of_another_bot_in_a_channel_goes_to_that_b
     answered: dict[str, dict[str, object]],
     reacts: dict[int, Callable[[int | None, str | None], Awaitable[None]]],
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
+    wakes(monkeypatch, 0)
     monkeypatch.setattr(ai.bot, 'set_message_reaction', set_reaction := AsyncMock())
     # The record numbers the message as 1.
     record(far_message(30, 'hi'))
@@ -7065,8 +7048,7 @@ async def test_an_idle_wake_that_clear_or_a_stop_cancels_gives_its_events_back(
     fired: list[asyncio.Task],
     stopping: bool,
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 2)
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
     await ask_in(3, 'a', 10)
     FakeClient.gate.clear()
@@ -7092,8 +7074,7 @@ async def test_an_idle_wake_that_clear_or_a_stop_cancels_gives_its_events_back(
 async def test_clear_during_an_idle_wake_that_took_nothing_leaves_no_session(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], fired: list[asyncio.Task]
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 2)
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
     await ask_in(3, 'a', 10)
     FakeClient.gate.clear()
@@ -7111,8 +7092,7 @@ async def test_clear_during_an_idle_wake_that_took_nothing_leaves_no_session(
 async def test_the_stop_of_agents_ends_an_idle_wake_with_the_events_that_it_took(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 2)
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
     await ask_in(3, 'a', 10)
     session = ai.sessions[USER_ID, 3]
@@ -7385,8 +7365,7 @@ async def test_a_fork_that_fails_leaves_the_session_that_replaced_it_in_its_topi
 async def test_a_stop_waits_for_a_turn_that_ends_to_forget_its_events(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 2)
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
     entered = asyncio.Event()
     shown = asyncio.Event()
@@ -7435,8 +7414,7 @@ async def test_the_stop_of_agents_ends_a_turn_in_a_copy_of_the_session(
 async def test_a_turn_after_one_that_the_stop_of_agents_ended_runs_on_a_new_client(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, 'IDLE_SECS', 0)
-    monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
+    wakes(monkeypatch, 2)
     monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
     monkeypatch.setattr(ai.bot, 'set_message_reaction', AsyncMock())
     await ask_in(3, 'a', 10)

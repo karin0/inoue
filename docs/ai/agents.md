@@ -37,22 +37,25 @@ timer of the session arms the wake again.
 
 ## Turns without a message
 
-After each message or reaction of `USER_ID`, only a fixed number of wakes, and
-of tasks, texts and reactions that a turn without a message sets or sends, may
-run, so a loop of turns that Claude keeps alive ends. Each of them counts once
-it is set. The count and the wakes live in memory, and inoue restarts the count
-when it starts. A task that a turn about a message
-of `USER_ID` sets carries the intent of `USER_ID`, so it counts against no
-limit, and when its turn fails, the bot reports the failure to the chat with its
-note. A text of another agent may join a running turn of its receiver, which
-keeps counting as before, so that agents that answer each other in running
-turns still use up the count.
+After each message or reaction of `USER_ID`, only a fixed number of tasks, texts
+and reactions that a turn without a message sets or sends may run, so a loop of
+turns that Claude keeps alive ends. Each of them counts once it is set. A wake
+counts against no limit, since it starts no turn besides its own, so an agent
+keeps waking without a turn left until `/agents` stops it. The count and the
+wakes live in memory, and inoue restarts the count when it starts. A task that a
+turn about a message of `USER_ID` sets carries the intent of `USER_ID`, so it
+counts against no limit, and when its turn fails, the bot reports the failure to
+the chat with its note. A text of another agent may join a running turn of its
+receiver, which keeps counting as before, so that agents that answer each other
+in running turns still use up the count.
 
-A turn without a message also tells Claude the quota while a quota window has
-less left than a reserve for the turns about messages of `USER_ID`, which
-shrinks with the time until the window resets, so a window about to reset can be
-used up. inoue leaves to Claude how much such a turn does, since a wake that
-keeps the prompt cache costs less than writing the context into the cache again.
+A turn without a message tells Claude the count only while few are left, since
+an agent that wakes all day would read the same count in every wake. It also
+tells Claude the quota while a quota window has less left than a reserve for the
+turns about messages of `USER_ID`, which shrinks with the time until the window
+resets, so a window about to reset can be used up. inoue leaves to Claude how
+much such a turn does, since a wake that keeps the prompt cache costs less than
+writing the context into the cache again.
 
 ## Texts between agents
 

@@ -197,12 +197,12 @@ NOTE_CHARS = 40
 # sent again.
 SEND_BACKOFF_SECS = (1, 4)
 COMPACT_TOKENS = 150_000
-# The turns without a message of `USER_ID` that may run after each of its
-# messages in its private chat with the bot.
+# The turns that the turns without a message of `USER_ID` may start after each
+# of its messages in its private chat with the bot.
 UNATTENDED_TURNS = 25
-# The turns left at which the log warns of the turns of a session or a channel
-# running out.
-LOW_TURNS = 5
+# The most turns left that the prompt of a turn without a message tells, and
+# the turns left at which the log warns of them running out.
+LOW_TURNS = 10
 TURN_SECS = 30 * 60
 CONNECT_SECS = 60
 STATUS_SECS = 3
@@ -294,7 +294,7 @@ with `{MARKDOWN}` turns the message into a rich message, which Telegram shows fo
 cuts after about {RICH_BYTES} bytes. {_DIALECT} A rich message cannot carry a media, so a \
 text that starts with `{MARKDOWN}` after a media appears as plain text.'''
 
-_UNATTENDED = '''An unattended turn comes without a message of the owner, with the `message` \
+_UNATTENDED = f'''An unattended turn comes without a message of the owner, with the `message` \
 of another agent or with one of these as its `event`:
 - `wake`: no turn has run for a while.
 - `reaction`: the owner, or the agent whose id is `agent`, reacted with the emoji of \
@@ -314,12 +314,14 @@ whose `ephemeral` is true, such as a `pre-compact` turn, will not be persisted i
 context after the turn. The compaction that follows a `pre-compact` turn writes \
 the summary, and the turn's `instructions` are the `PRE-COMPACT.md` of your working \
 directory, when it exists. Each compaction saves its summary in `compactions/` of your \
-working directory. \
+working directory.
+
+A turn carries `turns_left` when few are left of the {UNATTENDED_TURNS} \
+unattended turns that may start before the owner acts again, and `quota` \
+when the subscription that pays for your turns is running low.
+
 A `wake` with `cwd` moves your working directory there, where your shell commands start \
-from then on. \
-`turns_left` counts the unattended turns that may still run before the owner \
-writes or reacts again. Such a turn also carries `quota` while the \
-subscription that pays for your turns has little quota left.'''
+from then on.'''
 
 _PRIVATE = f'''You answer the owner in your private chat through a Telegram bot.
 
@@ -1475,7 +1477,7 @@ class Session:
     resuming one session fork its transcript silently.
 
     The session of the private chat of `USER_ID` with the bot also runs turns
-    without a message: a wake when it idles, while `UNATTENDED_TURNS` allows,
+    without a message: a wake each time it idles until `/agents` stops it,
     each task that the schedule tool set, and a turn in a copy of
     the session before each compaction, which writes what the context should
     keep.'''
@@ -1866,8 +1868,10 @@ class Session:
 
     def _limits(self, call: _Call) -> Fields:
         '''The fields of the prompt of `call`, which runs without a message of
-        `USER_ID`, that tell the turns and the quota left.'''
-        fields: Fields = {'turns_left': self._left_of(call)}
+        `USER_ID`, that tell the turns and the quota left while they are low.'''
+        fields: Fields = {}
+        if (left := self._left_of(call)) <= LOW_TURNS:
+            fields['turns_left'] = left
         if (q := quota.fields()) is not None:
             fields['quota'] = q
         return fields
@@ -2064,7 +2068,7 @@ class Session:
                 'ai: %s: %s, %d turns left',
                 self._id,
                 ', '.join(e.name for e in events),
-                prompt['turns_left'],
+                self._left_of(call),
             )
         ephemeral = main.ephemeral
         if ephemeral:
@@ -2398,12 +2402,9 @@ class Session:
         return _channel_left.get(call.channel, UNATTENDED_TURNS)
 
     def _charge(self, call: _Call):
-        if call.channel is None:
-            return self._spend()
-        _take_channel(call.channel)
-
-    def _spend(self):
-        '''Takes one of the turns without a message of `USER_ID` of the session.'''
+        '''Takes one of the turns left of `call`.'''
+        if call.channel is not None:
+            return _take_channel(call.channel)
         self._left -= 1
         _warn_low(agent_id(self._key[1]), self._left)
 
@@ -2645,7 +2646,7 @@ class Session:
         if idle is None:
             return None
         # As `_expire` decides.
-        if self._inbox.unattended and self._left:
+        if self._inbox.unattended:
             end = 'wakes'
         else:
             end = 'compacts' if self._large(self._tokens) else 'closes'
@@ -2670,12 +2671,10 @@ class Session:
         return self._left
 
     async def wake(self):
-        '''Runs a wake at once, as the idle timer would, unless no turn without a
-        message of `USER_ID` is left or inoue stops.'''
+        '''Runs a wake at once, as the idle timer would, unless inoue stops.'''
         async with self._held():
-            if _stopping or not self._left:
+            if _stopping:
                 return
-            self._spend()
             wake = _live('wake', {'event': 'wake'})
             await self._run_events([wake, *self._take(join=wake.shell)], self._serve, made=wake)
 
@@ -2756,11 +2755,8 @@ class Session:
             # cache expires.
             db.set_ai_idle(*self._key, (int(time.time()) + IDLE_SECS, self._guest))
             try:
-                if not (self._inbox.unattended and self._left):
-                    if self._inbox.unattended:
-                        log.info('ai: %s: no wake: no turn left', self._id)
+                if not self._inbox.unattended:
                     return await self._close(compact=True)
-                self._spend()
                 wake = _live('wake', {'event': 'wake'})
                 # The events that join the wake after a tool call extend it.
                 events = [wake, *self._take(join=wake.shell)]
@@ -3909,8 +3905,7 @@ async def _listing() -> str:
         buttons: list[str] = []
         if s is not None and state is not None:
             buttons.append(_button('Stop', 'danger', f'stop_{chat_id}_{thread_id}'))
-        # A session that is not loaded has every turn left.
-        if chat_id == USER_ID and state != 'running' and (s is None or s.left):
+        if chat_id == USER_ID and state != 'running':
             buttons.append(_button('Wake', 'primary', f'wake_{thread_id}'))
         if buttons:
             block += f'<tg-button-row>{"".join(buttons)}</tg-button-row>'
@@ -3955,8 +3950,6 @@ async def handle_stop(rs: Responder, query: CallbackQuery, chat_id: int, thread_
 @callback_query('wake')
 async def handle_wake(rs: Responder, query: CallbackQuery, thread_id: int):
     s = _load((USER_ID, thread_id), guest=False)
-    if not s.left:
-        return await query.answer('No turn without a message of yours is left.')
     # Telegram takes the answer only within seconds, and the turn may take
     # minutes, after which the list shows its outcome.
     await query.answer()

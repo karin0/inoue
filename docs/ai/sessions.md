@@ -20,10 +20,11 @@ result over in files, in the chat, or in another task.
 ## Idle sessions
 
 The prompt cache holds a context for an hour. A session of the private chat
-that has been idle for most of that hour wakes for a turn while the cache still
-holds its context. A session that does not wake compacts its context then and
-closes, so the next turn resumes from the summary, if the context is large
-enough that reading it uncached would cost more than losing its detail.
+wakes for a turn each time it has been idle for most of that hour, while the
+cache still holds its context, until `/agents` stops it. A session of another
+chat compacts its context then and closes, so the next turn resumes from the
+summary, if the context is large enough that reading it uncached would cost more
+than losing its detail.
 
 The `AiSession` table keeps when the idle period of each open session ends. A
 restart arms the period again, so a period that ended while inoue was stopped
