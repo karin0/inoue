@@ -7,6 +7,7 @@ import pytest
 
 from telegram import Update
 
+from bot import bot as this_bot
 from inoue import __main__ as main
 from inoue.ai import remote
 from inoue.db import db
@@ -90,6 +91,28 @@ async def test_a_message_of_another_bot_in_a_group_is_dropped_silently(
     assert len(caplog.messages) == 2
     assert all(m.startswith('Drop unauthorized update') for m in caplog.messages)
     handle_msg.assert_not_awaited()
+
+
+async def test_the_service_message_of_a_topic_that_the_bot_opens_is_dropped_silently(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(this_bot.bot, 'id', me := 7)
+    update = Update.de_json(
+        {
+            'update_id': 1,
+            'message': {
+                'message_id': 5,
+                'date': 0,
+                'chat': {'id': USER_ID, 'type': 'private'},
+                'from': {'id': me, 'is_bot': True, 'first_name': 'Me'},
+                'message_thread_id': 5,
+                'forum_topic_created': {'name': 'Fork', 'icon_color': 0},
+            },
+        },
+        None,
+    )
+    await main.handle_update(update, MagicMock())
+    assert not caplog.messages
 
 
 # A supergroup without topics.

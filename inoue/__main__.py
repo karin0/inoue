@@ -9,7 +9,7 @@ from telegram import MessageOriginChannel, Update, User
 from telegram.constants import ChatID, ChatType
 from telegram.ext import BaseHandler, ContextTypes
 
-from bot import Responder, app, effective_sender, shorten
+from bot import Responder, app, bot, effective_sender, shorten
 
 from . import media, merge, misc, run  # noqa: F401
 from .ai import (
@@ -117,6 +117,9 @@ async def handle_update(update: Update, _: ContextTypes.DEFAULT_TYPE):
     log.trace('Update from %s: %s', src, update)
 
     if not valid:
+        # The bot receives the service message of each topic that it opens.
+        if sender_id == bot.bot.id:
+            return
         # Bot to Bot Communication Mode, which `REMOTE_AGENT_BOTS` needs, also
         # delivers every message of another bot in a group where this bot is an
         # admin or has Group Privacy Mode off.
