@@ -53,8 +53,11 @@ context holds in every turn by reading the session's transcript through claude-a
 the CLI decides what a compaction keeps. The `AiAnswer` table records each
 message that an answer went out as with the id that the API gave the message of
 Claude that holds its text, so the context holds an answer while the transcript
-holds that message of Claude. A copy of a transcript keeps these ids and gets
-new ids of its entries. Telegram strips and cuts the text of an answer and
+holds that message of Claude. The CLI writes an error of the API, such as an
+overload, into the transcript as a message of Claude, whose text goes out like
+an answer, but it leaves that message out of every later request, so the next
+turn lists its post in `missed` like any other message of the bot. A copy of a
+transcript keeps these ids and gets new ids of its entries. Telegram strips and cuts the text of an answer and
 returns a rich answer as blocks, so the text of a message cannot tell whether it
 is an answer.
 

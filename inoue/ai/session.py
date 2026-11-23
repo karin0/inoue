@@ -119,6 +119,7 @@ from .history import (
 )
 from .known import (
     MARKDOWN,
+    SYNTHETIC,
     Known,
     Marked,
     held,
@@ -1002,15 +1003,10 @@ def _log_compaction(boundary: SystemMessage, cause: str):
     )
 
 
-# The CLI writes an error of the API, such as an overload, as an assistant
-# message of this model, whose usage counts no tokens.
-_SYNTHETIC = '<synthetic>'
-
-
 def context_tokens(model: str, usage: Mapping[str, int]) -> int | None:
     '''The tokens of the context that the API call of an assistant message read,
     or None for a message that the CLI wrote itself.'''
-    if model == _SYNTHETIC:
+    if model == SYNTHETIC:
         return None
     return (
         usage['input_tokens']

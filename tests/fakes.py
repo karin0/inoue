@@ -289,7 +289,8 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
     '''Writes the transcript of a session in `cwd` the way the CLI does under
     `config_dir`, where `CLAUDE_CONFIG_DIR` points. Each entry is a `user` or
     an `assistant` message with its content, or with a mapping of its fields
-    besides the role, where an assistant message has an `id` from the API,
+    besides the role, where an assistant message has an `id` from the API and a
+    `model`,
     `COMPACT`, which starts a new context with a summary as
     a compaction does, `added` with the context that a hook added after the
     entry before it, or `called` with the calls that the hook of the shell tool
@@ -357,7 +358,7 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
                 'sessionId': session_id,
                 'message': {
                     'role': kind,
-                    **({'id': f'msg_{u}'} if kind == 'assistant' else {}),
+                    **({'id': f'msg_{u}', 'model': 'claude-test'} if kind == 'assistant' else {}),
                     **(content if isinstance(content, dict) else {'content': content}),
                 },
             }

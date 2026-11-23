@@ -5,7 +5,16 @@ from typing import TYPE_CHECKING
 import pytest
 
 from inoue.ai.chat_tools import Ref
-from inoue.ai.known import Known, Marked, held, marked, read, rewind_point, transcript_path
+from inoue.ai.known import (
+    SYNTHETIC,
+    Known,
+    Marked,
+    held,
+    marked,
+    read,
+    rewind_point,
+    transcript_path,
+)
 from tests.fakes import COMPACT, transcript
 
 if TYPE_CHECKING:
@@ -87,6 +96,34 @@ def test_an_answer_of_the_bot_is_held_by_the_id_of_its_message(known: Known):
     assert list(known.answers) == ['m', 'b', 'a']
     # Another message of the bot with the text of an answer is no answer.
     m = {'id': 13, 'from': BOT, 'text': 'A'}
+    assert known.fold(m) == m
+    assert not known.is_own(m, None)
+
+
+ERROR = 'API Error: 529 Overloaded'
+
+
+def failed(api_id: str) -> dict[str, object]:
+    '''The fields of the message that the CLI wrote for an error of the API.'''
+    return {**said(api_id, *answer(ERROR)), 'model': SYNTHETIC}
+
+
+def test_the_post_of_an_error_of_the_api_is_a_message_that_the_context_lacks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'q'})),
+        ('assistant', said('a', *answer('A'))),
+        ('user', prompt(event='wake', date='d')),
+        ('assistant', failed('e')),
+    )
+    known = Known.read(SESSION, str(tmp_path))
+    assert list(known.answers) == ['a']
+    m = {'id': 3, 'from': BOT, 'text': ERROR}
     assert known.fold(m) == m
     assert not known.is_own(m, None)
 
@@ -414,6 +451,20 @@ def test_the_context_holds_only_the_messages_that_a_turn_holds(turns: list):
     assert held(turns, gone, {6: 'w'}, 7) == {5, 6, 7}
     # A turn holds a message of the record only with its text.
     assert held(turns, {5: 'other'}, {}, 7) == set()
+
+
+def test_no_turn_holds_the_post_of_an_error_of_the_api(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    ms = entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        ('assistant', said('a', *answer('A'))),
+        ('user', prompt(event='wake', date='d')),
+        ('assistant', failed('e')),
+    )
+    assert held(ms, {3: ERROR}, {3: 'e'}, 2) == set()
 
 
 def test_a_rewind_of_the_first_turn_fails_although_its_later_messages_can_go(

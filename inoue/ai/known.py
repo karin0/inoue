@@ -19,6 +19,9 @@ _CONTEXT = ('chat', 'bot')
 MARKDOWN = '[[markdown]]'
 _MARK = re.compile(r'\s*\[\[(?:reply_to:(\d+)|markdown)\]\]\s*')
 _ABSENT = object()
+# The CLI writes an error of the API, such as an overload, as an assistant
+# message of this model, whose usage counts no tokens.
+SYNTHETIC = '<synthetic>'
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,9 +113,16 @@ def read(session_id: str, cwd: str) -> list[SessionMessage]:
     '''The messages of the context of a session, which its transcript records.
     The SDK reads from it only what follows the last compaction, which replaces
     everything before it with a summary, and leaves out the messages that
-    joined a turn, which follow here the tool result that they came after.'''
+    joined a turn, which follow here the tool result that they came after.
+    The CLI writes an error of the API as a message of Claude that it leaves
+    out of every later request, so the context lacks that message.'''
     added = _added(session_id, cwd)
-    return [x for m in get_session_messages(session_id, cwd) for x in (m, *added.get(m.uuid, ()))]
+    entries: list[SessionMessage] = []
+    for m in get_session_messages(session_id, cwd):
+        if m.type != 'assistant' or m.message['model'] != SYNTHETIC:
+            entries.append(m)
+        entries += added.get(m.uuid, ())
+    return entries
 
 
 @dataclass(frozen=True, slots=True)
