@@ -135,7 +135,9 @@ class FakeClient:
     The API call of each turn reads `tokens` besides those of `usage`, and the
     context holds `tokens` of messages besides `fixed` tokens. Each turn reports
     `rate_limit` when it is set. A `dead` client refuses every prompt, as the
-    SDK does once the CLI exits.'''
+    SDK does once the CLI exits. A turn whose text `api_errors` maps to a list
+    of statuses fails with the first of them as the CLI does after retrying a
+    request.'''
 
     gate = asyncio.Event()
     instances: ClassVar[list[FakeClient]] = []
@@ -145,6 +147,7 @@ class FakeClient:
     dead = False
     hook: ClassVar[Callable[[str], Awaitable[object]] | None] = None
     rate_limit: ClassVar[RateLimitInfo | None] = None
+    api_errors: ClassVar[dict[str, list[int]]] = {}
 
     def __init__(self, options: ClaudeAgentOptions):
         self.options = options
@@ -197,6 +200,15 @@ class FakeClient:
             await hook(text)
         if self.rate_limit is not None:
             yield RateLimitEvent(self.rate_limit, 'uuid', 'sid')
+        if statuses := self.api_errors.get(text):
+            status = statuses.pop(0)
+            error = f'API Error: {status}'
+            kind = 'server_error' if status >= 500 else 'rate_limit'
+            yield AssistantMessage([TextBlock(error)], '<synthetic>', error=kind)
+            yield ResultMessage(
+                'success', 0, 0, True, 1, 'id', result=error, api_error_status=status
+            )
+            return
         if compacts:
             before = self.tokens
             type(self).tokens //= 2
@@ -293,6 +305,7 @@ def clients(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[list[F
     monkeypatch.setattr(ai, 'sessions', {})
     monkeypatch.setattr(FakeClient, 'gate', gate := asyncio.Event())
     monkeypatch.setattr(FakeClient, 'instances', instances := [])
+    monkeypatch.setattr(FakeClient, 'api_errors', {})
     monkeypatch.setattr(ai.bot.bot, 'first_name', 'Bo\u200bt')
     monkeypatch.setattr(ai.bot, 'username', 'the_bot')
     monkeypatch.setattr(ai, '_timers', {})
@@ -3367,6 +3380,71 @@ async def test_an_idle_private_session_wakes_whatever_turns_are_left(
     assert posts.call_args.kwargs == {'message_thread_id': None, 'reply_parameters': None}
     # A wake sends no status message.
     assert rs.output == ['…', 'answer to a']
+
+
+@pytest.mark.parametrize('renews', [False, True])
+@pytest.mark.usefixtures('clients', 'posts')
+async def test_a_failed_turn_arms_the_idle_timer_from_the_latest_renewal_of_the_cache(
+    monkeypatch: pytest.MonkeyPatch, renews: bool
+):
+    await owner('a')
+    [(_, _, due, _)] = db.ai_idle_sessions()
+    later = time.time() + 100
+    monkeypatch.setattr(time, 'time', lambda: later)
+    # A turn of "fail" calls a tool before it fails.
+    monkeypatch.setattr(FakeClient, 'api_errors', {} if renews else {'fail': [529]})
+    await owner('fail')
+    [(_, _, at, _)] = db.ai_idle_sessions()
+    assert at == (int(later + ai.IDLE_SECS) if renews else due)
+
+
+async def test_a_failed_turn_without_an_idle_timer_arms_one(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(FakeClient, 'api_errors', {'b': [529]})
+    await owner('b')
+    await settle()
+    assert [t for c in clients for t in c.texts] == ['b', 'wake']
+    assert [c.args[1] for c in posts.call_args_list] == ['answer to wake']
+
+
+@pytest.mark.parametrize(
+    ('status', 'expires', 'wakes'), [(529, False, 2), (429, False, 1), (529, True, 1)]
+)
+@pytest.mark.usefixtures('posts')
+async def test_a_wake_that_an_error_of_the_server_ended_runs_again_while_the_cache_holds(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    status: int,
+    expires: bool,
+    wakes: int,
+):
+    # A turn reads the transcript in a thread, which `spin` does not wait for.
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    await owner('a')
+    monkeypatch.setattr(FakeClient, 'api_errors', {'wake': [status]})
+    if expires:
+
+        async def retried(_: str):
+            # The CLI retried the request until the cache expired.
+            monkeypatch.setattr(ai, 'CACHE_SECS', ai.IDLE_SECS)
+
+        monkeypatch.setattr(FakeClient, 'hook', retried)
+    # The wakes end once the timer falls due a period from now.
+    rested = asyncio.Event()
+    arm = ai.Session._arm_idle
+
+    def arming(self: ai.Session, at: float):
+        arm(self, at)
+        if at >= time.time() + ai.IDLE_SECS - 1:
+            rested.set()
+
+    monkeypatch.setattr(ai.Session, '_arm_idle', arming)
+    await restart(monkeypatch, ahead=-1)
+    async with asyncio.timeout(1):
+        await rested.wait()
+    assert [c.texts for c in clients] == [['a'], *[['wake']] * wakes]
 
 
 @pytest.mark.usefixtures('posts')

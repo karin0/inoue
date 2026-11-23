@@ -26,6 +26,13 @@ chat compacts its context then and closes, so the next turn resumes from the
 summary, if the context is large enough that reading it uncached would cost more
 than losing its detail.
 
+Each turn starts the idle period from the latest request that renewed the
+cache, so a turn whose requests all failed keeps the period that it found. When
+that period has already ended and an error of the API server ended the turn,
+such as an overload that outlasted the retries of the CLI, the period ends at
+once while the cache still holds the context, so a wake runs again before the
+cache expires. Otherwise the period starts at the end of the turn.
+
 The `AiSession` table keeps when the idle period of each open session ends. A
 restart arms the period again, so a period that ended while inoue was stopped
 ends at once, and leaves the session closed until its next turn when the cache

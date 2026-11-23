@@ -1076,6 +1076,11 @@ def _in_turn(tool: Tool) -> Tool:
     return dataclasses.replace(tool, handler=handler)
 
 
+class ServerError(RuntimeError):
+    '''An error of the API server, such as an overload, that ended a turn after
+    the CLI retried its request.'''
+
+
 class Stopped(Exception):
     '''The Stop of `/agents` ended the work of a session.'''
 
@@ -1498,6 +1503,7 @@ class Session:
         '_compacted',
         '_tokens',
         '_reading',
+        '_renewed',
         '_work',
         '_joining',
     )
@@ -1510,6 +1516,8 @@ class Session:
         # Reads them from the transcript of a stored session or of a rewound
         # one, until a turn reports them.
         self._reading = None if sid is None else create_task(self._read_tokens(sid, cwd))
+        # When the latest request that the API answered renewed the prompt cache.
+        self._renewed: float | None = None
         os.makedirs(cwd, exist_ok=True)
         self._cwd = cwd
         self._key = key
@@ -2149,6 +2157,10 @@ class Session:
                         case RateLimitEvent(rate_limit_info=info, session_id=session_id):
                             quota.see(info)
                             create_task(report(session_id, info))
+                        case ResultMessage(is_error=True, api_error_status=int(status)) if (
+                            status >= 500
+                        ):
+                            raise ServerError(f'{m.subtype}: {m.errors or m.result}')
                         case ResultMessage(is_error=True):
                             raise RuntimeError(f'{m.subtype}: {m.errors or m.result}')
                         case ResultMessage(result=result):
@@ -2178,6 +2190,7 @@ class Session:
                 usage is not None and (tokens := context_tokens(model, usage)) is not None
             ):
                 self._measured(tokens)
+                self._renewed = time.time()
 
     async def _compact(self, client: ClaudeSDKClient, cause: str) -> str | None:
         '''Returns the result of the turn when it did not compact. The CLI reports a
@@ -2555,8 +2568,12 @@ class Session:
 
     async def _serve[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
         self._cancel_idle()
-        result = await self._run(work)
-        self._arm_idle(time.time() + IDLE_SECS)
+        try:
+            result = await self._run(work)
+        except Exception as e:
+            self._arm_idle(self._next_idle(e))
+            raise
+        self._arm_idle(self._next_idle(None))
         return result
 
     async def _run[T](self, work: Callable[[ClaudeSDKClient], Awaitable[T]]) -> T:
@@ -2574,6 +2591,19 @@ class Session:
             # The CLI may still run the work that ended halfway.
             await self._close(compact=False)
             raise
+
+    def _next_idle(self, error: Exception | None) -> float:
+        '''When the idle timer falls due after a turn that ended with `error`:
+        `IDLE_SECS` after a request last renewed the cache, or at once when that
+        has passed and an error of the server ended the turn while the cache
+        still holds the context, or else `IDLE_SECS` from now.'''
+        now = time.time()
+        if (renewed := self._renewed) is not None:
+            if (due := renewed + IDLE_SECS) > now:
+                return due
+            if isinstance(error, ServerError) and renewed + CACHE_SECS > now:
+                return now
+        return now + IDLE_SECS
 
     def _arm_idle(self, at: float):
         db.set_ai_idle(*self._key, (int(at), self._guest))
@@ -2593,6 +2623,7 @@ class Session:
         if at + CACHE_SECS - IDLE_SECS <= time.time():
             log.warning('ai: %s: idle timer dropped: cache expired while stopped', s.id)
             return None
+        s._renewed = at - IDLE_SECS
         s._arm_idle(at)
         return s
 
@@ -2757,7 +2788,7 @@ class Session:
                 # The events that join the wake after a tool call extend it.
                 events = [wake, *self._take(join=wake.shell)]
                 try:
-                    await self._run_events(events, self._run, made=wake)
+                    error = await self._run_events(events, self._run, made=wake)
                 except asyncio.CancelledError:
                     # Only a stop of inoue leaves the events that the wake
                     # gave back to the next start.
@@ -2766,7 +2797,7 @@ class Session:
                     raise
             finally:
                 self._idle = None
-            self._arm_idle(time.time() + IDLE_SECS)
+            self._arm_idle(self._next_idle(error))
 
     async def _close(self, *, compact: bool):
         '''Closes the client and leaves the session no idle timer, compacting a
