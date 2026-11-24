@@ -1,11 +1,13 @@
 import asyncio
+import time
 
 from unittest.mock import MagicMock
 
 import pytest
 
+from inoue import render_lib
 from inoue.render_ctx import RenderContext
-from inoue.render_lib import Promise, Tasks
+from inoue.render_lib import Promise, Tasks, communicate
 
 from .fakes import settle
 
@@ -164,3 +166,16 @@ def test_cancel_propagates_to_chained_callbacks():
 def test_then_rejects_non_callable():
     with pytest.raises(TypeError):
         Promise().then('x')  # pyright: ignore[reportArgumentType] -- the wrong type is the input
+
+
+async def test_a_command_that_leaves_a_process_behind_ends_without_its_output(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(render_lib, 'COMMAND_SECS', 0.1)
+    monkeypatch.setattr(render_lib, 'STOP_SECS', 0.1)
+    start = time.monotonic()
+    # The `sleep` keeps the pipes of the command open after its shell exits.
+    result = await communicate('sleep 3 &', None)
+    assert time.monotonic() - start < 2
+    assert result['stdout'] == result['stderr'] == ''
+    assert result['returncode'] == 137

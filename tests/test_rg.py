@@ -1,5 +1,8 @@
+import json
 import mmap
+import os
 import tempfile
+import time
 
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -143,3 +146,46 @@ async def test_each_search_runs_in_its_directory(monkeypatch: pytest.MonkeyPatch
     await handler(rs, 'word')
     assert seen == [('word', cwd)]
     assert rs.output == ['No matches.']
+
+
+@pytest.fixture
+def fake_rg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    '''Runs the shell script that the test gives in place of rg.'''
+
+    def install(script: str):
+        (path := tmp_path / 'rg').write_text(f'#!/bin/sh\n{script}\n')
+        path.chmod(0o755)
+        monkeypatch.setenv('PATH', str(tmp_path), prepend=os.pathsep)
+
+    return install
+
+
+async def test_a_search_that_runs_too_long_is_stopped(monkeypatch: pytest.MonkeyPatch, fake_rg):
+    monkeypatch.setattr(rg, 'RG_SECS', 0.1)
+    fake_rg('exec sleep 10')
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await rg._run_rg('a', '.')
+    assert time.monotonic() - start < 5
+
+
+async def test_a_search_stops_rg_at_the_match_limit(monkeypatch: pytest.MonkeyPatch, fake_rg):
+    monkeypatch.setattr(rg, 'MATCH_LIMIT', 2)
+    begin = json.dumps({'type': 'begin', 'data': {'path': {'text': 'a.txt'}}})
+    found = json.dumps(
+        {
+            'type': 'match',
+            'data': {
+                'lines': {'text': 'a\n'},
+                'line_number': 1,
+                'absolute_offset': 0,
+                'submatches': [{'match': {'text': 'a'}}],
+            },
+        }
+    )
+    fake_rg(f"echo '{begin}'; echo '{found}'; echo '{found}'; exec sleep 10")
+    start = time.monotonic()
+    query = await rg._run_rg('a', '.')
+    assert time.monotonic() - start < 5
+    assert query.match_cnt == 2
+    assert [len(f.matches) for f in query.files] == [2]

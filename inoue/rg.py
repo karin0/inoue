@@ -183,6 +183,7 @@ QUERIES: list[RGQuery] = []
 QUERY_LIMIT = 10
 _query_idx = 0
 MATCH_LIMIT = 500
+RG_SECS = 30
 PAGE_LIMIT = 10
 
 
@@ -292,49 +293,56 @@ def handle_rg_callback(rs: Responder, cmd: str, idx: int, *args: int):
     return message.edit_text(text, parse_mode='HTML', reply_markup=markup)
 
 
+async def _matches(stdout: asyncio.StreamReader) -> tuple[list[RGFile], int]:
+    '''The files that rg reports on `stdout` with their matches, up to
+    `MATCH_LIMIT` of them, and the number of the matches.'''
+    files: list[RGFile] = []
+    cnt = 0
+    async for line in stdout:
+        if line:
+            line = json.loads(line)
+            match line['type']:
+                case 'begin':
+                    files.append(RGFile(matches=[], path=line['data']['path']['text']))
+                case 'match':
+                    if not files:
+                        continue
+                    data = line['data']
+                    match = data['submatches'][0]
+                    files[-1].matches.append(
+                        RGMatch(
+                            text=data['lines']['text'].strip(),
+                            line_number=data['line_number'],
+                            absolute_offset=data['absolute_offset'],
+                            match=match['match']['text'],
+                            # start=match['start'],
+                            # end=match['end'],
+                        )
+                    )
+                    cnt += 1
+                    if cnt >= MATCH_LIMIT:
+                        break
+    return files, cnt
+
+
 async def _run_rg(arg: str, cwd: str) -> RGQuery:
     cmd = ('rg', '-Sm', str(MATCH_LIMIT), '--sortr', 'path', '--json', arg)
     child = await asyncio.create_subprocess_exec(
         *cmd, stdin=DEVNULL, stdout=PIPE, stderr=DEVNULL, cwd=cwd
     )
-
-    files: list[RGFile] = []
-    query = RGQuery(files=files, cwd=cwd)
-    stdout = child.stdout
-    assert stdout is not None
-    cnt = 0
+    assert child.stdout is not None
     try:
-        async for line in stdout:
-            if line:
-                line = json.loads(line)
-                match line['type']:
-                    case 'begin':
-                        files.append(RGFile(matches=[], path=line['data']['path']['text']))
-                    case 'match':
-                        if not files:
-                            continue
-                        data = line['data']
-                        match = data['submatches'][0]
-                        files[-1].matches.append(
-                            RGMatch(
-                                text=data['lines']['text'].strip(),
-                                line_number=data['line_number'],
-                                absolute_offset=data['absolute_offset'],
-                                match=match['match']['text'],
-                                # start=match['start'],
-                                # end=match['end'],
-                            )
-                        )
-                        cnt += 1
-                        if cnt >= MATCH_LIMIT:
-                            break
+        async with asyncio.timeout(RG_SECS):
+            files, cnt = await _matches(child.stdout)
+            if cnt < MATCH_LIMIT and (r := await child.wait()):
+                log.info('rg exited with code %d', r)
     finally:
-        await stdout.read()
-        if r := await child.wait():
-            log.info('rg exited with code %d', r)
+        # rg still runs once the search has `MATCH_LIMIT` matches or `RG_SECS` pass.
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
 
-    query.match_cnt = cnt
-    return query
+    return RGQuery(files=files, cwd=cwd, match_cnt=cnt)
 
 
 # `page_num` must be an existing or next page ( `<= len(page_offsets)`).

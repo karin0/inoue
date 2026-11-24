@@ -13,11 +13,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+# A process that runs this long is taken as hung.
+PROCESS_SECS = 600
+
+
 async def communicate(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
-    '''The output and the error output of `proc`, which is killed if its caller
-    is cancelled, such as by a timeout.'''
+    '''The output and the error output of `proc`, which is killed once it has run
+    for `PROCESS_SECS` or its caller is cancelled.'''
     try:
-        return await proc.communicate()
+        async with asyncio.timeout(PROCESS_SECS):
+            return await proc.communicate()
     finally:
         if proc.returncode is None:
             proc.kill()

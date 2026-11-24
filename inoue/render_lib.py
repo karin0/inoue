@@ -313,6 +313,12 @@ class Tasks:
         return n
 
 
+# How long a command of `communicate` may run, and how long it has to end after
+# each signal that stops it.
+COMMAND_SECS = 10
+STOP_SECS = 5
+
+
 async def communicate(cmd: str, input: str | None) -> dict[str, Value]:
     fut = asyncio.create_subprocess_shell(
         cmd,
@@ -325,22 +331,21 @@ async def communicate(cmd: str, input: str | None) -> dict[str, Value]:
     t0 = time.perf_counter()
     proc = await fut
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(buf), timeout=10)
+        stdout, stderr = await asyncio.wait_for(proc.communicate(buf), COMMAND_SECS)
         returncode = proc.returncode
     except TimeoutError:
         proc.terminate()
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), STOP_SECS)
+            returncode = proc.returncode or 124  # Timed out
         except TimeoutError:
             proc.kill()
-            stdout, stderr = await proc.communicate()
-            returncode = proc.returncode
-            if not returncode:
-                returncode = 137  # Killed
-        else:
-            returncode = proc.returncode
-            if not returncode:
-                returncode = 124  # Timed out
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), STOP_SECS)
+            except TimeoutError:
+                # A process that the command left behind holds the pipes open.
+                stdout = stderr = b''
+            returncode = proc.returncode or 137  # Killed
 
     elapsed = time.perf_counter() - t0
     stdout = stdout.decode(errors='replace').strip()
