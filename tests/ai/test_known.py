@@ -138,15 +138,31 @@ def test_a_post_for_the_agent_of_the_session_is_its_own_and_one_for_another_is_n
 @pytest.mark.parametrize(
     ('text', 'answer'),
     [
-        ('hi', Marked('hi', None, False)),
-        (' [[reply_to:5]] hi', Marked('hi', Ref(5), False)),
-        ('[[markdown]]\n# hi', Marked('# hi', None, True)),
-        ('[[markdown]] [[reply_to:5]]hi', Marked('hi', Ref(5), True)),
-        ('[[reply_to:5]][[markdown]]', Marked('', Ref(5), True)),
-        ('hi [[markdown]]', Marked('hi [[markdown]]', None, False)),
+        ('hi', Marked('hi', None, None)),
+        (' [[reply_to:5]] hi', Marked('hi', Ref(5), None)),
+        ('[[markdown]]\n# hi', Marked('# hi', None, '# hi')),
+        ('[[markdown]] [[reply_to:5]]hi', Marked('hi', Ref(5), 'hi')),
+        ('[[reply_to:5]][[markdown]]', Marked('', Ref(5), '')),
+        ('hi [[markdown]]', Marked('hi [[markdown]]', None, None)),
     ],
 )
 def test_the_marks_that_start_a_text_tell_how_it_goes_out(text: str, answer: Marked):
+    assert marked(text) == answer
+
+
+@pytest.mark.parametrize(
+    ('text', 'answer'),
+    [
+        ('a_b.\n\n[[markdown]]\n# hi', Marked('a_b.\n\n# hi', None, 'a\\_b\\.\n\n# hi')),
+        ('[[reply_to:5]] a\n  [[markdown]] # hi', Marked('a\n\n# hi', Ref(5), 'a\n\n# hi')),
+        ('a\n[[markdown]]', Marked('a', None, 'a')),
+        # A text takes the mark once.
+        ('[[markdown]] a\n[[markdown]] b', Marked(rest := 'a\n[[markdown]] b', None, rest)),
+    ],
+)
+def test_a_markdown_mark_that_starts_a_later_line_leaves_the_text_before_it_plain(
+    text: str, answer: Marked
+):
     assert marked(text) == answer
 
 

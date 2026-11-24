@@ -1429,6 +1429,20 @@ async def test_a_text_that_starts_with_the_markdown_mark_goes_out_as_a_rich_mess
     assert rs.replies == []
 
 
+@pytest.mark.parametrize('rich', [True, False])
+async def test_a_text_with_the_markdown_mark_on_a_later_line_goes_out_as_one_message(rich: bool):
+    rs, msg = guest('a')
+    if not rich:
+        rs.rich = None
+    reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
+    await reply.see(AssistantMessage([TextBlock('a.\n\n[[markdown]]\n# b')], 'model'))
+    if rich:
+        assert rs.rich == ['a\\.\n\n# b']
+        assert rs.replies == []
+    else:
+        assert [text for text, *_ in rs.replies] == ['a.\n\n# b']
+
+
 async def test_a_marked_text_that_a_reply_cannot_take_as_a_rich_message_goes_out_plain():
     rs, msg = guest('a')
     rs.rich = None

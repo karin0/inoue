@@ -66,7 +66,12 @@ has a system prompt of its own, which describes that answer. That message joins 
 carries at most one media with an `InputMedia` type, so it shows a sticker as a
 photo.
 
-A text that starts with `[[markdown]]` goes out as a rich message. The send
+A text that starts with `[[markdown]]` goes out as a rich message. The prompts
+tell Claude only of that place, but Claude sometimes writes the mark at the start
+of a later line, after a plain opening, so such a text goes out as a rich
+message as well, which shows the part before the mark as plain text. Be aware
+that a plain text that quotes the mark itself at the start of a line goes out
+the same way, without the mark, since no syntax tells the two apart. The send
 tool has no rich message, since Claude rarely called it for a formatted answer
 and wrote a second text after the call that repeated the first. In the answer to a guest
 message it turns the whole inline message into a rich message, which carries no

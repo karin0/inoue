@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import SessionMessage, get_session_messages, project_key_for_directory
 
+from bot.text import rich_escape
+
 from .chat_tools import Ref
 
 if TYPE_CHECKING:
@@ -18,6 +20,9 @@ if TYPE_CHECKING:
 _CONTEXT = ('chat', 'bot')
 MARKDOWN = '[[markdown]]'
 _MARK = re.compile(r'\s*\[\[(?:reply_to:(\d+)|markdown)\]\]\s*')
+# Claude sometimes writes `[[markdown]]` at the start of a later line, after a
+# plain text.
+_LATER_MARKDOWN = re.compile(r'^[ \t]*\[\[markdown\]\]\s*', re.MULTILINE)
 _ABSENT = object()
 # The CLI writes an error of the API, such as an overload, as an assistant
 # message of this model, whose usage counts no tokens.
@@ -26,13 +31,13 @@ SYNTHETIC = '<synthetic>'
 
 @dataclass(frozen=True, slots=True)
 class Marked:
-    '''A text that Claude wrote, after the marks that start it.'''
+    '''A text that Claude wrote, without its marks.'''
 
     text: str
     # The message that `[[reply_to:<id>]]` replies to.
     quote: Ref | None
-    # Whether `[[markdown]]` makes the text a rich message.
-    rich: bool
+    # The markdown of the rich message that `[[markdown]]` makes of the text.
+    rich: str | None
 
 
 def marked(text: str) -> Marked:
@@ -43,7 +48,16 @@ def marked(text: str) -> Marked:
         else:
             quote = Ref(int(m[1]))
         text = text[m.end() :]
-    return Marked(text, quote, rich)
+    if rich:
+        return Marked(text, quote, text)
+    if (m := _LATER_MARKDOWN.search(text)) is None:
+        return Marked(text, quote, None)
+    before, after = text[: m.start()].rstrip(), text[m.end() :]
+    return Marked(
+        '\n\n'.join(filter(None, (before, after))),
+        quote,
+        '\n\n'.join(filter(None, (rich_escape(before), after))),
+    )
 
 
 def _said(block: Mapping[str, object]) -> str | None:

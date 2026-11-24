@@ -630,19 +630,19 @@ class Outbox:
         refuses is dropped.'''
         backoffs = iter(SEND_BACKOFF_SECS)
         # A reply that already carries a media takes no rich message.
-        rich = answer.rich and ((o := self.origin) is None or o.rs.takes_rich())
+        rich = answer.rich if (o := self.origin) is None or o.rs.takes_rich() else None
         while True:
             try:
-                if rich:
-                    id = await self._post_rich(answer.text, answer.quote)
+                if rich is not None:
+                    id = await self._post_rich(rich, answer.quote)
                 else:
                     id = await self._post_plain(
                         truncate_text(answer.text, MAX_TEXT_LENGTH), answer.quote
                     )
             except TelegramError as e:
-                if rich and isinstance(e, BadRequest):
+                if rich is not None and isinstance(e, BadRequest):
                     log.warning('ai: %d: rich text sent as plain: %s', self.chat_id, e)
-                    rich = False
+                    rich = None
                     continue
                 backoff = next(backoffs, None)
                 match e:
