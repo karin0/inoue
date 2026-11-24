@@ -127,8 +127,10 @@ def _get_logger(name):
 
     logging.captureWarnings(True)
 
+    # The dependencies log from WARNING up, since some of them log each request
+    # or step below it, such as numba, which logs every bytecode at DEBUG.
     root = logging.getLogger()
-    root.setLevel(level)
+    root.setLevel(logging.WARNING)
     root.handlers.clear()
 
     h = logging.StreamHandler()
@@ -138,14 +140,12 @@ def _get_logger(name):
     logger = logging.getLogger(name)
     logger.addHandler(notify)
     bot_log.addHandler(notify)
+    # claude-agent-sdk reports each message of Claude Code that it drops at DEBUG.
+    for followed in (name, 'inoue', 'bot', 'render_core', 'claude_agent_sdk'):
+        logging.getLogger(followed).setLevel(level)
 
     if FILTER_WORDS:
         h.addFilter(Filter())
-
-    # These libraries log each request or step below WARNING. rembg compiles its
-    # code with numba, which logs every bytecode at DEBUG.
-    for name in ('telegram', 'httpcore', 'httpx', 'asyncio', 'telethon', 'numba'):
-        logging.getLogger(name).setLevel(logging.WARNING)
 
     if TRACE:
         rc_log = logging.getLogger('render_core')
