@@ -80,6 +80,7 @@ from inoue.ai.session import (
     handle_remote,
     handle_rewind,
     handle_session,
+    handle_since,
     handle_usage,
     is_answer,
 )
@@ -4982,6 +4983,66 @@ async def test_forget_takes_a_reply_in_the_private_chat():
         ('Reply to the earliest message to remove.', None, None),
         ('Only the private chat forgets messages.', None, None),
     ]
+
+
+def since(arg: str, reply_to: int | None) -> tuple[FakeResponder, MagicMock]:
+    '''A `/since` with the id 9 in `CHAT_ID` that replies to the message
+    `reply_to`, whose answer gets the id 10.'''
+    rs, msg = guest(f'/since {arg}')
+    msg.message_id = 9
+    if reply_to is not None:
+        msg.reply_to_message = MagicMock(message_id=reply_to, forum_topic_created=None)
+    msg.set_reaction = AsyncMock()
+    rs.handle.message = MagicMock(message_id=10)
+    return rs, msg
+
+
+async def test_since_makes_the_reply_the_earliest_message_that_the_chat_is_read_from():
+    rs, msg = since('', 4)
+    await handle_since(rs, msg, '')
+    assert db.ai_since(CHAT_ID) == 4
+    rs2, msg2 = since('all', None)
+    await handle_since(rs2, msg2, 'all')
+    assert db.ai_since(CHAT_ID) is None
+    for m in (msg, msg2):
+        m.set_reaction.assert_awaited_once_with(ReactionEmoji.RED_HEART)
+    assert rs.replies + rs2.replies == []
+    # Telegram keeps the command, which the sessions read past.
+    assert db.ai_hidden(CHAT_ID) == {9}
+
+
+async def test_since_answers_a_guest_message_where_the_bot_cannot_react():
+    rs, msg = since('', 4)
+    msg.guest_query_id = 'q'
+    await handle_since(rs, msg, '')
+    assert db.ai_since(CHAT_ID) == 4
+    msg.set_reaction.assert_not_awaited()
+    assert answer(rs) == ReactionEmoji.RED_HEART
+    assert db.ai_hidden(CHAT_ID) == {9, 10}
+
+
+@pytest.mark.parametrize(('arg', 'reply_to'), [('', None), ('al', None), ('all', 4), ('5', 4)])
+async def test_since_changes_nothing_without_exactly_a_reply_or_all(arg: str, reply_to: int | None):
+    db.set_ai_since(CHAT_ID, 2)
+    rs, msg = since(arg, reply_to)
+    await handle_since(rs, msg, arg)
+    assert db.ai_since(CHAT_ID) == 2
+    assert answer(rs) == 'Reply to the earliest message to read, or give `all`.'
+    msg.set_reaction.assert_not_awaited()
+    assert db.ai_hidden(CHAT_ID) == {9, 10}
+
+
+async def test_since_works_only_where_the_sessions_read_the_chat_from_telegram():
+    db.add_ai_session(USER_ID, 3, 'three', cast('str', ai.CWD))
+    rs, msg = in_group('/join@the_bot topic-3', CHANNEL)
+    await channels.handle_join(rs, msg, 'topic-3')
+    target = MagicMock(message_id=4, forum_topic_created=None)
+    for rs, msg in (owner_chat('/since', 3), in_group('/since', CHANNEL)):
+        msg.reply_to_message = target
+        await handle_since(rs, msg, '')
+        assert answer(rs) == '/since works only where the sessions read the chat from Telegram.'
+        assert db.ai_since(msg.chat_id) is None
+        assert db.ai_hidden(msg.chat_id) == set()
 
 
 async def test_forget_waits_for_the_running_turn(

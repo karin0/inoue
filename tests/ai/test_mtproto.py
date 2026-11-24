@@ -392,6 +392,46 @@ async def test_a_link_preview_without_a_photo_has_no_media():
     }
 
 
+async def test_missed_starts_at_the_earliest_message_of_since_without_the_hidden_ones(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    db.set_ai_since(42, 10)
+    for id in (12, 40):
+        db.hide_ai_message(42, id)
+    calls: list[dict[str, int]] = []
+
+    async def iter_messages(_entity: object, **kwargs: int) -> AsyncIterator[MagicMock]:
+        calls.append(kwargs)
+        for i in range(kwargs['max_id'] - 1, kwargs['min_id'], -1)[: kwargs['limit']]:
+            yield MagicMock(
+                id=i,
+                date=None,
+                sender=None,
+                sender_id=8,
+                reply_to=None,
+                file=None,
+                media=None,
+                action=None,
+                rich_message=None,
+                message='',
+            )
+
+    reader = object.__new__(mtproto.Mtproto)
+    reader.client = MagicMock(get_input_entity=AsyncMock(), iter_messages=iter_messages)
+    missed, more = await reader.chat(42).missed(5, 16)
+    assert [m['id'] for m in missed] == [10, 11, 13, 14, 15]
+    assert not more
+    # The session has seen message 13, which lies after the earliest one.
+    missed, _ = await reader.chat(42).missed(13, 16)
+    assert [m['id'] for m in missed] == [14, 15]
+    # Telethon counts the hidden message 12 toward the limit.
+    assert calls == [
+        {'limit': mtproto.MISSED_LIMIT + 2, 'min_id': 9, 'max_id': 16},
+        {'limit': mtproto.MISSED_LIMIT + 1, 'min_id': 13, 'max_id': 16},
+    ]
+
+
 SENDER = InputPeerUser(9, 0)
 NOTHING = Known({}, {}, {}, None)
 
@@ -427,8 +467,8 @@ def tools(
 
 def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
     '''A `get_messages` over a chat whose message `i + 1` was sent by
-    `senders[i]`, which records the arguments of each request, and returns
-    message 5 for `ids=5`.'''
+    `senders[i]`, which records the arguments of each request, leaves out the
+    messages up to `min_id` as Telethon does, and returns message 5 for `ids=5`.'''
     calls: list[dict[str, object]] = []
     sent = MagicMock(get_input_sender=AsyncMock(return_value=SENDER))
 
@@ -450,7 +490,7 @@ def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
                 rich_message=None,
                 message='',
             )
-            for i in range(top - 1, max(top - 1 - kwargs['limit'], 0), -1)
+            for i in range(top - 1, max(top - 1 - kwargs['limit'], kwargs['min_id']), -1)
         ]
 
     return AsyncMock(side_effect=get_messages), calls
@@ -482,7 +522,13 @@ async def test_the_chat_tool_reads_past_a_chunk_without_the_sender_in_a_private_
     assert [m['id'] for m in json.loads(content[0]['text'])] == [4, 5, 51, 52, 53]
     assert len(content) == 1
     assert len(calls) == 2
-    assert calls[0] == {'limit': 100, 'offset_id': 1001, 'search': None, 'from_user': None}
+    assert calls[0] == {
+        'limit': 100,
+        'offset_id': 1001,
+        'min_id': 0,
+        'search': None,
+        'from_user': None,
+    }
 
 
 @pytest.mark.parametrize('args', [{}, {'before_id': 9}])
@@ -501,7 +547,9 @@ async def test_the_chat_tool_lets_telegram_search_the_sender_in_a_group(
         monkeypatch, InputPeerChannel(42, 0), [9] * 3, {'query': 'cat', 'from_message_id': 5}
     )
     assert [m['id'] for m in json.loads(content[0]['text'])] == [1, 2, 3]
-    assert calls == [{'limit': 100, 'offset_id': 1001, 'search': 'cat', 'from_user': SENDER}]
+    assert calls == [
+        {'limit': 100, 'offset_id': 1001, 'min_id': 0, 'search': 'cat', 'from_user': SENDER}
+    ]
 
 
 async def test_the_chat_tool_stops_after_scanning_its_limit_of_chunks(
@@ -532,7 +580,7 @@ async def test_the_chat_tool_reads_one_message_by_its_id_in_full_after_the_answe
     known = Known({}, {5: (None, None, None)}, {}, None)
     chat = tools(monkeypatch, client, InputPeerUser(42, 0), known, latest=3)['chat']
     listed, _ = history([8] * 5)
-    [fifth] = await listed(None, offset_id=6, limit=1)
+    [fifth] = await listed(None, offset_id=6, limit=1, min_id=0)
     client.get_messages = AsyncMock(side_effect=lambda _chat, ids: fifth if ids == 5 else None)
     [m] = json.loads((await chat.handler({'message_id': 5}))['content'][0]['text'])
     assert m['id'] == 5
@@ -541,6 +589,42 @@ async def test_the_chat_tool_reads_one_message_by_its_id_in_full_after_the_answe
         await chat.handler({'message_id': 6})
     with pytest.raises(ValueError, match='cannot be combined'):
         await chat.handler({'message_id': 5, 'query': 'a'})
+
+
+async def test_the_chat_tool_reads_from_the_earliest_message_of_since_without_the_hidden_ones(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db.set_ai_since(42, 3)
+    db.hide_ai_message(42, 5)
+    content, calls = await chat_tool(monkeypatch, InputPeerChannel(42, 0), [8] * 6, {'query': 'a'})
+    assert [m['id'] for m in json.loads(content[0]['text'])] == [3, 4, 6]
+    # The listing ends there as it does at the first message of a chat.
+    assert len(content) == 1
+    assert [c['min_id'] for c in calls] == [2]
+
+
+@pytest.mark.parametrize('name', ['chat', 'media', 'profile'])
+@pytest.mark.parametrize('earlier', [True, False])
+async def test_a_message_before_the_earliest_of_since_or_hidden_reads_as_a_missing_one(
+    monkeypatch: pytest.MonkeyPatch, name: str, earlier: bool
+):
+    client = MagicMock()
+    tool = tools(monkeypatch, client)[name]
+    if earlier:
+        db.set_ai_since(42, 6)
+    else:
+        db.hide_ai_message(42, 5)
+    with pytest.raises(ValueError, match='No message 5 in this chat'):
+        await tool.handler({'message_id': 5})
+    client.get_messages.assert_not_awaited()
+
+
+async def test_a_sticker_before_the_earliest_message_of_since_is_not_sent_again():
+    db.set_ai_since(42, 6)
+    reader = object.__new__(mtproto.Mtproto)
+    reader.client = MagicMock(get_input_entity=AsyncMock(), get_messages=AsyncMock())
+    with pytest.raises(ValueError, match='No message 5 in this chat'):
+        await reader.chat(42).payload(5)
 
 
 EMPTY_PROFILE = MagicMock(

@@ -20,6 +20,7 @@ in a topic of the private chat, needs the feature.
 | Widgets | yes | no | Telegram accepts a widget only in a private chat |
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
+| `/since` | no | yes | it bounds what a session reads from Telegram |
 | Schedule, name and agents tools, the `to` of the send tool, wakes, `/fork`, `/name`, `/isolate`, `/agents`, `/cancel` and `/btw` | yes | no | choice |
 | Idle session | wakes for a turn each time, until `/agents` stops it | compacts a large context and closes | choice |
 

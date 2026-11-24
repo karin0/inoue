@@ -1,8 +1,9 @@
 # History
 
 This document covers how a session reads a chat, in `inoue/ai/mtproto.py`,
-`inoue/ai/history.py` and `inoue/ai/chat_tools.py`, and how `/rewind` and
-`/forget` remove messages, in `inoue/ai/known.py`.
+`inoue/ai/history.py` and `inoue/ai/chat_tools.py`, how `/rewind` and
+`/forget` remove messages, in `inoue/ai/known.py`, and how `/since` bounds what
+the sessions of another chat read.
 
 The Bot API returns no history, so the chat tools read a chat over MTProto as
 `USER_ID`. In a private chat each account numbers the messages on its own, so in
@@ -74,3 +75,31 @@ out of the record each message that the task of the handler sends or edits
 until the handler returns, such as an error. Be aware that a message that the
 handler sends from another task is recorded, such as the answer of a turn that
 it starts.
+
+## The earliest message of another chat
+
+A session of another chat reads its chat from Telegram, where `/rewind` and
+`/forget` remove no message. `/since`, sent there in reply to a message, makes
+that message the earliest one that the sessions of the chat read, and
+`/since all` lets them read all of it again. The earliest message belongs to
+the chat, since the chat tools read a chat across its topics, so a bound of one
+topic would leave its messages to the sessions of the other topics. Every
+session of the chat reads from that message on, also the session of its guest
+messages and a session that starts after `/clear`. `MtprotoChat` reads the
+bound from the `AiSince` table at each call, so an open session follows it at
+once, and applies it to the listing and the search of the `chat` tool, to each
+message that a tool reads by its id, and to `missed`.
+
+Claude learns nothing of the bound, as of a `/rewind`. A listing ends at the
+earliest message as it does at the first message of a chat, and an earlier id
+reads as a missing message. Telegram keeps the command and its answer in the
+chat, so the `AiHidden` table holds their ids, and the same reads leave them
+out.
+
+The bound holds for these reads alone. Be aware that the context of a session
+keeps what it has read until `/clear`, that the directory of the chat keeps the
+files that a session saved there, such as the media of an earlier message, that
+a message of `USER_ID` in reply to an earlier message shows that message to its
+turn, and that no tool bounds a turn with the shell. An agent with a grant on
+the chat reads all of it through its `read` tool, since `USER_ID` grants a chat
+to one agent, whose turns all have the shell.

@@ -4136,6 +4136,34 @@ async def _remove(msg: Message, gone: Sequence[tuple[Ref, Message]]):
 
 
 @command
+async def handle_since(rs: Responder, msg: Message, arg: MessageArg):
+    '''Agent: Lets the sessions of this chat read it from the reply on, or all of it with `all`'''
+    chat_id = msg.chat_id
+    if chat_id == USER_ID or channel_of(msg) is not None:
+        return await rs.reply_cached(
+            '/since works only where the sessions read the chat from Telegram.'
+        )
+    # Telegram keeps the command and its answer in the chat, where the sessions
+    # would read what `USER_ID` did to them.
+    db.hide_ai_message(chat_id, msg.message_id)
+    target = reply(msg)
+    if arg == ('all' if target is None else ''):
+        first = None if target is None else target.message_id
+        db.set_ai_since(chat_id, first)
+        log.info('ai: chat %d: since: %s', chat_id, first)
+        # The bot is no member of the chat of a guest message, where it cannot react.
+        if msg.guest_query_id is None:
+            return await msg.set_reaction(ReactionEmoji.RED_HEART)
+        text = ReactionEmoji.RED_HEART
+    else:
+        text = 'Reply to the earliest message to read, or give `all`.'
+    if (id := (await rs.reply_cached(text)).get_message_id()) is None:
+        log.warning('ai: chat %d: the sessions read the answer to /since', chat_id)
+    else:
+        db.hide_ai_message(chat_id, id)
+
+
+@command
 async def handle_compact(rs: Responder, msg: Message):
     '''Agent: Compacts the context'''
     if (s := _session(msg, create=False)) is None:

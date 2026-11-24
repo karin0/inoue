@@ -95,6 +95,17 @@ class DataStore:
                     PRIMARY KEY (chat_id, thread_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS AiSince (
+                    chat_id    INTEGER PRIMARY KEY NOT NULL,
+                    message_id INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS AiHidden (
+                    chat_id    INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
+                );
+
                 CREATE TABLE IF NOT EXISTS AiStickerPack (
                     name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE
                 );
@@ -661,6 +672,37 @@ class DataStore:
                 'INSERT INTO AiChat (chat_id, thread_id) VALUES (?, ?);', (chat_id, thread_id)
             )
         return True
+
+    def ai_since(self, chat_id: int) -> int | None:
+        '''The earliest message of the chat that its sessions read from Telegram,
+        or None when they read all of it.'''
+        row = self.conn.execute(
+            'SELECT message_id FROM AiSince WHERE chat_id = ?;', (chat_id,)
+        ).fetchone()
+        return None if row is None else row[0]
+
+    def set_ai_since(self, chat_id: int, message_id: int | None):
+        with self.conn:
+            if message_id is None:
+                self.conn.execute('DELETE FROM AiSince WHERE chat_id = ?;', (chat_id,))
+            else:
+                self.conn.execute(
+                    'INSERT OR REPLACE INTO AiSince (chat_id, message_id) VALUES (?, ?);',
+                    (chat_id, message_id),
+                )
+
+    def hide_ai_message(self, chat_id: int, message_id: int):
+        '''Keeps the message out of what the sessions of the chat read from
+        Telegram.'''
+        with self.conn:
+            self.conn.execute(
+                'INSERT OR IGNORE INTO AiHidden (chat_id, message_id) VALUES (?, ?);',
+                (chat_id, message_id),
+            )
+
+    def ai_hidden(self, chat_id: int) -> frozenset[int]:
+        cursor = self.conn.execute('SELECT message_id FROM AiHidden WHERE chat_id = ?;', (chat_id,))
+        return frozenset(id for (id,) in cursor)
 
     def ai_sticker_packs(self) -> list[str]:
         return [

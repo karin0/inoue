@@ -35,6 +35,7 @@ from telethon.utils import (
 )
 
 from bot import StickerPayload, bot
+from inoue.db import db
 from inoue.text import visible
 
 from . import packs
@@ -398,26 +399,41 @@ class MtprotoChat:
     async def _entity(self) -> EntityLike:
         return await self.mtproto.entity(self.chat_id)
 
+    def _unread(self) -> tuple[int, frozenset[int]]:
+        '''The id right before the earliest message that `/since` lets the
+        sessions of the chat read, and the ids of the later messages that they
+        read past, both as the database holds them now. A session learns of
+        neither, so a listing ends at the earliest message as it does at the
+        first one of a chat, and each other message reads as a missing one.'''
+        return (db.ai_since(self.chat_id) or 1) - 1, db.ai_hidden(self.chat_id)
+
     async def missed(self, after: int, before: int) -> tuple[list[Fields], bool]:
+        start, hidden = self._unread()
+        after = max(after, start)
+        # Telethon counts a hidden message toward `limit`.
+        limit = MISSED_LIMIT + 1 + sum(after < id < before for id in hidden)
         msgs = [
             m
             async for m in self.client.iter_messages(
-                await self._entity(), limit=MISSED_LIMIT + 1, min_id=after, max_id=before
+                await self._entity(), limit=limit, min_id=after, max_id=before
             )
+            if m.id not in hidden
         ]
         shown = await self.mtproto.describe(reversed(msgs[:MISSED_LIMIT]), None)
         return shown, len(msgs) > MISSED_LIMIT
 
     async def _message(self, message_id: int) -> Message:
-        # The signature names the raw `types.Message`, which Telethon replaces
-        # with `patched.Message` on import.
-        m = cast(
-            'Message | None',
-            await self.client.get_messages(await self._entity(), ids=message_id),
-        )
-        if m is None:
-            raise ValueError(f'No message {message_id} in this chat.')
-        return m
+        start, hidden = self._unread()
+        if message_id > start and message_id not in hidden:
+            # The signature names the raw `types.Message`, which Telethon replaces
+            # with `patched.Message` on import.
+            m = cast(
+                'Message | None',
+                await self.client.get_messages(await self._entity(), ids=message_id),
+            )
+            if m is not None:
+                return m
+        raise ValueError(f'No message {message_id} in this chat.')
 
     async def _sender(self, message_id: int) -> EntityLike:
         if (peer := await (await self._message(message_id)).get_input_sender()) is None:
@@ -475,6 +491,7 @@ class MtprotoChat:
                 if not isinstance(get_peer(entity), PeerUser):
                     from_user = peer
             msgs: list[Message] = []
+            start, hidden = self._unread()
             end = latest() + 1
             offset = min(args.get('before_id', end), end)
             cut = False
@@ -485,11 +502,16 @@ class MtprotoChat:
                         entity,
                         limit=CHUNK,
                         offset_id=offset,
+                        min_id=start,
                         search=args.get('query'),
                         from_user=from_user,
                     ),
                 )
-                msgs += (m for m in chunk if sender is None or m.sender_id == sender)
+                msgs += (
+                    m
+                    for m in chunk
+                    if m.id not in hidden and (sender is None or m.sender_id == sender)
+                )
                 if len(msgs) >= limit or len(chunk) < CHUNK:
                     break
                 offset = chunk[-1].id
