@@ -78,8 +78,10 @@ type Forward = Callable[
 
 @dataclass(frozen=True, slots=True)
 class AgentSends:
-    '''What only an agent sends: a widget, and a message to another agent.'''
+    '''The topic of an agent, and what only an agent sends: a widget, and a
+    message to another agent.'''
 
+    topic: int
     widget: WidgetSender
     forward: Forward
 
@@ -213,7 +215,8 @@ def send_tool(
             return {'content': [{'type': 'text', 'text': done}]}
         # The sender, the text and the media let a later prompt refer to the
         # message by its id.
-        fields = describe(sent, sent.text or sent.caption or '', await packs_of((sent,)))
+        found = await packs_of((sent,), None if agent is None else agent.topic)
+        fields = describe(sent, sent.text or sent.caption or '', found)
         return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 
     return send

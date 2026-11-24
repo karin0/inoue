@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
@@ -164,21 +165,32 @@ def _origin(o: MessageOrigin) -> Person:
             raise TypeError(f'unknown forward origin: {o.type}')
 
 
-type Packs = Mapping[str, StickerSet | None]
+@dataclass(frozen=True, slots=True)
+class Packs:
+    '''The packs of the stickers of some messages by their names, each None
+    when Telegram failed to return it, and the fields of `packs.notes` for those
+    stickers by their unique ids.'''
+
+    sets: Mapping[str, StickerSet | None]
+    notes: Mapping[str, Fields]
 
 
-async def packs_of(msgs: Iterable[Message]) -> Packs:
-    '''The packs of the stickers in `msgs`, which `describe` places them in.'''
-    return await packs.fetch(s.set_name for m in msgs if (s := m.sticker) and s.set_name)
+async def packs_of(msgs: Iterable[Message], reader: int | None) -> Packs:
+    '''The packs of the stickers in `msgs`, which `describe` places them in,
+    with their notes as `reader` reads them, the topic of an agent or None for
+    a session of another chat.'''
+    stickers = [s for m in msgs if (s := m.sticker) and s.set_name]
+    sets = await packs.fetch(name for s in stickers if (name := s.set_name))
+    return Packs(sets, packs.notes((s.file_unique_id for s in stickers), reader))
 
 
 def _place(s: Sticker, found: Packs) -> Fields | None:
     if (name := s.set_name) is None:
         return None
     unique_id = s.file_unique_id
-    stickers = () if (p := found[name]) is None else p.stickers
+    stickers = () if (p := found.sets[name]) is None else p.stickers
     number = next((i for i, x in enumerate(stickers) if x.file_unique_id == unique_id), None)
-    return packs.place(name, number, unique_id)
+    return packs.place(name, number, found.notes.get(unique_id, {}))
 
 
 # The data of the button of `agent_markup`, where the id is missing from the
@@ -468,9 +480,9 @@ def loaded(rows: Iterable[tuple[int, str]]) -> list[Message]:
     return [_load(data) for _, data in rows][::-1]
 
 
-async def entries(msgs: Sequence[Message]) -> list[Fields]:
-    '''`msgs` as the chat tool returns them.'''
-    found = await packs_of(msgs)
+async def entries(msgs: Sequence[Message], reader: int | None) -> list[Fields]:
+    '''`msgs` as the chat tool returns them to `reader` of `packs_of`.'''
+    found = await packs_of(msgs, reader)
     return [_entry(m, found) for m in msgs]
 
 
@@ -481,9 +493,9 @@ def chat_fields(chat: Chat) -> Fields:
     return {'type': chat.type, 'title': visible(chat.title or '')}
 
 
-async def entry(m: Message) -> Fields:
-    '''`m` as the chat tool returns it.'''
-    return _entry(m, await packs_of((m,)))
+async def entry(m: Message, reader: int | None) -> Fields:
+    '''`m` as the chat tool returns it to `reader` of `packs_of`.'''
+    return _entry(m, await packs_of((m,), reader))
 
 
 def _entry(m: Message, found: Packs) -> Fields:
@@ -534,7 +546,8 @@ class Record:
 
     async def missed(self, after: Ref, before: Ref) -> tuple[list[Fields], bool]:
         rows = db.find_messages(self._places(), after=after, before=before, limit=MISSED_LIMIT + 1)
-        return await entries(loaded(rows[:MISSED_LIMIT])), len(rows) > MISSED_LIMIT
+        shown = await entries(loaded(rows[:MISSED_LIMIT]), self.thread_id)
+        return shown, len(rows) > MISSED_LIMIT
 
     def latest(self) -> Ref:
         '''The latest message of the record, in any chat.'''
@@ -588,7 +601,7 @@ class Record:
         )
         async def chat(args: ChatArgs) -> ToolResult:
             if (id := alone(args)) is not None:
-                return {'content': [full([await entry(self._message(id))])]}
+                return {'content': [full([await entry(self._message(id), self.thread_id)])]}
             sender_id = None
             if (id := args.get('from_message_id')) is not None:
                 _, _, sender_id = _sender(self._message(Ref(id)))
@@ -600,7 +613,8 @@ class Record:
                 query=args.get('query'),
                 sender_id=sender_id,
             )
-            return {'content': [await listing(await entries(loaded(rows)), known)]}
+            shown = await entries(loaded(rows), self.thread_id)
+            return {'content': [await listing(shown, known)]}
 
         @tool('media', LINK_MEDIA_DESCRIPTION, LinkMediaArgs)
         async def media(args: LinkMediaArgs) -> ToolResult:

@@ -109,4 +109,5 @@ The `AiStickerPack` table keeps the packs that Claude saves for every chat, and
 the private chat writes only its own note on a sticker and reads the notes of
 every agent, so the agents share what a sticker shows while each note shows
 its author. Every other session writes the note of an unknown
-author.
+author. An isolated agent reads only its own note, as
+[agents.md](agents.md) describes.

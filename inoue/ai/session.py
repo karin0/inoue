@@ -77,6 +77,7 @@ from .agents import (
     channel_id,
     is_id,
     is_name,
+    isolated,
     listed,
     name_tool,
     thread_of,
@@ -1445,7 +1446,9 @@ class _AgentInbox:
             if isinstance(to, str):
                 fields['message'] = {'note': visible(to)}
             else:
-                fields['message'] = {'id': to} if m is None else known.fold(await entry(m))
+                fields['message'] = (
+                    {'id': to} if m is None else known.fold(await entry(m, self.agent))
+                )
             match by:
                 case int():
                     fields['agent'] = agent_id(by)
@@ -1556,7 +1559,7 @@ class Session:
                 private.append(page_tool(cwd, key[1], self._allows_shell))
             if mtproto is not None:
                 private += Peers(mtproto, cwd, key[1]).tools()
-            sends = AgentSends(self._send_widget, self._forward)
+            sends = AgentSends(key[1], self._send_widget, self._forward)
             summary = self._keep_summary
         else:
             agent = sends = summary = None
@@ -1852,7 +1855,9 @@ class Session:
         async def fields(known: Known) -> Fields:
             if isinstance(source, int):
                 return head | {
-                    'message': {'id': source} if m is None else known.fold(await entry(m))
+                    'message': {'id': source}
+                    if m is None
+                    else known.fold(await entry(m, agent_of(*self._key)))
                 }
             return dict(head)
 
@@ -2639,6 +2644,7 @@ class Session:
             if _stopping:
                 return Stopping()
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
+            db.copy_ai_isolated(*self._key, thread_id)
             s = Session(k, guest=False)
             # A session without a transcript leaves nothing to copy.
             s._forked_from = self._id if self._transcribed() else self._forked_from
@@ -3461,7 +3467,9 @@ async def _prompt(
     if r is not None:
         texts.append((r, r.text or r.caption or ''))
     msgs = [m for m, _ in texts]
-    found, previews = await asyncio.gather(packs_of(msgs), asyncio.gather(*map(_preview, msgs)))
+    found, previews = await asyncio.gather(
+        packs_of(msgs, agent), asyncio.gather(*map(_preview, msgs))
+    )
     described = [describe(m, t, found) for m, t in texts]
     for fields, p in zip(described, previews, strict=True):
         if p is not None:
@@ -3831,6 +3839,21 @@ async def handle_name(rs: Responder, msg: Message):
     )
 
 
+@command
+@unrecorded
+async def handle_isolate(rs: Responder, msg: Message):
+    '''Agent: Toggles whether the agent reads only its own sticker notes'''
+    if msg.chat_id != USER_ID:
+        return await rs.reply_cached('Only the private chat isolates an agent.')
+    k = key(msg)
+    on = db.toggle_ai_isolated(*k, workdir(USER_ID))
+    log.info('ai: agent %d: isolated: %s', k[1], on)
+    text = f'This agent is {"" if on else "not "}isolated.'
+    if on and (row := db.get_ai_session(*k)) is not None and row[0] is not None:
+        text += ' Its context keeps the notes that it has read until /clear.'
+    await rs.reply_cached(text)
+
+
 def _clock(t: float) -> str:
     return f'{datetime.fromtimestamp(t):%m-%d %H:%M}'
 
@@ -3916,6 +3939,8 @@ async def _listing() -> str:
         else:
             head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
         facts = [state or 'closed']
+        if chat_id == USER_ID and isolated(thread_id):
+            facts.append('isolated')
         if s is not None and chat_id == USER_ID:
             facts.append(f'{s.left} turns left')
         tokens, fixed = context.get(k, (None, None))

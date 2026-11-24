@@ -198,11 +198,14 @@ def _describe(m: Message, place: Fields | None, *, topics: bool = False) -> Fiel
 
 
 def _place(
-    m: Message, sets: Mapping[int, StickerSet], found: Mapping[str, BotStickerSet | None]
+    m: Message,
+    sets: Mapping[int, StickerSet],
+    found: Mapping[str, BotStickerSet | None],
+    reader: int | None,
 ) -> Fields | None:
     '''The place of the sticker in `m` in its pack, which `sets` holds by its id
     as MTProto lists it, and `found` by its name as the Bot API lists it in the
-    same order.'''
+    same order, with its notes as `reader` of `packs.notes` reads them.'''
     if (s := _sticker_set(m)) is None or (doc := m.sticker) is None:
         return None
     r = sets[s.id]
@@ -212,7 +215,8 @@ def _place(
     unique_id = (
         stickers[number].file_unique_id if number is not None and number < len(stickers) else None
     )
-    return packs.place(name, number, unique_id)
+    noted = {} if unique_id is None else packs.notes((unique_id,), reader).get(unique_id, {})
+    return packs.place(name, number, noted)
 
 
 class Mtproto:
@@ -252,15 +256,18 @@ class Mtproto:
     async def _sticker_set(self, s: InputStickerSetID) -> StickerSet:
         return cast('StickerSet', await self.client(GetStickerSetRequest(s, 0)))
 
-    async def describe(self, msgs: Iterable[Message], *, topics: bool = False) -> list[Fields]:
-        '''`msgs`, each with its forum topic when `topics` holds.'''
+    async def describe(
+        self, msgs: Iterable[Message], reader: int | None, *, topics: bool = False
+    ) -> list[Fields]:
+        '''`msgs` as `reader` of `packs.notes` reads them, each with its forum
+        topic when `topics` holds.'''
         msgs = list(msgs)
         ids = {s.id: s for m in msgs if (s := _sticker_set(m)) is not None}
         sets = dict(
             zip(ids, await asyncio.gather(*map(self._sticker_set, ids.values())), strict=True)
         )
         found = await packs.fetch(r.set.short_name for r in sets.values())
-        return [_describe(m, _place(m, sets, found), topics=topics) for m in msgs]
+        return [_describe(m, _place(m, sets, found, reader), topics=topics) for m in msgs]
 
     async def peer(self, chat: str) -> EntityLike:
         '''The peer of `chat`, a username or a Bot API id.'''
@@ -398,7 +405,8 @@ class MtprotoChat:
                 await self._entity(), limit=MISSED_LIMIT + 1, min_id=after, max_id=before
             )
         ]
-        return await self.mtproto.describe(reversed(msgs[:MISSED_LIMIT])), len(msgs) > MISSED_LIMIT
+        shown = await self.mtproto.describe(reversed(msgs[:MISSED_LIMIT]), None)
+        return shown, len(msgs) > MISSED_LIMIT
 
     async def _message(self, message_id: int) -> Message:
         # The signature names the raw `types.Message`, which Telethon replaces
@@ -454,7 +462,8 @@ class MtprotoChat:
         )
         async def chat(args: ChatArgs) -> ToolResult:
             if (id := alone(args)) is not None:
-                return {'content': [full(await self.mtproto.describe([await self._message(id)]))]}
+                shown = await self.mtproto.describe([await self._message(id)], None)
+                return {'content': [full(shown)]}
             entity = await self._entity()
             limit = min(args.get('limit', 50), HISTORY_LIMIT)
             sender = from_user = None
@@ -486,7 +495,8 @@ class MtprotoChat:
                 offset = chunk[-1].id
             else:
                 cut = True
-            content = [await listing(await self.mtproto.describe(reversed(msgs[:limit])), known)]
+            shown = await self.mtproto.describe(reversed(msgs[:limit]), None)
+            content = [await listing(shown, known)]
             if cut:
                 content.append(
                     {

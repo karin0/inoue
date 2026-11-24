@@ -188,3 +188,21 @@ so the agent reaches a chat only while the `AiGrant` table holds a grant of
 `USER_ID` for it. Only the buttons of the request show the answer, and the text
 stays the request, since Claude reads the request in the record of the chat and
 could take an answer there for the state of its grant.
+
+## Isolation
+
+`/isolate` toggles the isolation of the agent of its topic. Of what the agents
+write, only the notes on stickers reach the context of another agent without an
+act of either agent, since a note comes with its sticker in every prompt and
+tool result. An isolated agent therefore reads only its own note on a sticker,
+as a note without an author, while the other agents keep reading its notes. The
+record keeps neither `/isolate` nor its answer, since the agent would read them
+there. Be aware that a context keeps the notes that it read before the isolation
+until `/clear`.
+
+An isolated agent still knows of the other agents, since its system prompt
+describes them, the agents tool lists them and their texts reach it. The agents
+tool and the `to` of the send tool stay, since an agent without them could not
+answer a text of another agent, and its system prompt would describe the agents
+all the same. An agent that knows of no other agent would need a system prompt
+of its own.

@@ -201,6 +201,11 @@ class History:
                 raise ValueError(f'No message {message_id} in this chat.')
 
 
+def placed(reader: int | None) -> dict[str, Any]:
+    '''The third sticker of the cats as a message shows it to `reader`.'''
+    return packs.place('cats_by_bot', 2, packs.notes(('u2',), reader).get('u2', {}))
+
+
 async def test_a_note_finds_its_sticker_at_its_number_in_its_pack():
     tool = packs.stickers_tool(cast('ChatHistory', History()), None)
     assert text(await run(tool, {'note': 'Hugs', 'sticker': 'cats_by_bot/0'})) == 'Noted.'
@@ -257,14 +262,45 @@ async def test_each_agent_writes_only_its_own_note_and_reads_every_note(telegram
     assert not packs.GRID_DIR.exists()
     weeping = {'agent': 'topic-3', 'at': AT, 'note': 'weeping'}
     tears = {'agent': None, 'at': AT, 'note': 'tears'}
-    assert packs.place('cats_by_bot', 2, 'u2') == {
+    assert placed(None) == {
         'sticker': 'cats_by_bot/2',
         'notes': [{'agent': 'claw', 'at': AT, 'note': 'sobbing'}, weeping, tears],
     }
 
     assert text(await run(claw, {'note': '', 'sticker': 'cats_by_bot/2'})) == 'Deleted your note.'
     assert (await run(claw, {'note': '', 'sticker': 'cats_by_bot/2'}))['is_error']
-    assert packs.place('cats_by_bot', 2, 'u2')['notes'] == [weeping, tears]
+    assert placed(None)['notes'] == [weeping, tears]
+
+
+async def test_an_isolated_agent_reads_only_its_own_note_without_an_author():
+    assert db.toggle_ai_isolated(USER_ID, 5, '/ai')
+    main, alone, guest = (packs.stickers_tool(None, a) for a in (3, 5, None))
+    await run(main, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
+    await run(guest, {'note': 'tears', 'sticker': 'cats_by_bot/2'})
+    await run(main, {'note': 'purring', 'sticker': 'cats_by_bot/0'})
+    assert placed(5) == {'sticker': 'cats_by_bot/2'}
+    assert json.loads(text(await run(alone, {'query': 'r'}))) == []
+    noted = await run(alone, {'note': 'sobbing', 'sticker': 'cats_by_bot/2'})
+    assert text(noted) == 'Noted.'
+    assert placed(5) == {'sticker': 'cats_by_bot/2', 'at': AT, 'note': 'sobbing'}
+    listing = json.loads(text(await run(alone, {'name': 'cats_by_bot', 'text_only': True})))
+    assert listing['stickers'] == [
+        {'number': 0, 'emoji': '🥰'},
+        {'number': 1, 'emoji': None},
+        {'number': 2, 'emoji': '😭', 'at': AT, 'note': 'sobbing'},
+    ]
+    assert json.loads(text(await run(alone, {'query': 'i'}))) == [
+        {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'at': AT, 'note': 'sobbing'}
+    ]
+    # The other sessions read its note like that of any agent.
+    assert placed(3)['notes'] == [
+        {'agent': 'topic-3', 'at': AT, 'note': 'crying'},
+        {'agent': None, 'at': AT, 'note': 'tears'},
+        {'agent': 'topic-5', 'at': AT, 'note': 'sobbing'},
+    ]
+    assert text(await run(alone, {'note': '', 'sticker': 'cats_by_bot/2'})) == 'Deleted your note.'
+    assert placed(5) == {'sticker': 'cats_by_bot/2'}
+    assert len(placed(3)['notes']) == 2
 
 
 async def test_a_note_of_a_sticker_that_left_its_pack_says_so(monkeypatch: pytest.MonkeyPatch):

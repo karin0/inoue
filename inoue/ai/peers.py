@@ -38,6 +38,7 @@ from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult, stamp
 from .mtproto import CHUNK, mtproto, topic_of
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Iterable
     from datetime import datetime
 
     from telethon.hints import EntityLike
@@ -191,6 +192,11 @@ class Peers:
         self._cwd = cwd
         self._thread_id = thread_id
 
+    def _describe(
+        self, msgs: Iterable[patched.Message], *, topics: bool = False
+    ) -> Awaitable[list[Fields]]:
+        return self._mtproto.describe(msgs, self._thread_id, topics=topics)
+
     async def _grant(self, peer: EntityLike, topic: int):
         '''Returns once `USER_ID` grants the topic of the chat `peer`, where topic 0
         is the whole chat.'''
@@ -277,11 +283,11 @@ class Peers:
                         await changed.wait()
                 except TimeoutError:
                     if arrived and loop.time() < deadline:
-                        return {'replies': await self._mtproto.describe(reversed(await fetch()))}
+                        return {'replies': await self._describe(reversed(await fetch()))}
         finally:
             for handler in handlers:
                 client.remove_event_handler(*handler)
-        return {'replies': await self._mtproto.describe(reversed(await fetch())), 'timed_out': True}
+        return {'replies': await self._describe(reversed(await fetch())), 'timed_out': True}
 
     async def _topics(self, peer: EntityLike, limit: int, query: str | None) -> list[Fields]:
         '''The latest active `limit` topics of the forum `peer` whose titles match
@@ -301,7 +307,7 @@ class Peers:
             {
                 'id': t.id,
                 'title': visible(t.title),
-                'last': None if m is None else (await self._mtproto.describe([m]))[0],
+                'last': None if m is None else (await self._describe([m]))[0],
             }
             for t, m in zip(topics, last, strict=True)
         ]
@@ -381,7 +387,7 @@ class Peers:
                         peer, limit=limit, offset_id=before_id, search=query, reply_to=topic
                     )
                 )
-                entries = await self._mtproto.describe(
+                entries = await self._describe(
                     reversed(cast('list[patched.Message]', msgs)), topics=topic is None
                 )
             return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}

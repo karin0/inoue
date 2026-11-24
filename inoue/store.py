@@ -74,6 +74,7 @@ class DataStore:
                     idle_guest      INTEGER,
                     agent_id        TEXT,
                     agent_name      TEXT,
+                    isolated        INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (chat_id, thread_id)
                 );
 
@@ -508,6 +509,39 @@ class DataStore:
             self.conn.execute(
                 'UPDATE AiSession SET agent_name = ? WHERE chat_id = ? AND thread_id = ?;',
                 (agent_name, chat_id, thread_id),
+            )
+
+    def ai_isolated(self, chat_id: int, thread_id: int) -> bool:
+        '''Whether `/isolate` isolated the agent of the topic.'''
+        row = self.conn.execute(
+            'SELECT isolated FROM AiSession WHERE chat_id = ? AND thread_id = ?;',
+            (chat_id, thread_id),
+        ).fetchone()
+        return row is not None and bool(row[0])
+
+    def toggle_ai_isolated(self, chat_id: int, thread_id: int, cwd: str) -> bool:
+        '''Whether the agent of the topic is isolated after the toggle, where a
+        topic without a session gets one that runs in `cwd`.'''
+        with self.conn:
+            return bool(
+                self.conn.execute(
+                    '''INSERT INTO AiSession (chat_id, thread_id, cwd, isolated)
+                       VALUES (?, ?, ?, 1)
+                       ON CONFLICT (chat_id, thread_id) DO UPDATE SET isolated = NOT isolated
+                       RETURNING isolated;''',
+                    (chat_id, thread_id, cwd),
+                ).fetchone()[0]
+            )
+
+    def copy_ai_isolated(self, chat_id: int, source: int, target: int):
+        '''Isolates the agent of the topic `target` when that of `source` is.'''
+        with self.conn:
+            self.conn.execute(
+                '''UPDATE AiSession SET isolated = (
+                     SELECT isolated FROM AiSession WHERE chat_id = ?1 AND thread_id = ?2
+                   )
+                   WHERE chat_id = ?1 AND thread_id = ?3;''',
+                (chat_id, source, target),
             )
 
     def ai_agents_waiting(self, chat_id: int) -> list[tuple[int, str | None, str]]:

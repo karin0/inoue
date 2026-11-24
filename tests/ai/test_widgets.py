@@ -116,7 +116,7 @@ async def test_requests_write_the_chat_data_one_at_a_time_and_get_their_results(
     m = recorded(REF)
     assert m is not None
     assert m.api_kwargs['widget'] == {'html': '<p>a</p>', 'chat_data': '2'}
-    assert (await entry(m))['widget'] == {'data': '2'}
+    assert (await entry(m, THREAD))['widget'] == {'data': '2'}
     assert notified == [(REF, {}), (REF, {THREAD: 'two'})]
 
 

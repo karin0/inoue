@@ -46,6 +46,7 @@ BOT_ID = 7
 OWNER = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
 BOT = {'id': BOT_ID, 'is_bot': True, 'first_name': 'Bot', 'username': 'the_bot'}
 NOTHING = Known({}, {}, {}, None)
+NO_PACKS = history.Packs({}, {})
 STICKER = {
     'file_id': 's',
     'file_unique_id': 's',
@@ -917,15 +918,15 @@ def test_an_entry_shows_the_other_content_as_the_bot_api_sends_it(
     extra: dict[str, object], shown: dict[str, object]
 ):
     receive(m := message(3) | extra)
-    fields = history.describe(Message.de_json(m, None), '', {})
+    fields = history.describe(Message.de_json(m, None), '', NO_PACKS)
     del fields['from']
     assert fields == {'id': 1, **shown}
 
 
 def test_a_message_outside_the_record_has_no_id():
-    fields = history.describe(Message.de_json(message(3, 'hi'), None), 'hi', {})
+    fields = history.describe(Message.de_json(message(3, 'hi'), None), 'hi', NO_PACKS)
     assert 'id' not in fields
-    other = history.describe(Message.de_json(message(3, 'hi', chat_id=-5), None), 'hi', {})
+    other = history.describe(Message.de_json(message(3, 'hi', chat_id=-5), None), 'hi', NO_PACKS)
     assert other['id'] == 3
 
 
@@ -1027,7 +1028,7 @@ async def test_a_rich_message_without_its_source_reads_as_its_blocks():
 async def test_a_copy_of_a_rich_message_reads_as_the_bot_wrote_it():
     await respond(message(2, sender=BOT, rich_message=RICH), rich_message={'markdown': 'A **Cat**'})
     copy = Message.de_json(message(2, sender=BOT, rich_message=RICH), None)
-    assert history.describe(copy, '', {})['rich'] == {'markdown': 'A **Cat**'}
+    assert history.describe(copy, '', NO_PACKS)['rich'] == {'markdown': 'A **Cat**'}
 
 
 async def test_the_chat_tool_finds_the_text_of_a_rich_message_across_its_formatting():
@@ -1065,6 +1066,22 @@ async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes
         'sticker': 'cats_by_bot/1',
         'notes': [{'agent': None, 'at': '2026-11-09 13:46 +0900', 'note': 'a cat'}],
     }
+
+
+async def test_an_entry_shows_an_isolated_agent_only_its_own_note_on_a_sticker():
+    assert db.toggle_ai_isolated(USER_ID, 3, '/ai')
+    db.set_ai_sticker_note('s', 'cats_by_bot', None, 1794199560, 'a cat')
+    db.set_ai_sticker_note('s', 'cats_by_bot', 5, 1794199560, 'their cat')
+    receive(message(1, sticker=STICKER) | {'message_thread_id': 3, 'is_topic_message': True})
+    sticker = {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰', 'sticker': 'cats_by_bot/1'}
+
+    async def media() -> object:
+        result = await tools(3)['chat'].handler({})
+        return json.loads(result['content'][0]['text'])[0]['media']
+
+    assert await media() == sticker
+    db.set_ai_sticker_note('s', 'cats_by_bot', 3, 1794199560, 'my cat')
+    assert await media() == {**sticker, 'at': '2026-11-09 13:46 +0900', 'note': 'my cat'}
 
 
 @pytest.mark.parametrize(

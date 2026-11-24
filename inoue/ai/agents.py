@@ -46,6 +46,12 @@ def agent_name(agent: int | None) -> str:
     return (agent is not None and db.get_ai_agent_name(USER_ID, agent)) or bot.bot.first_name
 
 
+def isolated(agent: int) -> bool:
+    '''Whether `/isolate` isolated the agent of the topic `agent`, which reads
+    then only what it wrote itself of what the agents share.'''
+    return db.ai_isolated(USER_ID, agent)
+
+
 def thread_of(agent: str) -> int | None:
     '''The topic of the agent `agent`, among the topics with a session.'''
     if (m := _TOPIC.fullmatch(agent)) is None:

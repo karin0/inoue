@@ -20,7 +20,7 @@ from inoue.db import db
 from inoue.log import log
 from inoue.text import visible
 
-from .agents import agent_id
+from .agents import agent_id, isolated
 from .chat_tools import IMAGE_SIDE, Ref, ToolResult, error, image, stamp
 
 if TYPE_CHECKING:
@@ -74,31 +74,44 @@ async def fetch(names: Iterable[str]) -> dict[str, StickerSet | None]:
     return dict(zip(unique, await asyncio.gather(*map(pack, unique)), strict=True))
 
 
-def _note(agent: int | None, at: int | None, text: str) -> Fields:
-    '''A note with the id of the agent that wrote it, which is None when the
-    author is unknown.'''
-    note: Fields = {'agent': None if agent is None else agent_id(agent)}
+def _note(at: int | None, text: str) -> Fields:
+    note: Fields = {}
     if at is not None:
         note['at'] = stamp(datetime.fromtimestamp(at))
     note['note'] = text
     return note
 
 
-def _notes(file_unique_ids: Iterable[str]) -> dict[str, list[Fields]]:
+def _signed(agent: int | None, at: int | None, text: str) -> Fields:
+    '''A note with the id of the agent that wrote it, which is None when the
+    author is unknown.'''
+    return {'agent': None if agent is None else agent_id(agent), **_note(at, text)}
+
+
+def _alone(reader: int | None) -> bool:
+    '''Whether `reader` reads only its own notes, as an isolated agent does,
+    where `reader` is the topic of an agent or None for a session of another
+    chat.'''
+    return reader is not None and isolated(reader)
+
+
+def notes(file_unique_ids: Iterable[str], reader: int | None) -> dict[str, Fields]:
+    '''The fields that show `reader` the notes on each sticker of
+    `file_unique_ids` that has one: every note with its author as `notes`, or
+    for an isolated agent its own note alone.'''
+    found = db.ai_sticker_notes_of(file_unique_ids)
+    if not _alone(reader):
+        return {id: {'notes': [_signed(*n) for n in ns]} for id, ns in found.items()}
     return {
-        unique_id: [_note(*n) for n in notes]
-        for unique_id, notes in db.ai_sticker_notes_of(file_unique_ids).items()
+        id: _note(at, text) for id, ns in found.items() for agent, at, text in ns if agent == reader
     }
 
 
-def place(name: str, number: int | None, unique_id: str | None) -> Fields:
+def place(name: str, number: int | None, noted: Fields) -> Fields:
     '''The address of the sticker numbered `number` in the pack `name`, or the
-    pack alone without the number, with the notes of the sticker whose unique id
-    is `unique_id`.'''
-    fields: Fields = {'sticker': f'{name}/{number}'} if number is not None else {'pack': name}
-    if unique_id is not None and (notes := _notes((unique_id,)).get(unique_id)):
-        fields['notes'] = notes
-    return fields
+    pack alone without the number, with the fields of `notes` for the sticker.'''
+    address: Fields = {'sticker': f'{name}/{number}'} if number is not None else {'pack': name}
+    return address | noted
 
 
 async def _thumbnail(s: Sticker) -> bytes | None:
@@ -149,14 +162,12 @@ async def _grid_of(s: StickerSet) -> bytes:
     return data
 
 
-async def _show(s: StickerSet, *, grid: bool) -> ToolResult:
-    notes = _notes(x.file_unique_id for x in s.stickers)
-    entries: list[Fields] = []
-    for i, x in enumerate(s.stickers):
-        entry: Fields = {'number': i, 'emoji': x.emoji}
-        if (n := notes.get(x.file_unique_id)) is not None:
-            entry['notes'] = n
-        entries.append(entry)
+async def _show(s: StickerSet, reader: int | None, *, grid: bool) -> ToolResult:
+    noted = notes((x.file_unique_id for x in s.stickers), reader)
+    entries: list[Fields] = [
+        {'number': i, 'emoji': x.emoji, **noted.get(x.file_unique_id, {})}
+        for i, x in enumerate(s.stickers)
+    ]
     listing = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
     content = [{'type': 'text', 'text': json.dumps(listing, ensure_ascii=False)}]
     if grid:
@@ -175,8 +186,9 @@ async def _saved() -> ToolResult:
     return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
 
-async def _noted(query: str) -> ToolResult:
-    notes = db.ai_sticker_notes(query)
+async def _noted(query: str, reader: int | None) -> ToolResult:
+    alone = _alone(reader)
+    found = [n for n in db.ai_sticker_notes(query) if not alone or n[2] == reader]
 
     async def pack(name: str) -> StickerSet | TelegramError:
         try:
@@ -184,11 +196,11 @@ async def _noted(query: str) -> ToolResult:
         except TelegramError as e:
             return e
 
-    names = list({name: None for _, name, *_ in notes})
+    names = list({name: None for _, name, *_ in found})
     packs = dict(zip(names, await asyncio.gather(*map(pack, names)), strict=True))
     entries: list[Fields] = []
-    for unique_id, name, agent, at, text in notes:
-        note = _note(agent, at, text)
+    for unique_id, name, agent, at, text in found:
+        note = _note(at, text) if alone else _signed(agent, at, text)
         match packs[name]:
             case TelegramError() as e:
                 entries.append({'pack': name, **note, 'error': str(e)})
@@ -202,8 +214,9 @@ async def _noted(query: str) -> ToolResult:
 
 
 def stickers_tool(history: History | None, agent: int | None) -> SdkMcpTool[StickersArgs]:
-    '''The stickers tool, whose notes `agent` writes, which is the topic of an
-    agent of the private chat of `USER_ID` or None for any other chat.'''
+    '''The stickers tool, whose notes `agent` writes and reads as `notes`
+    shows them, which is the topic of an agent of the private chat of `USER_ID`
+    or None for any other chat.'''
 
     async def of_message(message_id: int) -> Sticker:
         if history is None:
@@ -222,7 +235,9 @@ def stickers_tool(history: History | None, agent: int | None) -> SdkMcpTool[Stic
                 return error('You have no note on the sticker.')
             return {'content': [{'type': 'text', 'text': 'Deleted your note.'}]}
         db.set_ai_sticker_note(s.file_unique_id, s.set_name, agent, int(time.time()), text)
-        noted = 'Noted.' if agent is None else f'Noted as agent {agent_id(agent)}.'
+        noted = (
+            'Noted.' if agent is None or isolated(agent) else f'Noted as agent {agent_id(agent)}.'
+        )
         return {'content': [{'type': 'text', 'text': noted}]}
 
     @tool(
@@ -245,10 +260,10 @@ def stickers_tool(history: History | None, agent: int | None) -> SdkMcpTool[Stic
             case {'note': str(text), 'message_id': int(id)} if len(args) == 2:
                 return await note(await of_message(id), text)
             case {'query': str(query)} if len(args) == 1:
-                return await _noted(query)
+                return await _noted(query, agent)
             case {'name': str(name)} if args.keys() <= {'name', 'text_only'}:
                 s = await bot.get_sticker_set(name)
-                return await _show(s, grid=not args.get('text_only'))
+                return await _show(s, agent, grid=not args.get('text_only'))
             case {'name': str(name), 'save': True} if len(args) == 2:
                 s = await bot.get_sticker_set(name)
                 if not db.add_ai_sticker_pack(s.name):
