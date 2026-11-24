@@ -6,6 +6,8 @@ messages on its own, so the ids that `USER_ID` sees over MTProto differ from the
 bot's. inoue records the messages of those chats as the bot sees them, and the
 tools of an agent read the record, whose ids are the record's own.'''
 
+import asyncio
+import functools
 import hashlib
 import json
 import re
@@ -73,11 +75,12 @@ from .screenshot import PAGE_SCREENSHOT, REFUSED, SCREENSHOT, page_screenshot, s
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from datetime import timedelta
+    from typing import Concatenate
 
     from telegram import Animation, Audio, StickerSet, Video
     from telethon.hints import EntityLike
 
-    from bot import MediaPayload
+    from bot import MediaPayload, Responder
 
     from .known import Known
     from .mtproto import Mtproto
@@ -364,9 +367,19 @@ def _kept(chat_id: int, thread_id: int) -> bool:
     return chat_id == USER_ID or db.ai_channel(chat_id, thread_id) is not None
 
 
+# The tasks that run a command of `unrecorded`. A task that such a command
+# starts, such as a turn, is none of them, where a context variable would
+# reach it.
+_unrecorded: set[asyncio.Task[object]] = set()
+
+
 def record(m: Message):
     '''Records `m` when the record keeps its topic, except a service message of
-    a channel, such as one about a member that joined the group.'''
+    a channel, such as one about a member that joined the group, and a message
+    that a command of `unrecorded` sends or edits.'''
+    # `current_task` raises outside a loop, where no command runs.
+    if _unrecorded and asyncio.current_task() in _unrecorded:
+        return
     if not _kept(m.chat.id, thread(m)) or (
         m.chat.id != USER_ID
         and not (m.text or m.caption or m.effective_attachment or 'rich_message' in m.api_kwargs)
@@ -380,6 +393,31 @@ def record(m: Message):
 
 def forget(chat_id: int, message_id: int):
     db.delete_message(chat_id, message_id)
+
+
+def unrecorded[**P, T](
+    handler: Callable[Concatenate[Responder, Message, P], Awaitable[T]],
+) -> Callable[Concatenate[Responder, Message, P], Awaitable[T]]:
+    '''`handler` of a command that the record of the private chat of `USER_ID`
+    keeps nothing of, so that no agent reads there what `USER_ID` did to its
+    session: neither the command nor a message that `handler` sends or edits.
+    A channel keeps both, since each bot keeps a record of it and the records
+    would differ.'''
+
+    @functools.wraps(handler)
+    async def unrecording(rs: Responder, msg: Message, *args: P.args, **kwargs: P.kwargs) -> T:
+        if msg.chat_id != USER_ID:
+            return await handler(rs, msg, *args, **kwargs)
+        forget(msg.chat_id, msg.message_id)
+        task = asyncio.current_task()
+        assert task is not None
+        _unrecorded.add(task)
+        try:
+            return await handler(rs, msg, *args, **kwargs)
+        finally:
+            _unrecorded.discard(task)
+
+    return unrecording
 
 
 def recorded_at(chat_id: int, message_id: int) -> tuple[Ref, Message] | None:

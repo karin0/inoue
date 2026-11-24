@@ -439,6 +439,31 @@ def in_group(
     return message(id, text, sender=sender, thread=thread) | extra | {'chat': chat}
 
 
+async def test_the_record_keeps_nothing_of_an_unrecorded_command_of_the_private_chat():
+    assert db.join_ai_channel(GROUP, 20, 10) == (1, True)
+    turns: list[asyncio.Task[None]] = []
+
+    @history.unrecorded
+    async def handle(_: object, msg: Message, answer: dict[str, object]) -> str:
+        await respond(answer)
+        # A task that the command starts, such as a turn, records its messages.
+        turns.append(asyncio.create_task(respond(message(9, 'turn', sender=BOT))))
+        await turns[-1]
+        return 'done'
+
+    receive(message(1, 'a'), command := message(2, '/rewind'))
+    answer = message(3, 'answer', sender=BOT)
+    assert await handle(MagicMock(), Message.de_json(command, None), answer) == 'done'
+    await respond(message(10, 'later', sender=BOT))
+    assert [m['text'] for m in await read({})] == ['a', 'turn', 'later']
+    # Each bot keeps a record of a channel, which would differ from the others.
+    receive(command := in_group(1, '/rewind', thread=20))
+    answer = in_group(2, 'answer', thread=20, sender=BOT)
+    await handle(MagicMock(), Message.de_json(command, None), answer)
+    listed = await read({}, thread=10)
+    assert [m['text'] for m in listed if 'channel' in m] == ['/rewind', 'answer']
+
+
 async def test_the_record_of_an_agent_reads_its_channels_with_their_ids():
     assert db.join_ai_channel(GROUP, 20, 10) == (1, True)
     assert db.join_ai_channel(GROUP, 30, 11) == (2, True)

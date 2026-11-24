@@ -116,6 +116,7 @@ from .history import (
     since,
     text_of,
     thread,
+    unrecorded,
 )
 from .known import (
     MARKDOWN,
@@ -4016,6 +4017,7 @@ async def handle_btw(rs: Responder, msg: Message, arg: MessageArg):
 
 
 @command
+@unrecorded
 async def handle_rewind(rs: Responder, msg: Message):
     '''Agent: Rewinds the session to the reply'''
     if msg.chat_id != USER_ID:
@@ -4032,6 +4034,7 @@ async def handle_rewind(rs: Responder, msg: Message):
 
 
 @command
+@unrecorded
 async def handle_forget(rs: Responder, msg: Message):
     '''Agent: Removes the reply and later messages that the context lacks from the chat history'''
     if msg.chat_id != USER_ID:
@@ -4061,8 +4064,8 @@ async def _targets(
 
 
 async def _remove(msg: Message, gone: Sequence[tuple[Ref, Message]]):
-    '''Removes `gone` and `msg` from the record.'''
-    db.delete_messages({id for id, _ in gone} | {_ref(msg)})
+    '''Removes `gone` from the record for the command `msg`.'''
+    db.delete_messages({id for id, _ in gone})
     # A removed message of `USER_ID` that waited for a turn gets none.
     for id, _ in gone:
         if (waiter := _waiters.pop(id, None)) is not None:

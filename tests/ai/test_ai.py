@@ -4750,7 +4750,7 @@ async def test_rewind_of_messages_that_the_context_lacks_changes_only_the_record
     assert recorded(3) == [1, 2]
 
 
-async def test_a_failed_rewind_changes_nothing(
+async def test_a_failed_rewind_removes_only_its_command(
     clients: list[FakeClient], topic: list[TgMessage], tmp_path: Path
 ):
     rs, msg = owner_chat('b', 3)
@@ -4764,7 +4764,7 @@ async def test_a_failed_rewind_changes_nothing(
     ]
     msg.set_reaction.assert_not_awaited()
     assert db.get_ai_session(USER_ID, 3) == (old, ai.CWD, 4)
-    assert recorded(3) == [1, 2, 3, 4, 5]
+    assert recorded(3) == [1, 2, 3, 4]
 
 
 async def test_rewind_in_a_topic_without_a_session_changes_only_the_record(
