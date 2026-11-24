@@ -53,10 +53,7 @@ context holds in every turn by reading the session's transcript through claude-a
 the CLI decides what a compaction keeps. The `AiAnswer` table records each
 message that an answer went out as with the id that the API gave the message of
 Claude that holds its text, so the context holds an answer while the transcript
-holds that message of Claude. The CLI writes an error of the API, such as an
-overload, into the transcript as a message of Claude, whose text goes out like
-an answer, but it leaves that message out of every later request, so the next
-turn lists its post in `missed` like any other message of the bot. A copy of a
+holds that message of Claude. A copy of a
 transcript keeps these ids and gets new ids of its entries. Telegram strips and cuts the text of an answer and
 returns a rich answer as blocks, so the text of a message cannot tell whether it
 is an answer.
@@ -75,3 +72,13 @@ and wrote a second text after the call that repeated the first. In the answer to
 message it turns the whole inline message into a rich message, which carries no
 media. The `inline_message_id` of the answer holds the id of its message in
 the chat, which the bot records like the id of any other answer.
+
+A turn that fails shows its error in its chat: on the status message of each
+message that it answers, in a message of the topic for each event of `USER_ID`
+that has no status message, such as a task, and in one message of the topic when
+the turn of an agent has neither, such as a wake. The CLI writes an error of the
+API, such as an overload, as a message of Claude before it ends the turn with a
+result of the same error, so the bot sends only the error of the result. The
+log of a turn goes to the log topic even while the turn answers a message, since
+a turn takes the events of other updates than the one that started it, and a
+reply of the log to that message would join the record that the agent reads.

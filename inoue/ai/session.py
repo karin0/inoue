@@ -62,6 +62,7 @@ from bot import (
     shorten,
     truncate_text,
 )
+from inoue.ctx import without_responder
 from inoue.db import db
 from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
 from inoue.log import log
@@ -843,6 +844,10 @@ class Reply:
                 await self._message(event)
 
     async def _message(self, event: AssistantMessage):
+        # The CLI writes an error of the API as a message of its own, and ends
+        # the turn with a result that holds the same error.
+        if event.model == SYNTHETIC:
+            return
         if (usage := event.usage) is not None and (
             tokens := context_tokens(event.model, usage)
         ) is not None:
@@ -917,7 +922,7 @@ class Reply:
         if (o := self.out.origin) is None:
             return
         try:
-            await o.status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
+            await o.status.edit_text(truncate_text(_described(e), MAX_TEXT_LENGTH))
         except TelegramError as e:
             log.warning('ai: status: %s', e)
 
@@ -1078,9 +1083,28 @@ def _in_turn(tool: Tool) -> Tool:
     return dataclasses.replace(tool, handler=handler)
 
 
-class ServerError(RuntimeError):
+class TurnError(RuntimeError):
+    '''An error that the CLI ended a turn with, whose text a chat shows without
+    its type.'''
+
+
+class ServerError(TurnError):
     '''An error of the API server, such as an overload, that ended a turn after
     the CLI retried its request.'''
+
+
+def _described(e: Exception) -> str:
+    '''The error `e` as a chat shows it.'''
+    if isinstance(e, TurnError):
+        return str(e)
+    return f'{type(e).__name__}: {e}' if str(e) else type(e).__name__
+
+
+def _result_error(m: ResultMessage) -> str:
+    '''The error of the result `m`, where the CLI gives an error of the API as
+    the result of the subtype `success`.'''
+    detail = '\n'.join(m.errors) if m.errors else m.result or ''
+    return detail if m.subtype == 'success' else f'{m.subtype}: {detail}'
 
 
 class Stopped(Exception):
@@ -1230,7 +1254,7 @@ def _live(name: str, fields: Fields, *, ephemeral: bool = False) -> _Event:
 
 
 def _failed(e: Exception) -> str:
-    return f'failed: {type(e).__name__}'
+    return f'failed: {_described(e)}'
 
 
 def _source(
@@ -1731,17 +1755,21 @@ class Session:
                 await run(lambda client: self._turn_of(client, events))
 
         error = None
-        try:
-            await self._stoppable(turn())
-        except Stopped:
-            pass
-        except Exception as e:
-            error = e
-        except BaseException:
-            self._untake(e for e in events if e is not made)
-            raise
-        # The lock stays held until the events are forgotten.
-        await _through(self._finish(events, error))
+        # A turn takes the events of other updates than the one that its caller
+        # handles, and a reply of the log to that update would join the record
+        # that the agent reads.
+        with without_responder():
+            try:
+                await self._stoppable(turn())
+            except Stopped:
+                pass
+            except Exception as e:
+                error = e
+            except BaseException:
+                self._untake(e for e in events if e is not made)
+                raise
+            # The lock stays held until the events are forgotten.
+            await _through(self._finish(events, error))
         return error
 
     async def _stoppable[T](self, work: Coroutine[object, object, T]) -> T:
@@ -2095,8 +2123,10 @@ class Session:
     async def _finish(self, events: Sequence[_Event], error: Exception | None):
         '''Forgets the events of a turn that ended once each that waits shows the
         `error` of the turn, or the topic shows it for an event of `USER_ID`
-        that nobody waits for. A failure to show it goes to the log, so the
-        event runs no turn again.'''
+        that nobody waits for. The topic of an agent also shows the error once
+        when no event of the turn did, such as a wake. A failure to show it
+        goes to the log, so the event runs no turn again.'''
+        told = False
         try:
             for e in events:
                 if e.waiter is not None:
@@ -2104,22 +2134,29 @@ class Session:
                         await e.waiter.settle(error)
                     except TelegramError as failed:
                         log.warning('ai: %s: status not shown: %r', self._id, failed)
+                    told |= e.waiter.reply is not None
                 if error is not None and _unwaited(e) and e.report is not None:
-                    text = e.report(error)
-                    try:
-                        await bot.send_message(
-                            USER_ID, text, message_thread_id=self._key[1] or None
-                        )
-                    except (TelegramError, TimeoutError) as failed:
-                        log.warning('ai: %s: not sent: %r: %s', self._id, failed, text)
+                    await self._tell(e.report(error))
+                    told = True
                 if e.stored is not None:
                     e.stored.forget()
+            if error is not None and not told and agent_of(*self._key) is not None:
+                names = ', '.join(dict.fromkeys(e.name for e in events))
+                await self._tell(f'The turn ({names}) {_failed(error)}')
         finally:
             for e in events:
                 if e.stored is not None:
                     _taken.difference_update(e.stored.keys)
         if error is not None:
             log.error('ai: %s: turn failed: %r', self._id, error, exc_info=error)
+
+    async def _tell(self, text: str):
+        '''Sends `text` to the topic of this agent.'''
+        text = truncate_text(text, MAX_TEXT_LENGTH)
+        try:
+            await bot.send_message(USER_ID, text, message_thread_id=self._key[1] or None)
+        except (TelegramError, TimeoutError) as failed:
+            log.warning('ai: %s: not sent: %r: %s', self._id, failed, text)
 
     async def _converse(
         self, client: ClaudeSDKClient, prompt: Fields, turn: _Turn, *, ephemeral: bool
@@ -2166,9 +2203,9 @@ class Session:
                         case ResultMessage(is_error=True, api_error_status=int(status)) if (
                             status >= 500
                         ):
-                            raise ServerError(f'{m.subtype}: {m.errors or m.result}')
+                            raise ServerError(_result_error(m))
                         case ResultMessage(is_error=True):
-                            raise RuntimeError(f'{m.subtype}: {m.errors or m.result}')
+                            raise TurnError(_result_error(m))
                         case ResultMessage(result=result):
                             return result or ''
                         case _:
@@ -2176,7 +2213,7 @@ class Session:
             finally:
                 if client is self._client:
                     self._deadline = None
-        raise RuntimeError('Claude Code ended the turn without a result')
+        raise TurnError('Claude Code ended the turn without a result')
 
     async def _read_tokens(self, session_id: str, cwd: str):
         tokens = await asyncio.to_thread(_context, session_id, cwd)
@@ -2614,9 +2651,9 @@ class Session:
     def _arm_idle(self, at: float):
         db.set_ai_idle(*self._key, (int(at), self._guest))
         # The bot waits for every task of `create_task` before it exits, and
-        # this one sleeps for most of an hour. The turn of a timer answers no
-        # update that was handled when the timer was set, whose responder
-        # would otherwise receive the warnings of the turn.
+        # this one sleeps for most of an hour. A timer answers no update that
+        # was handled when it was set, whose responder would otherwise receive
+        # the warnings of its compaction.
         self._idle = asyncio.create_task(self._expire(at), context=contextvars.Context())
 
     @classmethod
@@ -3662,7 +3699,7 @@ async def _shows_error(status: EditHandle) -> AsyncGenerator[None]:
     try:
         yield
     except Exception as e:
-        await status.edit_text(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
+        await status.edit_text(truncate_text(_described(e), MAX_TEXT_LENGTH))
         raise
 
 
@@ -3797,7 +3834,7 @@ async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
         return await rs.reply_cached(str(e))
     topic = await bot.create_forum_topic(USER_ID, 'Fork')
     if (e := await s.fork(topic.message_thread_id, cwd)) is not None:
-        return await rs.reply_cached(truncate_text(f'{type(e).__name__}: {e}', MAX_TEXT_LENGTH))
+        return await rs.reply_cached(truncate_text(_described(e), MAX_TEXT_LENGTH))
     await rs.reply_cached('Forked the session into a new topic.')
 
 

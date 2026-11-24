@@ -83,10 +83,11 @@ from inoue.ai.session import (
     handle_usage,
     is_answer,
 )
-from inoue.ctx import Context, get_context, use_context
+from inoue.ctx import Context, get_context, get_ctx_rs, use_context
 from inoue.db import db
 from inoue.driver import DriverImpl
-from inoue.env import ME_LOWER, USER_ID
+from inoue.env import LOG_THREAD_ID, ME_LOWER, USER_ID
+from inoue.log import notify
 from inoue.text import tilde
 from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, settle, transcript
 
@@ -532,7 +533,7 @@ async def test_a_failed_turn_shows_the_error_and_the_next_turn_resumes(
 ):
     rs, msg = guest('fail')
     await handle_ai(rs, msg, 'fail')
-    assert rs.handle.edits[-1][0] == "RuntimeError: error_during_execution: ['boom']"
+    assert rs.handle.edits[-1][0] == 'error_during_execution: boom'
     assert not rs.handle.deleted
     assert clients[0].disconnected
 
@@ -2681,6 +2682,7 @@ async def test_a_failed_fork_leaves_no_session_in_its_topic(
     caplog: pytest.LogCaptureFixture,
     clients: list[FakeClient],
     topics: AsyncMock,
+    posts: AsyncMock,
 ):
     await owner('a')
 
@@ -2692,6 +2694,9 @@ async def test_a_failed_fork_leaves_no_session_in_its_topic(
     rs, msg = owner_chat('/fork')
     await handle_fork(rs, msg, '')
     assert rs.replies == [('RuntimeError: boom', None, None)]
+    [posted] = posts.call_args_list
+    assert posted.args == (USER_ID, 'The turn (wake) failed: RuntimeError: boom')
+    assert posted.kwargs['message_thread_id'] == 9
     assert db.get_ai_session(USER_ID, 9) is None
     assert not db.is_ai_chat(USER_ID, 9)
     assert (USER_ID, 9) not in ai.sessions
@@ -3068,7 +3073,10 @@ async def test_a_message_of_the_owner_that_waited_through_a_stop_runs_its_turn_a
     [posted] = posts.await_args_list
     if text == 'fail':
         # Nobody waits for the turn, so the topic shows its error.
-        assert posted.args == (USER_ID, f'The turn about message {ref(m)} failed: RuntimeError')
+        assert posted.args == (
+            USER_ID,
+            f'The turn about message {ref(m)} failed: error_during_execution: boom',
+        )
     else:
         # The message has lost its status, so the answer replies to the message.
         assert posted.args == (USER_ID, f'answer to {text}')
@@ -3156,7 +3164,7 @@ async def test_a_failed_turn_about_several_messages_shows_its_error_on_each_and_
     FakeClient.gate.set()
     await asyncio.gather(first, second, third)
     assert clients[0].texts == ['think', 'fail']
-    error = "RuntimeError: error_during_execution: ['boom']"
+    error = 'error_during_execution: boom'
     assert b.handle.edits[-1][0] == failed.handle.edits[-1][0] == error
     assert len([r for r in caplog.records if 'turn failed' in r.getMessage()]) == 1
 
@@ -3465,6 +3473,45 @@ async def test_a_wake_that_an_error_of_the_server_ended_runs_again_while_the_cac
     async with asyncio.timeout(1):
         await rested.wait()
     assert [c.texts for c in clients] == [['a'], *[['wake']] * wakes]
+
+
+async def test_a_failed_turn_shows_its_error_only_on_the_status_of_its_message(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # The log notifies as it does outside the tests.
+    monkeypatch.setattr(notify, '_suppressed', False)
+    monkeypatch.setattr(ai.bot, 'send_message', sent := AsyncMock())
+    monkeypatch.setattr(FakeClient, 'api_errors', {'b': [401]})
+    rs, msg = owner_chat('b', 3)
+    update = MagicMock()
+    update.effective_chat.type, update.effective_chat.id = ChatType.PRIVATE, USER_ID
+    with use_context(update, rs, None):
+        assert get_ctx_rs() is rs
+        await handle_ai(rs, msg, 'b')
+        await spin()
+    # The CLI wrote the error as a message of Claude before the result.
+    assert rs.output == ['…']
+    assert rs.handle.edits[-1][0] == 'API Error: 401'
+    # The log of the turn goes to the log topic, where a reply to the message
+    # would join the record of the agent.
+    [logged] = sent.call_args_list
+    assert logged.args[0] == USER_ID
+    assert 'turn failed' in logged.args[1]
+    assert logged.kwargs['message_thread_id'] == LOG_THREAD_ID
+
+
+async def test_the_topic_shows_the_error_of_a_failed_turn_that_no_event_shows(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
+):
+    wakes(monkeypatch, 1)
+    monkeypatch.setattr(FakeClient, 'api_errors', {'wake': [401]})
+    rs, msg = owner_chat('a', 3)
+    await handle_ai(rs, msg, 'a')
+    await settle()
+    assert [t for c in clients for t in c.texts] == ['a', 'wake']
+    [posted] = posts.call_args_list
+    assert posted.args == (USER_ID, 'The turn (wake) failed: API Error: 401')
+    assert posted.kwargs['message_thread_id'] == 3
 
 
 @pytest.mark.usefixtures('posts')
@@ -4504,7 +4551,8 @@ async def test_only_a_failed_task_of_the_owner_reaches_the_chat_with_or_without_
     ]
 
     def head(id: int, at: int) -> str:
-        return f'Task {id}, due {ai.stamp(datetime.fromtimestamp(at))}, failed: RuntimeError'
+        due = ai.stamp(datetime.fromtimestamp(at))
+        return f'Task {id}, due {due}, failed: RuntimeError: boom'
 
     assert [c.args for c in posts.call_args_list] == [
         (USER_ID, head(blank, due)),
@@ -7311,7 +7359,10 @@ async def test_a_message_of_the_owner_whose_status_fails_runs_its_turn_without_i
     assert queued() == []
     # Nobody waits for the turn, so the topic shows its error.
     if text == 'fail':
-        assert posts.call_args.args == (USER_ID, 'The turn about message 1 failed: RuntimeError')
+        assert posts.call_args.args == (
+            USER_ID,
+            'The turn about message 1 failed: error_during_execution: boom',
+        )
 
 
 async def test_a_fork_that_fails_after_a_tool_call_leaves_no_session_in_its_topic(

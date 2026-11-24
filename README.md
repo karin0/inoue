@@ -142,6 +142,10 @@ which may post it twice, and the turn goes on without a text that Telegram
 refuses. A text that starts with `[[markdown]]` goes out as a rich message
 written in Markdown, or as plain text when Telegram refuses the rich message.
 
+A turn that fails shows its error on the status message of the message that it
+answers. A turn without one, such as a wake or a task, shows it in a message of
+its topic.
+
 Claude searches and fetches the web, reads and searches the chat, reads and
 writes files, runs commands, sends a file of the host, the media of a message, a
 sticker or a dice, and reacts to a message with an emoji.

@@ -80,3 +80,17 @@ def use_context(update: Update, rs: Responder | None, sender: Sender | None):
         yield
     finally:
         current_context.reset(token)
+
+
+@contextmanager
+def without_responder():
+    '''Leaves the code inside without the responder of the update that its
+    caller handles, so `do_notify` sends what the code logs to the log topic.'''
+    if (ctx := get_context(None)) is None:
+        yield
+        return
+    token = current_context.set(ctx._replace(rs=None))
+    try:
+        yield
+    finally:
+        current_context.reset(token)
