@@ -230,10 +230,10 @@ RICH_BYTES = 35000
 UNJOINED = ReactionEmoji.ALIEN_MONSTER
 
 
-def _guide(text: str, *, channels: bool = False, joins: bool = False) -> str:
-    '''The part of the prompt that every chat shares, where `text` qualifies the
-    plain text that Claude writes, `channels` is whether a message may come from
-    a channel, and `joins` whether it may join the turn that runs.'''
+def _guide(*, channels: bool = False, joins: bool = False) -> str:
+    '''The part of the prompt that every chat shares, where `channels` is
+    whether a message may come from a channel, and `joins` whether it may join
+    the turn that runs.'''
     fields = ''
     if channels:
         fields += (
@@ -270,33 +270,29 @@ The chat tool reads the history of the chat, including the messages that your co
 lost when it was compacted or cleared, so it is worth reading whenever the conversation \
 before the message matters.
 
-Note that an answer you write appears as plain text of {text}, and the following hints are \
-recommended but not mandatory:
+The following hints are recommended but not mandatory:
 
 - Write the way people type in a chat, in the language of the conversation
 - Express what you want to share, which may match or go beyond what the message asks
-- Send a link as its bare URL, despite what WebSearch may ask for
 - Say what you found, instead of pasting raw output
 - Use relative paths from your working directory when using the shell tool
 - Save files inside your working directory, rather than in /tmp'''
 
 
-_TEXT = f'at most {MAX_TEXT_LENGTH} characters'
-_DIALECT = '''Telegram reads GitHub Flavored Markdown with `||spoiler||`, `==marked text==` \
-and `$formula$`, so escape a literal dollar sign as `\\$`.'''
+_RICH = f'''A text you write in Markdown is sent as a rich message, which holds up to \
+{RICH_BYTES} bytes and supports GitHub Flavored Markdown with `||spoiler||`, \
+`==marked text==` and `$formula$`.'''
 _REPLIES = f'''Each text that you write, before or after a tool call, and each media that \
 the send tool sends reach the chat at once as a message of their own. Each of them \
 replies to the first message of the turn in your chat, and a text that starts \
-with `[[reply_to:<id>]]` replies to the message with that id instead. A text that \
-starts with `{MARKDOWN}` is sent as a rich message, which Telegram shows formatted and \
-cuts after about {RICH_BYTES} bytes. {_DIALECT} A text can start with both marks. \
-`{SILENT}` as an answer sends no message.'''
+with `[[reply_to:<id>]]` replies to the message with that id instead. {_RICH} A plain \
+message holds at most {MAX_TEXT_LENGTH} characters. `{SILENT}` as an answer sends no \
+message.'''
 _INLINE_REPLY = f'''Your answer is one inline message, which joins every text that you \
 write and everything that you send. It can carry one media, but no voice message, video \
-note or dice. To add no caption after a media, write only `{SILENT}`. A text that starts \
-with `{MARKDOWN}` turns the message into a rich message, which Telegram shows formatted and \
-cuts after about {RICH_BYTES} bytes. {_DIALECT} A rich message cannot carry a media, so a \
-text that starts with `{MARKDOWN}` after a media appears as plain text.'''
+note or dice. To add no caption after a media, write only `{SILENT}`. {_RICH} A rich \
+message cannot carry a media, and a plain one holds at most {MAX_TEXT_LENGTH} characters \
+in all, or {MessageLimit.CAPTION_LENGTH} with a media.'''
 
 _UNATTENDED = f'''An unattended turn comes without a message of the owner, with the `message` \
 of another agent or with one of these as its `event`:
@@ -329,18 +325,18 @@ from then on.'''
 
 _PRIVATE = f'''You answer the owner in your private chat through a Telegram bot.
 
-{_guide(_TEXT, channels=True, joins=True)}
+{_guide(channels=True, joins=True)}
 
 {_REPLIES}
 
 {_UNATTENDED}'''
 
 
-def _public(text: str, replies: str, *, joins: bool) -> str:
+def _public(replies: str, *, joins: bool) -> str:
     return f'''You answer the owner through a Telegram bot. The bot posts your \
 answer in the chat of the owner's message, where everyone in the chat can read it.
 
-{_guide(text, joins=joins)}
+{_guide(joins=joins)}
 
 {replies}
 
@@ -353,12 +349,8 @@ Leave out secret values, credentials, email addresses, private host names, addre
 file paths and file contents that the owner did not ask to show.'''
 
 
-_PUBLIC = _public(_TEXT, _REPLIES, joins=True)
-_INLINE = _public(
-    f'at most {MAX_TEXT_LENGTH} characters in all, or {MessageLimit.CAPTION_LENGTH} with a media',
-    _INLINE_REPLY,
-    joins=False,
-)
+_PUBLIC = _public(_REPLIES, joins=True)
+_INLINE = _public(_INLINE_REPLY, joins=False)
 
 COMPACT_INSTRUCTIONS = '''In the analysis, go through the conversation in order and note \
 for each message its id, roughly when it was sent, who sent it, what it said, how you \

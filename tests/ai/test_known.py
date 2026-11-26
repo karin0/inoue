@@ -151,6 +151,50 @@ def test_the_marks_that_start_a_text_tell_how_it_goes_out(text: str, answer: Mar
 
 
 @pytest.mark.parametrize(
+    'text',
+    [
+        '**身体\N{FULLWIDTH COLON}**我自己还好',
+        '它在**「重点」**里',
+        '改 `known.py` 就行',
+        '见 [文档](https://example.com/a)',
+        '## 结论\n\n可以',
+        '| a | b |\n| --- | :-: |\n| 1 | 2 |',
+        '~~旧方案~~',
+        '答案是 ||42||',
+        '> 引用\n\n回答',
+        '先这样\n\n```\nls\n```',
+        '$$\nx^2\n$$',
+        '面积是 $\\pi r^2$',
+    ],
+)
+def test_a_text_formatted_in_markdown_goes_out_as_a_rich_message(text: str):
+    assert marked(text) == Marked(text, None, text)
+    assert marked(f'[[reply_to:5]] {text}') == Marked(text, Ref(5), text)
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        '- 一\n- 二\n\n1. 三',
+        '这是 *斜体* 和 _斜体_',
+        '__init__ 和 foo_bar_baz',
+        '2*3*4 = 24, a * b * c',
+        'f(*args, **kwargs)',
+        '花了 $5 和 $6、价格是$100、汇率$7',
+        '~/lark/dev/inoue、~/lark/dev',
+        '《~那天~》',
+        '填空 ____ 和 ____',
+        '#42 修好了',
+        'a == b 且 a || b || c',
+        '---\n\n    缩进',
+        '`` 和 ` 单独',
+    ],
+)
+def test_a_text_without_markdown_formatting_goes_out_plain(text: str):
+    assert marked(text) == Marked(text, None, None)
+
+
+@pytest.mark.parametrize(
     ('text', 'answer'),
     [
         ('a_b.\n\n[[markdown]]\n# hi', Marked('a_b.\n\n# hi', None, 'a\\_b\\.\n\n# hi')),

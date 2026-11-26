@@ -139,8 +139,8 @@ once inoue starts again.
 
 A text of Claude that fails with a flood wait or a network error is sent again,
 which may post it twice, and the turn goes on without a text that Telegram
-refuses. A text that starts with `[[markdown]]` goes out as a rich message
-written in Markdown, or as plain text when Telegram refuses the rich message.
+refuses. A text that Claude writes in Markdown goes out as a rich message, or as
+plain text when Telegram refuses the rich message.
 
 A turn that fails shows its error on the status message of the message that it
 answers. A turn without one, such as a wake or a task, shows it in a message of

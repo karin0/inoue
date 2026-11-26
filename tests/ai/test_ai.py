@@ -1417,16 +1417,18 @@ async def test_a_dice_of_a_turn_without_a_message_goes_to_its_topic(
     send.assert_awaited_once_with(CHAT_ID, emoji='🎲', message_thread_id=5, reply_parameters=None)
 
 
-async def test_a_text_that_starts_with_the_markdown_mark_goes_out_as_a_rich_message():
+async def test_a_text_formatted_in_markdown_goes_out_as_a_rich_message():
     rs, msg = guest('a')
     rs.handle.message = MagicMock(name='message', message_id=31)
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
-    await reply.see(AssistantMessage([TextBlock('[[markdown]]\n# a')], 'model', message_id='a'))
+    await reply.see(AssistantMessage([TextBlock('# a')], 'model', message_id='a'))
     assert db.ai_answer(CHAT_ID, 31) == 'a'
-    await reply.see(AssistantMessage([TextBlock('[[reply_to:5]][[markdown]] b')], 'model'))
-    assert rs.rich == ['# a', 'b']
-    assert rs.quotes == [None, 5]
-    assert rs.replies == []
+    await reply.see(AssistantMessage([TextBlock('[[reply_to:5]] **b**')], 'model'))
+    await reply.see(AssistantMessage([TextBlock('[[markdown]] c')], 'model'))
+    assert rs.rich == ['# a', '**b**', 'c']
+    assert rs.quotes == [None, 5, None]
+    await reply.see(AssistantMessage([TextBlock('- d\n- ~/e')], 'model'))
+    assert [text for text, *_ in rs.replies] == ['- d\n- ~/e']
 
 
 @pytest.mark.parametrize('rich', [True, False])
@@ -1443,11 +1445,11 @@ async def test_a_text_with_the_markdown_mark_on_a_later_line_goes_out_as_one_mes
         assert [text for text, *_ in rs.replies] == ['a.\n\n# b']
 
 
-async def test_a_marked_text_that_a_reply_cannot_take_as_a_rich_message_goes_out_plain():
+async def test_a_formatted_text_that_a_reply_cannot_take_as_a_rich_message_goes_out_plain():
     rs, msg = guest('a')
     rs.rich = None
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
-    await reply.see(AssistantMessage([TextBlock('[[markdown]] # a')], 'model'))
+    await reply.see(AssistantMessage([TextBlock('# a')], 'model'))
     assert [text for text, *_ in rs.replies] == ['# a']
 
 
@@ -1457,7 +1459,7 @@ async def test_a_rich_message_that_telegram_refuses_goes_out_plain(
     rs, msg = guest('a')
     monkeypatch.setattr(type(rs), 'reply_rich', rich := AsyncMock(side_effect=BadRequest('bad')))
     reply = ai.Reply(CHAT_ID, 0, ai.Origin(rs, msg.message_id, rs.handle, guest=False))
-    await reply.see(AssistantMessage([TextBlock('[[markdown]] # a')], 'model'))
+    await reply.see(AssistantMessage([TextBlock('# a')], 'model'))
     rich.assert_awaited_once()
     assert [text for text, *_ in rs.replies] == ['# a']
 
@@ -1468,7 +1470,7 @@ async def test_a_rich_message_of_a_turn_without_a_message_goes_to_its_topic(
     request = AsyncMock(return_value=MagicMock(name='sent', message_id=32))
     monkeypatch.setattr(ai.bot, 'do_api_request', request)
     reply = ai.Reply(CHAT_ID, 5, None)
-    await reply.see(AssistantMessage([TextBlock('[[markdown]]# a')], 'model', message_id='a'))
+    await reply.see(AssistantMessage([TextBlock('# a')], 'model', message_id='a'))
     request.assert_awaited_once_with(
         'sendRichMessage',
         {
@@ -4665,7 +4667,7 @@ async def test_a_turn_about_a_message_without_a_responder_replies_to_it(
     media.send.assert_awaited_once_with(USER_ID, caption=None, message_thread_id=3, reply_to=9)
 
     monkeypatch.setattr(ai, 'send_rich', rich := AsyncMock(return_value=MagicMock(message_id=1)))
-    await reply.see(AssistantMessage([TextBlock('[[markdown]][[reply_to:1]]# hi')], 'model'))
+    await reply.see(AssistantMessage([TextBlock('[[reply_to:1]]# hi')], 'model'))
     rich.assert_awaited_once_with(USER_ID, '# hi', message_thread_id=3, reply_to=5)
 
     monkeypatch.setattr(ai.bot, 'set_message_reaction', react := AsyncMock())

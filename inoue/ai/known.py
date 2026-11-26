@@ -18,10 +18,32 @@ if TYPE_CHECKING:
     from .mtproto import Fields
 
 _CONTEXT = ('chat', 'bot')
+# The formatting that Claude means a text to have. Italics, lists, `__`, `==`
+# and a `$` pair without LaTeX stay out, since plain texts write the same
+# characters as factors, names, amounts and operators, and Telegram's parser
+# would format them. A CommonMark parser takes as plain the bold that Claude
+# often closes after a punctuation mark and before a letter, and two paths
+# `~/a、~/b` as struck through.
+_FORMATTED = re.compile(
+    r'\*\*(?!\s)[^*\n]+(?<!\s)\*\*'
+    r'|^[ \t]*(?:```|~~~)'
+    r'|(?<!`)`[^`\n]+`(?!`)'
+    r'|!?\[[^\]\n]+\]\([^)\s]+\)'
+    r'|^#{1,6} \S'
+    # The delimiter row of a table.
+    r'|^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\|'
+    r'|~~(?!\s)[^~\n]+(?<!\s)~~'
+    r'|\|\|(?!\s)[^|\n]+(?<!\s)\|\|'
+    r'|^> ?\S'
+    r'|\$\$'
+    r'|(?<![\\$\w])\$(?!\s)[^$\n]*[\\^_{}][^$\n]*(?<!\s)\$',
+    re.MULTILINE,
+)
+# A session whose system prompt asked it to start a formatted text with this
+# mark writes it until its context is compacted or cleared, sometimes at the
+# start of a later line, after a plain text.
 MARKDOWN = '[[markdown]]'
 _MARK = re.compile(r'\s*\[\[(?:reply_to:(\d+)|markdown)\]\]\s*')
-# Claude sometimes writes `[[markdown]]` at the start of a later line, after a
-# plain text.
 _LATER_MARKDOWN = re.compile(r'^[ \t]*\[\[markdown\]\]\s*', re.MULTILINE)
 _ABSENT = object()
 # The CLI writes an error of the API, such as an overload, as an assistant
@@ -36,7 +58,7 @@ class Marked:
     text: str
     # The message that `[[reply_to:<id>]]` replies to.
     quote: Ref | None
-    # The markdown of the rich message that `[[markdown]]` makes of the text.
+    # The markdown of the rich message that a formatted text goes out as.
     rich: str | None
 
 
@@ -48,10 +70,8 @@ def marked(text: str) -> Marked:
         else:
             quote = Ref(int(m[1]))
         text = text[m.end() :]
-    if rich:
-        return Marked(text, quote, text)
-    if (m := _LATER_MARKDOWN.search(text)) is None:
-        return Marked(text, quote, None)
+    if rich or (m := _LATER_MARKDOWN.search(text)) is None:
+        return Marked(text, quote, text if rich or _FORMATTED.search(text) else None)
     before, after = text[: m.start()].rstrip(), text[m.end() :]
     return Marked(
         '\n\n'.join(filter(None, (before, after))),

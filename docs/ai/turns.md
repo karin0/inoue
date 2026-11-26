@@ -66,15 +66,22 @@ has a system prompt of its own, which describes that answer. That message joins 
 carries at most one media with an `InputMedia` type, so it shows a sticker as a
 photo.
 
-A text that starts with `[[markdown]]` goes out as a rich message. The prompts
-tell Claude only of that place, but Claude sometimes writes the mark at the start
-of a later line, after a plain opening, so such a text goes out as a rich
-message as well, which shows the part before the mark as plain text. Be aware
-that a plain text that quotes the mark itself at the start of a line goes out
-the same way, without the mark, since no syntax tells the two apart. The send
+A text that Claude writes in Markdown goes out as a rich message, whose markdown
+Telegram parses. A regular expression in `inoue/ai/known.py` finds the
+formatting that Claude means, and leaves out lists, italics and the characters
+that plain texts also use, such as `$` before an amount and `~` before a path,
+since Telegram's parser would format them and change a plain text. A CommonMark
+parser would misjudge Claude's texts in both directions, since it refuses a bold
+that closes after a punctuation mark, as in `**标签：**文字`, and takes two paths
+`~/a、~/b` as struck through. A mark at the start of a formatted text would not
+work, since Claude left out `[[markdown]]`, which the prompts once asked for, in
+most formatted texts. A session that started under those prompts writes the mark
+until its context is compacted or cleared, so the bot still takes it at the
+start of a line and sends the text as a rich message.
+The send
 tool has no rich message, since Claude rarely called it for a formatted answer
 and wrote a second text after the call that repeated the first. In the answer to a guest
-message it turns the whole inline message into a rich message, which carries no
+message a formatted text turns the whole inline message into a rich message, which carries no
 media. The `inline_message_id` of the answer holds the id of its message in
 the chat, which the bot records like the id of any other answer.
 
