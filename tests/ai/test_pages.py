@@ -202,7 +202,7 @@ async def test_the_page_tool_keeps_the_link_of_a_file_and_replaces_its_on_reques
     assert other != f'https://t.me/test_bot?startapp={id}'
 
     allowed = False
-    with pytest.raises(ValueError, match='did not allow shell commands'):
+    with pytest.raises(ValueError, match='Shell commands are not allowed'):
         await tool.handler({'path': 'page.html', 'on_request': 'handler'})
     with pytest.raises(ValueError, match='No file at'):
         await tool.handler({'path': 'missing.html'})

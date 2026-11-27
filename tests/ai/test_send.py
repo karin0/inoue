@@ -440,7 +440,7 @@ async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows
         dice=AsyncMock(),
         agent=AgentSends(3, widget, AsyncMock()),
     )
-    with pytest.raises(ValueError, match='did not allow shell commands'):
+    with pytest.raises(ValueError, match='Shell commands are not allowed'):
         await tool.handler({'widget': {'path': 'a.html', 'on_request': 'h'}})
     assert 'refused: on_request h' in caplog.text
     widget.assert_not_awaited()

@@ -238,7 +238,7 @@ def executable(cwd: str, name: str, who: str, *, allowed: bool) -> str:
     like a shell command.'''
     if not allowed:
         log.warning('%s: refused: on_request %s', who, name)
-        raise ValueError('The owner did not allow shell commands in this turn.')
+        raise ValueError('Shell commands are not allowed in this turn.')
     path = os.path.abspath(Path(cwd, Path(name).expanduser()))
     if not (os.path.isfile(path) and os.access(path, os.X_OK)):
         raise ValueError(f'No executable file at {tilde(path)}.')
@@ -281,7 +281,7 @@ def shell_tool(
         if not allowed():
             # The prompt tells the model whether the turn allows the shell.
             log.warning('shell: %d: refused: %s', chat_id, command)
-            return _result('The owner did not allow shell commands in this turn.', error=True)
+            return _result('Shell commands are not allowed in this turn.', error=True)
         secs = args.get('timeout', DEFAULT_SECS)
         if not 0 < secs <= MAX_SECS:
             return _result(f'timeout must be between 1 and {MAX_SECS}.', error=True)
@@ -349,13 +349,13 @@ def file_hook(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> HookMatche
             }
         log.warning('%s: %d: refused: %s', name, chat_id, path)
         action = (
-            'reading files outside your working directory' if name == 'Read' else 'writing files'
+            'Reading files outside your working directory' if name == 'Read' else 'Writing files'
         )
         return {
             'hookSpecificOutput': {
                 'hookEventName': 'PreToolUse',
                 'permissionDecision': 'deny',
-                'permissionDecisionReason': f'The owner did not allow {action} in this turn.',
+                'permissionDecisionReason': f'{action} is not allowed in this turn.',
             }
         }
 
