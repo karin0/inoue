@@ -1,4 +1,5 @@
 import asyncio
+import ipaddress
 import json
 import os
 import shlex
@@ -7,6 +8,7 @@ import uuid
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
+from urllib.parse import urlsplit
 
 from claude_agent_sdk import HookMatcher, tool
 
@@ -43,6 +45,8 @@ KEEP_BYTES = 15_000
 ASK_BYTES = 1 << 20
 # `systemctl stop` exits with this when the scope already ended.
 NOT_LOADED = 5
+# How long the web fetch hook waits for the addresses of a host.
+RESOLVE_SECS = 10
 
 
 class ShellArgs(TypedDict):
@@ -356,3 +360,50 @@ def file_hook(cwd: str, chat_id: int, allowed: Callable[[], bool]) -> HookMatche
         }
 
     return HookMatcher(matcher='|'.join(('Read', *FILE_TOOLS)), hooks=[gate])
+
+
+async def _private(url: str) -> str | None:
+    '''Why `url` may lead to this machine or its local network: its host has
+    an address that is not public, or none that this hook could find.'''
+    # The CLI parses a URL as a browser does, which reads `\` in an http URL as
+    # `/`, while `urlsplit` would take the host from after an `@` behind it.
+    if not (host := urlsplit(url.replace('\\', '/')).hostname):
+        return 'no host'
+    try:
+        async with asyncio.timeout(RESOLVE_SECS):
+            infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+    except (OSError, TimeoutError) as e:
+        return repr(e)
+    for *_, address in infos:
+        # An IPv6 address may carry its zone after `%`.
+        if not ipaddress.ip_address(str(address[0]).partition('%')[0]).is_global:
+            return str(address[0])
+    return None
+
+
+def fetch_hook(chat_id: int, allowed: Callable[[], bool]) -> HookMatcher:
+    '''Refuses a web fetch of a host with an address that is not public in a
+    turn that does not allow the shell, since the CLI fetches from this machine,
+    which reaches its loopback and its local network. A redirect to another
+    host comes back to Claude, whose fetch of it passes this hook again, except
+    one that only adds or drops `www.`, which the CLI follows itself. A host
+    that such a redirect leads to, or whose address changes after this hook
+    resolves it, as in DNS rebinding, still passes.'''
+
+    async def gate(
+        input: HookInput, _tool_use_id: str | None, _context: HookContext
+    ) -> HookJSONOutput:
+        assert input['hook_event_name'] == 'PreToolUse'
+        url = input['tool_input']['url']
+        if allowed() or (why := await _private(url)) is None:
+            return {}
+        log.warning('WebFetch: %d: refused: %s: %s', chat_id, url, why)
+        return {
+            'hookSpecificOutput': {
+                'hookEventName': 'PreToolUse',
+                'permissionDecision': 'deny',
+                'permissionDecisionReason': f'Fetching {url} is not allowed in this turn.',
+            }
+        }
+
+    return HookMatcher(matcher='WebFetch', hooks=[gate])

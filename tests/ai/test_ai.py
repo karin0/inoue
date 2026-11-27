@@ -1673,8 +1673,9 @@ def test_every_turn_has_the_same_tools():
         *ai.TOOLS,
     }
     assert set(cast('dict', options.mcp_servers)) == {ai.shell.SERVER, ai.SERVER}
-    [file_hook] = cast('dict', options.hooks)['PreToolUse']
+    [file_hook, fetch_hook] = cast('dict', options.hooks)['PreToolUse']
     assert file_hook.matcher == 'Read|Write|Edit'
+    assert fetch_hook.matcher == 'WebFetch'
     # The CLI reports a failed tool call as an event of its own.
     for event in ('PostToolUse', 'PostToolUseFailure'):
         [matcher, calls] = cast('dict', options.hooks)[event]

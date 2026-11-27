@@ -18,7 +18,15 @@ The tools stay the same in every turn, since Claude Code keeps the tool
 definitions of a session until its next compaction, as
 [sessions.md](sessions.md) describes. The prompt of a turn outside
 the private chat of `USER_ID` with the bot therefore states whether commands run
-and files are written in that turn, and the tools refuse the rest.
+and files are written in that turn, and the tools refuse the rest. A web fetch
+in a turn that allows no commands reaches only public addresses, since Claude
+Code fetches from the machine of inoue, which reaches its loopback and its local
+network. A hook resolves the host before the fetch, so whoever controls the DNS
+of a public host can still lead a fetch to a private address: the address may
+change after the hook resolves it, as in DNS rebinding, and Claude Code follows
+a redirect that only adds or drops `www.` without calling the hook again. A
+limit in the network cannot do better, since one CLI runs the turns that allow
+commands and those that do not.
 
 ## Commands
 

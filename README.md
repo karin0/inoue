@@ -151,7 +151,9 @@ writes files, runs commands, sends a file of the host, the media of a message, a
 sticker or a dice, and reacts to a message with an emoji.
 
 In a chat other than the private chat and the channels of agents, Claude runs
-commands and writes files only in a turn whose text starts with `!` or `！`.
+commands, writes files and fetches a web page at an address that is not public,
+such as one of the local network, only in a turn whose text starts with `!` or
+`！`.
 `USER_ID` should start a message with either only after reading what that turn
 can reach, because text that others wrote in the chat could otherwise make the
 session act on the machine. The system prompt there asks Claude to leave secret

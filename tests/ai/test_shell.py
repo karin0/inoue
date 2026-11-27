@@ -425,3 +425,81 @@ async def test_read_takes_only_an_absolute_path_in_a_turn_that_does_not_allow_th
     )
     out = cast('dict', await gate(call, None, MagicMock()))['hookSpecificOutput']
     assert out['permissionDecision'] == 'deny'
+
+
+async def fetched(url: str, *, allowed: bool) -> dict[str, Any]:
+    '''What the web fetch hook decides about `url` in a turn that `allowed`
+    the shell or not.'''
+    matcher = shell.fetch_hook(42, lambda: allowed)
+    assert matcher.matcher is not None
+    assert re.fullmatch(matcher.matcher, 'WebFetch')
+    [gate] = matcher.hooks
+    call = cast(
+        'HookInput',
+        {
+            'hook_event_name': 'PreToolUse',
+            'tool_name': 'WebFetch',
+            'tool_input': {'url': url, 'prompt': 'what'},
+        },
+    )
+    return cast('dict[str, Any]', await gate(call, None, MagicMock()))
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'http://localhost:8080/a',
+        'https://127.0.0.1/',
+        # Forms of an IPv4 address that the URL parser of the CLI also reads.
+        'http://2130706433/',
+        'http://0x7f.1/',
+        # The parser of the CLI ends the host at `\`, where 1.1.1.1 is a path.
+        'https://127.0.0.1\\@1.1.1.1/',
+        'https://[::1]/',
+        'https://[::ffff:127.0.0.1]/',
+        'https://10.0.0.5/logs',
+        'https://192.168.1.1/',
+        'http://169.254.169.254/latest/meta-data/',
+        'https://[fe80::1%25eth0]/',
+        'file:///etc/passwd',
+    ],
+)
+async def test_a_fetch_reaches_only_public_addresses_in_a_turn_without_the_shell(
+    caplog: pytest.LogCaptureFixture, url: str
+):
+    out = (await fetched(url, allowed=False))['hookSpecificOutput']
+    assert out['permissionDecision'] == 'deny'
+    assert [r.levelname for r in caplog.records] == ['WARNING']
+    assert await fetched(url, allowed=True) == {}
+
+
+async def test_a_fetch_of_a_public_address_passes():
+    assert await fetched('https://1.1.1.1/a', allowed=False) == {}
+    assert await fetched('https://[2606:4700:4700::1111]/', allowed=False) == {}
+
+
+async def test_a_fetch_is_refused_when_one_address_of_its_host_is_not_public(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    async def resolve(host: str, port: None) -> list[tuple[object, ...]]:
+        assert (host, port) == ('mixed.example', None)
+        return [(0, 0, 0, '', ('8.8.8.8', 0)), (0, 0, 0, '', ('10.1.2.3', 0))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', resolve)
+    out = (await fetched('https://mixed.example/', allowed=False))['hookSpecificOutput']
+    assert out['permissionDecisionReason'] == (
+        'Fetching https://mixed.example/ is not allowed in this turn.'
+    )
+    assert caplog.records[-1].getMessage().endswith(': 10.1.2.3')
+
+
+async def test_a_fetch_of_a_host_without_an_address_is_refused(monkeypatch: pytest.MonkeyPatch):
+    async def resolve(_host: str, _port: None) -> list[tuple[object, ...]]:
+        raise OSError(-2, 'Name or service not known')
+
+    monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', resolve)
+    out = (await fetched('https://nowhere.example/', allowed=False))['hookSpecificOutput']
+    assert out['permissionDecision'] == 'deny'
+    assert out['permissionDecisionReason'] == (
+        'Fetching https://nowhere.example/ is not allowed in this turn.'
+    )

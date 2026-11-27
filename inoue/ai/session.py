@@ -523,7 +523,10 @@ def _options(
     }
     tools = ['WebSearch', 'WebFetch', 'Read', *shell.FILE_TOOLS]
     hooks: dict[HookEvent, list[HookMatcher]] = {
-        'PreToolUse': [shell.file_hook(cwd, chat_id, shell_allowed)],
+        'PreToolUse': [
+            shell.file_hook(cwd, chat_id, shell_allowed),
+            shell.fetch_hook(chat_id, shell_allowed),
+        ],
         'PreCompact': [_compaction_hook(before_compaction)],
         # The CLI reports a failed tool call as an event of its own.
         'PostToolUse': [HookMatcher(hooks=[after_tool]), calls_hook],
