@@ -35,6 +35,16 @@ record lacks, such as one that a reply quotes from before the record began, has
 no id. A session of another chat reads its chat over MTProto and sees the ids
 from Telegram.
 
+The Bot API gives a guest message that a visitor sends in a private chat with
+`USER_ID`, and the message that it replies to, the ids of the visitor's account.
+inoue finds the message over MTProto by its sender, its date and its text, and
+the guest answer to it as the message of the bot after it whose date falls
+within the call that answered, give or take the difference between the clocks,
+so that the session sees both with the ids of `USER_ID`. A lookup that finds no
+message or several fails with an error, since a guess would mix up the messages
+of the two accounts. A basic group also numbers its messages per account, and a reply
+of a visitor there starts no turn.
+
 Telegram returns a rich message as blocks alone, so the request layer adds the
 markdown or the HTML of the call to the message that it records. The tools show
 that source for a rich message whose record holds it, and the blocks of every

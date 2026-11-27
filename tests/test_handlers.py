@@ -536,6 +536,53 @@ async def test_visitor_text_in_ai_mode_stays_out_of_claude(claude: AsyncMock):
     claude.assert_not_called()
 
 
+@pytest.fixture
+def visitor_claude(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    '''`handle_visitor`, which takes every message that it gets.'''
+    claude = AsyncMock(return_value=True)
+    monkeypatch.setattr(handlers, 'handle_visitor', claude)
+    monkeypatch.setattr(handlers, 'AI_CWD', '/ai')
+    return claude
+
+
+def as_visitor(edited: bool = False):
+    update = MagicMock(name='update')
+    update.edited_message = MagicMock(name='edited') if edited else None
+    return use_context(update, None, VISITOR)
+
+
+@pytest.mark.parametrize('text', ['why?', 'nc 10-', URL])
+async def test_visitor_reply_in_a_guest_chat_goes_to_claude_before_any_conversion(
+    convert: AsyncMock, run_ytdlp: AsyncMock, visitor_claude: AsyncMock, text: str
+):
+    rs = host_guest(text, _voice())
+    with as_visitor():
+        await handle_msg(rs, direct=False)
+    visitor_claude.assert_awaited_once_with(rs, rs.get_message(), text)
+    convert.assert_not_called()
+    run_ytdlp.assert_not_called()
+
+
+async def test_visitor_message_that_claude_leaves_converts_as_before(
+    convert: AsyncMock, visitor_claude: AsyncMock
+):
+    visitor_claude.return_value = False
+    with as_visitor():
+        await handle_msg(host_guest('nc 10-', _voice()), direct=False)
+    visitor_claude.assert_awaited_once()
+    convert.assert_called_once()
+
+
+async def test_visitor_edit_or_bare_reply_skips_claude(
+    convert: AsyncMock, visitor_claude: AsyncMock
+):
+    with as_visitor(edited=True):
+        await handle_msg(host_guest('why?', _voice()), direct=False)
+    with as_visitor():
+        await handle_msg(host_guest('', _voice()), direct=False)
+    visitor_claude.assert_not_called()
+
+
 @pytest.mark.usefixtures('ai_mode')
 async def test_host_edit_in_ai_mode_starts_no_turn(claude: AsyncMock, rg: AsyncMock):
     update = MagicMock(name='update')

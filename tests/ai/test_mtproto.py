@@ -2,7 +2,7 @@ import base64
 import io
 import json
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -910,3 +910,70 @@ async def test_only_a_sticker_of_a_pack_is_sent_again_from_a_chat_over_mtproto()
     for id in (4, 5):
         with pytest.raises(ValueError, match=f'Message {id} has no sticker of a pack'):
             await reader.chat(42).payload(id)
+
+
+def _found(id: int, sender_id: int, date: datetime, text: str, reply_to: int | None) -> MagicMock:
+    return MagicMock(
+        id=id,
+        sender_id=sender_id,
+        date=date,
+        message=text,
+        reply_to=None if reply_to is None else MessageReplyHeader(reply_to_msg_id=reply_to),
+    )
+
+
+def _reader(*msgs: MagicMock, calls: list[dict[str, object]]) -> mtproto.Mtproto:
+    '''A reader whose chat holds `msgs`, newest first, and that records the
+    arguments of each read in `calls`.'''
+
+    async def iter_messages(_entity: object, **kwargs: object) -> AsyncIterator[MagicMock]:
+        calls.append(kwargs)
+        for m in msgs:
+            yield m
+
+    reader = object.__new__(mtproto.Mtproto)
+    reader.client = MagicMock(get_input_entity=AsyncMock(), iter_messages=iter_messages)
+    return reader
+
+
+AT = datetime(2026, 11, 28, 3, 0, tzinfo=UTC)
+
+
+async def test_the_counterpart_of_a_message_matches_its_sender_date_and_text():
+    calls: list[dict[str, object]] = []
+    second = timedelta(seconds=1)
+    reader = _reader(
+        _found(14, 77, AT, 'why?', 3),
+        _found(13, USER_ID, AT, 'why?', 3),
+        _found(12, 77, AT, 'why', 3),
+        _found(11, 77, AT - second, 'why?', 2),
+        _found(10, 77, AT - 2 * second, 'why?', 1),
+        calls=calls,
+    )
+    assert await reader.chat(77).counterpart(77, AT, 'why?') == (14, 3)
+    assert calls == [{'offset_date': AT + second}]
+
+
+@pytest.mark.parametrize('ids', [(), (14, 13)])
+async def test_a_counterpart_that_is_not_one_message_fails(ids: tuple[int, ...]):
+    reader = _reader(*(_found(id, 77, AT, 'why?', 3) for id in ids), calls=[])
+    with pytest.raises(LookupError, match=rf'^{len(ids)} messages of 77'):
+        await reader.chat(77).counterpart(77, AT, 'why?')
+
+
+async def test_the_message_that_the_bot_sent_in_a_time_is_its_guest_answer(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
+    calls: list[dict[str, object]] = []
+    start = AT.timestamp()
+    reader = _reader(
+        _found(23, 7, AT + timedelta(seconds=5), '', None),
+        _found(22, 7, AT, '…', None),
+        _found(21, USER_ID, AT, 'hi', None),
+        calls=calls,
+    )
+    assert await reader.chat(77).sent_between(20, start + 0.2, start + 0.6) == 22
+    assert calls == [{'limit': mtproto.CHUNK, 'min_id': 20}]
+    with pytest.raises(LookupError, match=r'^0 messages of the bot after 20'):
+        await reader.chat(77).sent_between(20, start + 10, start + 11)

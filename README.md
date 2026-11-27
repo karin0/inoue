@@ -110,9 +110,10 @@ marks.
 
 ## Claude
 
-inoue answers the messages of `USER_ID` with Claude Code through
-claude-agent-sdk, on the subscription that the system `claude` is logged in
-with. `/ai` turns the answering on or off for the current chat or topic.
+inoue answers the messages of `USER_ID`, and the replies of visitors to its
+answers, with Claude Code through claude-agent-sdk, on the subscription that the
+system `claude` is logged in with. `/ai` turns the answering on or off for the
+current chat or topic.
 
 | Chat | Messages that start a turn |
 | --- | --- |
@@ -125,6 +126,13 @@ Commands keep their usual handling, and so does a guest message that asks for a
 conversion with a bare mention, a URL alone or followed by `q`, `s` or `voice`, the
 parameters of a voice conversion, or the words `rembg` and `512` of `/sticker`. An edit of a message starts no
 turn.
+
+A user of `VISITOR_USER_IDS` starts a turn by replying to an answer with text or
+content, in a guest message of a private chat with `USER_ID` or of a supergroup,
+or in a supergroup or topic after `/ai`. The turn runs in the session that the
+answer came from, and never allows what `!` allows below, even when its text
+starts with `!`. In a private chat, such a reply starts a turn only when the
+`TELETHON_*` variables are set.
 
 A message that arrives while a turn runs joins that turn after its next tool
 call. A turn in a copy of the session, such as one of `/btw`, and a turn that
@@ -155,10 +163,11 @@ commands, writes files and fetches a web page at an address that is not public,
 such as one of the local network, only in a turn whose text starts with `!` or
 `！`.
 `USER_ID` should start a message with either only after reading what that turn
-can reach, because text that others wrote in the chat could otherwise make the
-session act on the machine. The system prompt there asks Claude to leave secret
-values, file paths and other private details out of an answer that `USER_ID` did
-not ask to show.
+can reach, because text that others wrote in the chat, or that a visitor wrote
+earlier in the session, could otherwise make the session act on the machine.
+The system prompt there asks Claude to leave secret values, file paths and other
+private details out of an answer that `USER_ID` did not ask to show, and nothing
+else keeps a later turn of a visitor from showing what a turn after `!` read.
 
 ### Commands
 
@@ -228,7 +237,7 @@ reaches inoue some other way than its starting environment.
 | `AI_SETTINGS` | a Claude Code settings file for every session, such as its hooks |
 | `AI_PAGE_LISTEN` | `<host>:<port>` where inoue serves the main Mini App of the bot, which lets Claude publish pages. BotFather sets the URL of the main Mini App, an HTTPS address whose requests a reverse proxy forwards there |
 | `AI_STATUS_COMMAND` | a command that inoue runs whenever the quota changes, with the quota on its stdin as the `session_id` and `rate_limits` of the status line input of Claude Code, since the CLI draws no status line for a session of the SDK |
-| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID` |
+| `TELETHON_SESSION`, `TELETHON_API_ID`, `TELETHON_API_HASH` | the Telethon session file and the API credentials from my.telegram.org, all three letting Claude read the chats other than the private chat of `USER_ID`, read the profiles of senders in every chat, and post in other chats as `USER_ID`, and letting a visitor start a turn in a private chat with `USER_ID` |
 | `YT_DLP_COOKIE_FILE` | cookies for yt-dlp |
 | `BILIBILI_CDN_HOST` | the host that yt-dlp downloads every stream of Bilibili from, such as `upos-sz-mirrorcosov.bilivideo.com`, in place of the host that Bilibili assigns |
 | `MOTTO_FILE`, `SENTENCES_BUNDLE_DIR`, `HITOKOTO_TYPES`, `HITOKOTO_BANNED` | sources for `/greet` and `hitokoto()` |

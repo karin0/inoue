@@ -17,6 +17,13 @@ messages in order up to the first that differs from it there. A message marked
 with `!` and one that is not thus never share a turn, and keep their order. A
 guest message takes a turn of its own, since it gets one inline answer.
 
+A visitor's reply to an answer runs in the session of `USER_ID` in that chat,
+since the visitor takes part in that conversation, which a session of the
+visitor's own would leave out. Only a reply to an answer starts a turn, since
+the answer shows that `USER_ID` has a session in the chat and reads the chat
+over MTProto, while a chat where a visitor mentions the bot may lack both. The
+turn of a visitor never allows the shell, even after `!`.
+
 ## Prompts
 
 Each prompt is a JSON object that describes the message and the context around
@@ -28,8 +35,9 @@ can. Every name and text that
 people wrote stays inside a JSON string, and a `role` field marks the bot and
 `USER_ID` by their sender ids, so no text or display name can forge a message or
 a role. A forwarded message gives the text of its original author as
-`forwarded_text`, since the system prompt takes only the `text` of a message of
-`USER_ID` as an instruction.
+`forwarded_text`, and a message of a visitor gives its text as `note`, like a
+message of another agent, since the system prompt takes only the `text` of a
+message of `USER_ID` as an instruction.
 
 Every prompt, also of a turn without a message, lists the messages of the chat
 that the session has not seen, those after the latest message that a successful

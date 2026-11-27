@@ -59,7 +59,7 @@ from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
 from bot import MediaPayload, PhotoPayload, StickerPayload, disabled_button, env, tasks
-from inoue.ai import channels, floor, packs, pages, remote, tool_socket
+from inoue.ai import channels, floor, history, packs, pages, remote, tool_socket
 from inoue.ai import session as ai
 from inoue.ai.chat_tools import Ref
 from inoue.ai.history import agent_markup, record, ref
@@ -1567,6 +1567,162 @@ async def test_the_bot_knows_its_answer_to_a_guest_message_by_the_id_of_its_mess
     assert not is_answer(sent(32))
     assert not is_answer(sent(31, CHAT_ID + 1))
     assert not is_answer(None)
+
+
+VISITOR_ID = 77
+# A date of Telegram, whole seconds since the epoch.
+VISITOR_DATE = 1_764_300_000
+
+
+class VisitorMtproto(FakeMtproto):
+    '''Finds the guest message of the visitor as the message 510 of their chat
+    with the owner, which replies to the message 500, and the guest answer to
+    it as the message 511, and records the arguments of each lookup.'''
+
+    def __init__(self):
+        super().__init__()
+        self.lookups: list[tuple[object, ...]] = []
+
+    async def counterpart(self, sender: int, date: datetime, text: str) -> tuple[int, int | None]:
+        self.lookups.append((self.chat_id, sender, date, text))
+        return 510, 500
+
+    async def sent_between(self, after: int, start: float, end: float) -> int:
+        self.lookups.append((self.chat_id, after))
+        assert start <= end
+        return 511
+
+
+def visitor_guest(text: str, chat: dict[str, object] | None = None) -> TgMessage:
+    '''A guest message of the visitor with `text` in `chat`, by default their
+    private chat with the owner, which replies to the message 90 of the bot,
+    each with the id that the account of the visitor numbers it with.'''
+    chat = chat or {'id': USER_ID, 'type': 'private', 'first_name': 'Host'}
+    return TgMessage.de_json(
+        {
+            'message_id': 101,
+            'date': VISITOR_DATE,
+            'chat': chat,
+            'from': {'id': VISITOR_ID, 'is_bot': False, 'first_name': 'Vis', 'username': 'vis'},
+            'text': text,
+            'guest_query_id': 'guest',
+            'reply_to_message': {
+                'message_id': 90,
+                'date': VISITOR_DATE - 60,
+                'chat': chat,
+                'from': {'id': ai.bot.bot.id, 'is_bot': True, 'first_name': 'Bot'},
+                'text': 'an answer',
+            },
+        },
+        None,
+    )
+
+
+@pytest.fixture
+def visitor(monkeypatch: pytest.MonkeyPatch) -> VisitorMtproto:
+    monkeypatch.setattr(history, 'VISITOR_USER_IDS', {VISITOR_ID})
+    monkeypatch.setattr(ai.bot.bot, 'id', 7)
+    monkeypatch.setattr(ai, 'mtproto', mtproto := VisitorMtproto())
+    return mtproto
+
+
+@pytest.mark.parametrize('text', ['why?', '!why?'])
+async def test_a_visitor_reply_to_an_answer_joins_the_session_of_the_owner_without_the_shell(
+    clients: list[FakeClient], allowed: list[bool], visitor: VisitorMtproto, text: str
+):
+    # The answer of the owner's session, as the account of the owner numbers it.
+    db.add_ai_answer(VISITOR_ID, 500, 'earlier')
+    msg = visitor_guest(text)
+    rs = FakeResponder(text)
+    # The guest answer, as the account of the visitor numbers it.
+    rs.handle.message = sent(95)
+    assert await ai.handle_visitor(rs, msg, text)
+    assert visitor.lookups == [
+        (VISITOR_ID, VISITOR_ID, datetime.fromtimestamp(VISITOR_DATE, UTC), text),
+        (VISITOR_ID, 510),
+    ]
+    assert allowed == [False]
+    [client] = clients
+    prompt = json.loads(client.prompts[0])
+    assert prompt['chat'] == {'type': 'private', 'peer': {'name': 'Vis', 'username': 'vis'}}
+    assert prompt['shell'] is False
+    # A visitor instructs no one.
+    assert prompt['message'] == {
+        'id': 510,
+        'from': {'name': 'Vis', 'username': 'vis'},
+        'note': text,
+    }
+    assert prompt['reply_to']['id'] == 500
+    assert db.get_ai_session(USER_ID, 0) is None
+    assert db.get_ai_session(VISITOR_ID, 0) is not None
+    assert ai.sessions.keys() == {(VISITOR_ID, 0)}
+
+
+async def test_a_visitor_answer_is_known_by_the_id_that_the_owner_sees(
+    clients: list[FakeClient], visitor: VisitorMtproto
+):
+    db.add_ai_answer(VISITOR_ID, 500, 'earlier')
+    rs = FakeResponder('why?')
+    rs.handle.message = sent(95)
+    assert await ai.handle_visitor(rs, visitor_guest('why?'), 'why?')
+    assert db.ai_answer(VISITOR_ID, 511) == API_ID
+    assert db.ai_answer(VISITOR_ID, 95) is None
+
+
+async def test_a_visitor_reply_to_another_message_of_the_bot_starts_no_turn(
+    clients: list[FakeClient], visitor: VisitorMtproto
+):
+    db.add_ai_answer(VISITOR_ID, 499, 'earlier')
+    assert not await ai.handle_visitor(FakeResponder('nc'), visitor_guest('nc'), 'nc')
+    assert clients == []
+
+
+@pytest.mark.parametrize(
+    ('chat_id', 'chat'),
+    [
+        # The members of a basic group number its messages each on their own.
+        (-5, {'type': 'group', 'title': 'Room'}),
+        # The visitor talks with someone else than the owner there.
+        (3, {'type': 'private', 'first_name': 'Carol'}),
+    ],
+)
+async def test_a_visitor_reply_in_a_chat_without_the_ids_of_the_owner_starts_no_turn(
+    clients: list[FakeClient], visitor: VisitorMtproto, chat_id: int, chat: dict[str, object]
+):
+    chat = chat | {'id': chat_id}
+    db.add_ai_answer(chat_id, 90, 'earlier')
+    assert not await ai.handle_visitor(FakeResponder('why'), visitor_guest('why', chat), 'why')
+    assert visitor.lookups == []
+    assert clients == []
+
+
+async def test_a_visitor_reply_in_a_private_chat_needs_mtproto(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], visitor: VisitorMtproto
+):
+    monkeypatch.setattr(ai, 'mtproto', None)
+    db.add_ai_answer(USER_ID, 90, 'earlier')
+    assert not await ai.handle_visitor(FakeResponder('why'), visitor_guest('why'), 'why')
+    assert clients == []
+
+
+@pytest.mark.parametrize('guest', [False, True])
+async def test_a_visitor_reply_in_a_supergroup_keeps_its_ids(
+    clients: list[FakeClient], visitor: VisitorMtproto, guest: bool
+):
+    chat = {'id': -1001, 'type': 'supergroup', 'title': 'Room'}
+    msg = visitor_guest('why', chat)
+    if not guest:
+        msg = TgMessage.de_json(msg.to_dict() | {'guest_query_id': None}, None)
+    db.add_ai_answer(-1001, 90, 'earlier')
+    started = await ai.handle_visitor(FakeResponder('why'), msg, 'why')
+    # A message of a member takes a turn only in AI mode.
+    assert started == guest
+    if not guest:
+        db.toggle_ai_chat(-1001, 0)
+        assert await ai.handle_visitor(FakeResponder('why'), msg, 'why')
+    prompt = json.loads(clients[0].prompts[0])
+    assert (prompt['message']['id'], prompt['reply_to']['id']) == (101, 90)
+    assert visitor.lookups == []
 
 
 async def test_an_answer_records_the_message_that_a_plain_text_went_out_as(

@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -65,6 +66,7 @@ from .chat_tools import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from datetime import datetime
 
     from claude_agent_sdk import SdkMcpTool
     from telegram import Sticker
@@ -82,6 +84,8 @@ SCAN_CHUNKS = 10
 # Telegram may still be fetching a page, and returns a pending preview meanwhile.
 PREVIEW_TRIES = 6
 PREVIEW_WAIT = 0.5
+# How far the clock of this machine may differ from that of Telegram.
+CLOCK_SECS = 1
 
 
 async def _download(m: Message) -> bytes:
@@ -421,6 +425,53 @@ class MtprotoChat:
         ]
         shown = await self.mtproto.describe(reversed(msgs[:MISSED_LIMIT]), None)
         return shown, len(msgs) > MISSED_LIMIT
+
+    async def counterpart(self, sender: int, date: datetime, text: str) -> tuple[int, int | None]:
+        '''The id and the `reply_to` of the message with `text` that `sender`
+        sent at `date`, such as a guest message that the peer of `USER_ID` sent,
+        whose ids the Bot API gives as the account of the peer numbers them.'''
+        found: list[Message] = []
+        async for m in self.client.iter_messages(
+            await self._entity(), offset_date=date + timedelta(seconds=1)
+        ):
+            if m.date is None or m.date < date:
+                break
+            if m.sender_id == sender and (m.message or '') == text:
+                found.append(m)
+        match found:
+            case [m]:
+                header = m.reply_to
+                return m.id, (
+                    header.reply_to_msg_id if isinstance(header, MessageReplyHeader) else None
+                )
+            case _:
+                raise LookupError(
+                    f'{len(found)} messages of {sender} at {date} with its text in chat '
+                    f'{self.chat_id}'
+                )
+
+    async def sent_between(self, after: int, start: float, end: float) -> int:
+        '''The id of the message that the bot sent after the message `after`
+        between the Unix times `start` and `end`, such as the guest answer of a
+        call in that time, whose id the Bot API gives as the account of the
+        caller numbers it.'''
+        found = [
+            m.id
+            async for m in self.client.iter_messages(
+                await self._entity(), limit=CHUNK, min_id=after
+            )
+            if m.sender_id == bot.bot.id
+            and m.date is not None
+            and start - CLOCK_SECS <= m.date.timestamp() <= end + CLOCK_SECS
+        ]
+        match found:
+            case [id]:
+                return id
+            case _:
+                raise LookupError(
+                    f'{len(found)} messages of the bot after {after} between {start:.0f} and '
+                    f'{end:.0f} in chat {self.chat_id}'
+                )
 
     async def _message(self, message_id: int) -> Message:
         start, hidden = self._unread()

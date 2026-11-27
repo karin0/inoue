@@ -39,10 +39,12 @@ from claude_agent_sdk import Message as Event
 from pydantic import TypeAdapter, with_config
 from telegram import (
     CallbackQuery,
+    Chat,
     Message,
     MessageReactionUpdated,
     ReactionTypeEmoji,
     ReplyParameters,
+    User,
 )
 from telegram.constants import ChatAction, ChatType, DiceEmoji, MessageLimit, ReactionEmoji
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
@@ -333,8 +335,8 @@ _PRIVATE = f'''You answer the owner in your private chat through a Telegram bot.
 
 
 def _public(replies: str, *, joins: bool) -> str:
-    return f'''You answer the owner through a Telegram bot. The bot posts your \
-answer in the chat of the owner's message, where everyone in the chat can read it.
+    return f'''You answer messages through a Telegram bot, where everyone in the \
+chat can read your answer.
 
 {_guide(joins=joins)}
 
@@ -573,12 +575,20 @@ def _cli_options(cwd: str) -> ClaudeAgentOptions:
 @dataclass(frozen=True, slots=True)
 class Origin:
     '''The message that a turn answers, the responder of that message, the
-    status message of the turn, and whether the message is a guest message.'''
+    status message of the turn, and whether the message is a guest message.
+    `answer` is the id that the session sees of the one message of a guest
+    answer whose responder gives it in the numbering of another account, as
+    for a guest message of a visitor in a private chat.'''
 
     rs: Responder
     message_id: int
     status: EditHandle
     guest: bool
+    answer: int | None = None
+
+    def id(self, handle: EditHandle) -> int | None:
+        '''The id that the session sees of the message of `handle`.'''
+        return self.answer if self.answer is not None else handle.get_message_id()
 
 
 class Outbox:
@@ -663,8 +673,9 @@ class Outbox:
     async def _post_plain(self, text: str, quote: Ref | None) -> int | None:
         '''Sends `text`, and returns the id of its message.'''
         if (o := self.origin) is not None:
-            handle = await o.rs.reply(text, quote=self._telegram(quote), allow_not_modified=True)
-            return handle.get_message_id()
+            return o.id(
+                await o.rs.reply(text, quote=self._telegram(quote), allow_not_modified=True)
+            )
         to = self.to if quote is None else self._telegram(quote)
         sent = await bot.send_message(
             self.chat_id,
@@ -679,7 +690,7 @@ class Outbox:
     async def _post_rich(self, text: str, quote: Ref | None) -> int | None:
         '''Sends `text` as a rich message, and returns the id of its message.'''
         if (o := self.origin) is not None:
-            return (await o.rs.reply_rich(text, quote=self._telegram(quote))).get_message_id()
+            return o.id(await o.rs.reply_rich(text, quote=self._telegram(quote)))
         sent = await send_rich(
             self.chat_id,
             text,
@@ -908,7 +919,7 @@ class Reply:
 
     def status(self) -> Ref | None:
         '''The id of the status message, as the session sees it.'''
-        if (o := self.out.origin) is None or (id := o.status.get_message_id()) is None:
+        if (o := self.out.origin) is None or (id := o.id(o.status)) is None:
             return None
         return self.out.ref(id)
 
@@ -1045,7 +1056,8 @@ class _Call:
     # read.
     latest: Ref
     allows_shell: bool
-    # Whether the caller answers a message of `USER_ID`.
+    # Whether the caller answers a message of `USER_ID`, or of a visitor in
+    # another chat.
     attended: bool
     # The channel whose message of an agent started the caller, whose turns
     # left it takes instead of those of its session.
@@ -1181,7 +1193,8 @@ class _Event:
     fields: Callable[[Known], Awaitable[Fields]]
     stored: _Stored | None = None
     shown: frozenset[Ref] = frozenset()
-    # Whether `USER_ID` sent the message or set the reaction.
+    # Whether `USER_ID` sent the message or set the reaction, or a visitor sent
+    # the message in another chat, which has no turns without a message.
     attended: bool = False
     # The message of this chat or topic that a turn about the event answers.
     answers: Ref | None = None
@@ -3583,7 +3596,68 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
         await s.receive(rs, msg, album)
     else:
         marked = text.startswith(SHELL_MARKS)
-        await _ask(rs, msg, s, text[1:].lstrip() if marked else text, album, marked=marked)
+        shell = _allows_shell(msg.chat_id, thread(msg), marked=marked)
+        await _ask(rs, msg, s, text[1:].lstrip() if marked else text, album, allows_shell=shell)
+
+
+async def handle_visitor(rs: Responder, msg: Message, text: str) -> bool:
+    '''Answers `msg` of a visitor when it replies to an answer of Claude, and
+    returns whether it did. The turn runs in the session of `USER_ID` that the
+    answer came from, since the visitor joins that conversation, and never
+    allows the shell.'''
+    if (seen := await _as_owner(msg)) is None or not is_answer(reply(seen[0])):
+        return False
+    msg, answered = seen
+    s = _session(msg, create=True)
+    assert s is not None
+    await _ask(rs, msg, s, text, (), allows_shell=False, answered=answered)
+    return True
+
+
+# Finds the id that a session sees of the guest answer that a call of the bot
+# between two Unix times sent.
+type _Answered = Callable[[float, float], Awaitable[int]]
+
+
+async def _as_owner(msg: Message) -> tuple[Message, _Answered | None] | None:
+    '''`msg` of a visitor as `USER_ID` sees it, when it replies to a message of
+    the bot in a chat where both read the answers of Claude: a supergroup, whose
+    members share the ids of its messages, or a private chat with `USER_ID`,
+    which MTProto reads with the ids of `USER_ID`. The second item finds the id
+    of the guest answer to `msg` there, which the responder gives in the
+    numbering of the visitor.'''
+    if (r := reply(msg)) is None or (u := r.from_user) is None or u.id != bot.bot.id:
+        return None
+    guest = msg.guest_query_id is not None
+    match msg.chat.type, msg.from_user:
+        case ChatType.SUPERGROUP, _ if guest or db.is_ai_chat(msg.chat_id, thread(msg)):
+            return msg, None
+        case ChatType.PRIVATE, User() as sender if (
+            guest and msg.chat_id == USER_ID and mtproto is not None
+        ):
+            chat = mtproto.chat(sender.id)
+            id, to = await chat.counterpart(sender.id, msg.date, msg.text or msg.caption or '')
+            if to is None:
+                raise LookupError(f'Message {id} of chat {sender.id} replies to none')
+            return _numbered(msg, sender, id, to), functools.partial(chat.sent_between, id)
+        case _:
+            return None
+
+
+def _numbered(msg: Message, sender: User, id: int, reply_to: int) -> Message:
+    '''`msg`, a guest message that `sender` sent in their private chat with
+    `USER_ID`, as `USER_ID` sees it: the message `id` of the chat with `sender`,
+    which replies to the message `reply_to`.'''
+    chat = Chat(
+        sender.id,
+        ChatType.PRIVATE,
+        username=sender.username,
+        first_name=sender.first_name,
+        last_name=sender.last_name,
+    ).to_dict()
+    data = msg.to_dict() | {'message_id': id, 'chat': chat}
+    data['reply_to_message'] = data['reply_to_message'] | {'message_id': reply_to, 'chat': chat}
+    return Message.de_json(data, None)
 
 
 async def handle_channel(rs: Responder, msg: Message, text: str, channel: int):
@@ -3638,16 +3712,18 @@ async def _ask(
     text: str,
     album: Sequence[Message],
     *,
-    marked: bool,
+    allows_shell: bool,
+    answered: _Answered | None = None,
     ephemeral: bool = False,
 ):
-    '''Answers `msg` with `text` in `s` in a turn of its own.'''
-    shell = _allows_shell(msg.chat_id, thread(msg), marked=marked)
+    '''Answers `msg` with `text` in `s` in a turn of its own, which allows the
+    shell when `allows_shell` holds. `answered` finds the id of the guest answer
+    when its responder gives it in the numbering of another account.'''
     agent = agent_of(*key(msg))
-    r, status = await _status_reply(rs, msg)
+    r, status = await _status_reply(rs, msg, answered)
     async with _shows_error(status):
         prompt = await _prompt(
-            msg, text, album, shell=None if agent is not None else shell, agent=agent
+            msg, text, album, shell=None if agent is not None else allows_shell, agent=agent
         )
     shown = frozenset(_ref(m) for m in (msg, *album))
     if (q := cast('Fields | None', prompt.get('reply_to'))) is not None and 'id' in q:
@@ -3667,7 +3743,7 @@ async def _ask(
         waiter=_Waiter(r, busy=not ephemeral and s._running_events()),
         ephemeral=ephemeral,
         guest=msg.guest_query_id is not None,
-        shell=shell,
+        shell=allows_shell,
     )
     with rs.keep_chat_action(ChatAction.TYPING):
         await s.ask(event)
@@ -3681,12 +3757,20 @@ def _folded(known: Known, prompt: Fields) -> Fields:
     return fields
 
 
-async def _status_reply(rs: Responder, msg: Message) -> tuple[Reply, EditHandle]:
-    '''The reply of a turn that answers `msg`, with its status message.'''
+async def _status_reply(
+    rs: Responder, msg: Message, answered: _Answered | None = None
+) -> tuple[Reply, EditHandle]:
+    '''The reply of a turn that answers `msg`, with its status message, which
+    is the guest answer when `msg` is a guest message, whose id `answered`
+    finds when it is given.'''
+    start = time.time()
     status = await rs.reply('…')
-    return Reply(
-        *key(msg), Origin(rs, msg.message_id, status, msg.guest_query_id is not None)
-    ), status
+    answer = None
+    if answered is not None:
+        async with _shows_error(status):
+            answer = await answered(start, time.time())
+    origin = Origin(rs, msg.message_id, status, msg.guest_query_id is not None, answer)
+    return Reply(*key(msg), origin), status
 
 
 @asynccontextmanager
@@ -4070,7 +4154,7 @@ async def handle_btw(rs: Responder, msg: Message, arg: MessageArg):
         return await rs.reply_cached('Give the message after /btw.')
     if (s := _session(msg, create=False)) is None:
         return await rs.reply_cached('No session to ask.')
-    await _ask(rs, msg, s, arg, (), marked=False, ephemeral=True)
+    await _ask(rs, msg, s, arg, (), allows_shell=True, ephemeral=True)
 
 
 @command

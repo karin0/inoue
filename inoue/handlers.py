@@ -24,7 +24,15 @@ from bot import (
 )
 
 from .ai import CWD as AI_CWD
-from .ai import channel_of, handle_ai, handle_channel, is_answer, joins_album, thread
+from .ai import (
+    channel_of,
+    handle_ai,
+    handle_channel,
+    handle_visitor,
+    is_answer,
+    joins_album,
+    thread,
+)
 from .commands import dispatch_cmd, handle_help
 from .ctx import Sender, get_context, is_admin
 from .db import db
@@ -133,8 +141,9 @@ async def handle_msg(rs: Responder, direct: bool = True):
     # When `AI_CWD` is set, the host's text in a guest message goes to Claude
     # unless it asks for a conversion, and in a chat or topic in AI mode, where
     # only commands convert, every message with content goes to Claude. A reply
-    # to an answer continues the conversation, so it goes to Claude as well. An
-    # edit leaves the turn that answered the message as it was.
+    # to an answer continues the conversation, so it goes to Claude as well,
+    # also from a visitor. An edit leaves the turn that answered the message as
+    # it was.
     text = rs.get_text().strip()
     host = AI_CWD is not None and context.sender_is_host()
     guest = host and msg.guest_query_id is not None
@@ -151,6 +160,14 @@ async def handle_msg(rs: Responder, direct: bool = True):
             return None
         return await handle_ai(rs, msg, text)
     if ai_mode:
+        return None
+    if (
+        AI_CWD is not None
+        and context.sender_is_visitor()
+        and context.update.edited_message is None
+        and content
+        and await handle_visitor(rs, msg, text)
+    ):
         return None
 
     match request:
