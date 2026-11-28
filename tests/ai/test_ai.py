@@ -532,12 +532,14 @@ async def test_clear_retires_a_session_after_its_queued_turns(clients: list[Fake
 
 
 async def test_a_failed_turn_shows_the_error_and_the_next_turn_resumes(
-    clients: list[FakeClient],
+    clients: list[FakeClient], posts: AsyncMock
 ):
     rs, msg = guest('fail')
     await handle_ai(rs, msg, 'fail')
     assert rs.handle.edits[-1][0] == 'error_during_execution: boom'
     assert not rs.handle.deleted
+    # The answer shows the error, so the bot posts nothing in the chat.
+    posts.assert_not_awaited()
     assert clients[0].disconnected
 
     await ask('a')

@@ -7,7 +7,7 @@ import asyncio
 import json
 import re
 
-from typing import TYPE_CHECKING, TypedDict, TypeGuard
+from typing import TYPE_CHECKING, TypedDict
 
 from claude_agent_sdk import tool
 
@@ -77,12 +77,6 @@ def isolated(agent: AgentKey) -> bool:
     '''Whether `/isolate` isolated the agent, which reads then only what it
     wrote itself of what the agents share.'''
     return db.ai_isolated(agent)
-
-
-def is_agent(agent: int | None) -> TypeGuard[AgentKey]:
-    '''Whether `agent`, such as one that a stored button names, is an agent of
-    this bot.'''
-    return agent is not None and db.ai_agent(agent) is not None
 
 
 def agent_with_id(id: str) -> AgentKey | None:

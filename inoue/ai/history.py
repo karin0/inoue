@@ -377,7 +377,7 @@ def reply(m: Message) -> Message | None:
     return r
 
 
-def _kept(chat_id: int, thread_id: int) -> bool:
+def kept(chat_id: int, thread_id: int) -> bool:
     '''Whether the record keeps the messages of the topic, which lies in the
     private chat of `USER_ID` or in a channel.'''
     return chat_id == USER_ID or db.ai_channel(chat_id, thread_id) is not None
@@ -396,7 +396,7 @@ def record(m: Message):
     # `current_task` raises outside a loop, where no command runs.
     if _unrecorded and asyncio.current_task() in _unrecorded:
         return
-    if not _kept(m.chat.id, thread(m)) or (
+    if not kept(m.chat.id, thread(m)) or (
         m.chat.id != USER_ID
         and not (m.text or m.caption or m.effective_attachment or 'rich_message' in m.api_kwargs)
     ):
@@ -447,9 +447,9 @@ def ref_at(chat_id: int, thread_id: int, message_id: int) -> Ref | None:
     '''The id that a session sees of the message `message_id` of the topic,
     which a message of a topic that the record keeps lacks outside the
     record.'''
-    if not _kept(chat_id, thread_id):
+    if not kept(chat_id, thread_id):
         return Ref(message_id)
-    return None if (kept := recorded_at(chat_id, message_id)) is None else kept[0]
+    return None if (found := recorded_at(chat_id, message_id)) is None else found[0]
 
 
 def ref(m: Message) -> Ref | None:
@@ -472,10 +472,10 @@ def located(chat_id: int, thread_id: int, id: Ref) -> tuple[int, int] | None:
     '''The chat and the id from Telegram of the message `id` as the session of
     the topic sees it, or None when it sees no such message. Only an agent, the
     session of a topic of the private chat of `USER_ID`, reads the record.'''
-    if chat_id != USER_ID:
+    if not kept(chat_id, thread_id):
         return chat_id, id
     agent = agent_of(chat_id, thread_id)
-    # A session of the private chat has an agent.
+    # Every session whose topic the record keeps is an agent.
     assert agent is not None
     if (m := recorded(id)) is None or not sees(agent, m):
         return None

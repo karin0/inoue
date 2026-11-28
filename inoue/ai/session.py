@@ -81,7 +81,6 @@ from .agents import (
     channel_id,
     given_name,
     has_agents,
-    is_agent,
     is_id,
     is_name,
     isolated,
@@ -114,6 +113,7 @@ from .history import (
     chat_fields,
     describe,
     entry,
+    kept,
     link,
     located,
     packs_of,
@@ -486,7 +486,7 @@ def _options(
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
     chat_tools += own
     if react is not None:
-        chat_tools.append(react_tool(chat_id, react, agents=agent is not None))
+        chat_tools.append(react_tool(chat_id, react, agents=sends is not None))
     agent_ids = None if agent is None else functools.partial(agent_id, agent)
     chat = create_sdk_mcp_server(
         SERVER,
@@ -1589,18 +1589,15 @@ class Session:
             if _pages is not None:
                 own.append(page_tool(cwd, agent, self._allows_shell))
             summary = self._keep_summary
-        # Only `USER_ID` writes in its private chat with the bot and reads the
-        # answers there. The record keeps the chat, and the inbox of an agent
-        # reads from it the messages that wait for a turn.
+        # The inbox of an agent keeps the ids of the record, and its tasks, the
+        # texts of other agents and its wakes wait there.
         history: History | None
-        if key[0] == USER_ID:
-            # Each topic of the private chat has an agent.
+        if kept(*key):
+            # Every session whose topic the record keeps is an agent.
             assert agent is not None
             self._inbox: _Inbox = _AgentInbox(agent)
             self._record = history = Record(*key, agent, mtproto, _tools)
             own += (schedule_tool(self), agents_tool(agent, _open))
-            if mtproto is not None:
-                own += Peers(mtproto, cwd, agent).tools()
             sends = AgentSends(agent, self._send_widget, self._forward)
         else:
             sends = None
@@ -1608,6 +1605,11 @@ class Session:
             self._record = None
             history = None if mtproto is None else mtproto.chat(key[0])
         self._history = history
+        # Only `USER_ID` writes in its private chat with the bot, so no one else
+        # steers what its agents read and post as `USER_ID` in other chats.
+        if mtproto is not None and key[0] == USER_ID:
+            assert agent is not None
+            own += Peers(mtproto, cwd, agent).tools()
         prompt = system_prompt(key[0], cwd, guest=guest)
 
         def options(sid: str) -> ClaudeAgentOptions:
@@ -2162,7 +2164,7 @@ class Session:
                     told = True
                 if e.stored is not None:
                     e.stored.forget()
-            if error is not None and not told and self._agent is not None:
+            if error is not None and not told:
                 names = ', '.join(dict.fromkeys(e.name for e in events))
                 await self._tell(f'The turn ({names}) {_failed(error)}')
         finally:
@@ -2427,7 +2429,7 @@ class Session:
         writer: AgentKey | Told | tuple[Remote, Fields] | None = None
         if m is not None:
             match author(m):
-                case int(agent) if agent != self._agent and is_agent(agent):
+                case int(agent) if agent != self._agent:
                     writer = agent
                 case Told() as writer:
                     pass
@@ -3157,7 +3159,7 @@ def handle_reaction(r: MessageReactionUpdated):
     if not isinstance(agent := author(m), int):
         agent = agent_of(m.chat_id, thread(m))
     emoji = ' '.join(t.emoji for t in r.new_reaction if isinstance(t, ReactionTypeEmoji))
-    if emoji and is_agent(agent):
+    if emoji and agent is not None:
         _react_for(agent, emoji, id, None)
 
 
@@ -3379,8 +3381,8 @@ async def _react_to(msg: Message, by: Remote, args: _ReactArgs) -> None:
     if (at := args.get('message')) is not None:
         if (
             (found := recorded_at(at['chat'], at['id'])) is None
-            or found[1].chat_id == USER_ID
-            or not (isinstance(writer := author(found[1]), int) and is_agent(writer))
+            or channel_of(found[1]) is None
+            or not isinstance(writer := author(found[1]), int)
         ):
             raise ValueError(f'No agent of @{bot.bot.username} wrote this message.')
         _react_for(writer, args['emoji'], found[0], (by.bot, by.agent))
@@ -3622,7 +3624,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
     rs, msg, text, album = gathered
     s = _session(msg, create=True)
     assert s is not None
-    if msg.chat_id == USER_ID:
+    if kept(msg.chat_id, thread(msg)):
         await s.receive(rs, msg, album)
     else:
         marked = text.startswith(SHELL_MARKS)
@@ -4239,7 +4241,7 @@ async def _remove(msg: Message, gone: Sequence[tuple[Ref, Message]]):
 async def handle_since(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Lets the sessions of this chat read it from the reply on, or all of it with `all`'''
     chat_id = msg.chat_id
-    if chat_id == USER_ID or channel_of(msg) is not None:
+    if kept(chat_id, thread(msg)):
         return await rs.reply_cached(
             '/since works only where the sessions read the chat from Telegram.'
         )
