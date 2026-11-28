@@ -464,22 +464,22 @@ def _options(
     react: Callable[[Ref | None, str | None], Awaitable[None]] | None,
     known: Callable[[], Awaitable[Known]],
     latest: Callable[[], Ref],
-    private: Sequence[Tool],
+    own: Sequence[Tool],
     before_compaction: Callable[[], Awaitable[None]],
     summary: Callable[[str], None] | None,
     agent: int | None,
     after_tool: HookCallback,
     shell_reached: Callable[[Mapping[str, object]], Awaitable[None]],
 ) -> ClaudeAgentOptions:
-    '''The options of a session, where `private` are the tools of the private
-    chat of `USER_ID` with the bot, `before_compaction` runs ahead of every
-    compaction, `summary` takes what each compaction wrote, and `after_tool` runs
-    after every tool call.'''
+    '''The options of a session, where `own` are its tools besides those that
+    every session has, `before_compaction` runs ahead of every compaction,
+    `summary` takes what each compaction wrote, and `after_tool` runs after every
+    tool call.'''
     assert CWD is not None
     # The tools stay the same in every turn, since the CLI announces in the
     # context each tool that a session gains or loses.
     chat_tools = [] if history is None else history.tools(cwd, known, latest)
-    chat_tools += private
+    chat_tools += own
     if react is not None:
         chat_tools.append(react_tool(chat_id, react, agents=agent is not None))
     agent_ids = None if agent is None else functools.partial(agent_id, agent)
@@ -1295,9 +1295,8 @@ class _Inbox(Protocol):
         ...
 
     @property
-    def unattended(self) -> bool:
-        '''Whether the session wakes when it idles and runs a `pre-compact` turn
-        before each compaction.'''
+    def wakes(self) -> bool:
+        '''Whether the session wakes when it idles.'''
         ...
 
     def stored(self) -> list[_Event]:
@@ -1339,7 +1338,7 @@ class _ChatInbox:
         return None
 
     @property
-    def unattended(self) -> bool:
+    def wakes(self) -> bool:
         return False
 
     def stored(self) -> list[_Event]:
@@ -1371,7 +1370,7 @@ class _AgentInbox:
         return agent_id(self.agent)
 
     @property
-    def unattended(self) -> bool:
+    def wakes(self) -> bool:
         return True
 
     def stored(self) -> list[_Event]:
@@ -1513,15 +1512,16 @@ class Session:
     time, and inoue is the only process resuming it, since two processes
     resuming one session fork its transcript silently.
 
-    The session of the private chat of `USER_ID` with the bot also runs turns
-    without a message: a wake each time it idles until `/agents` stops it,
-    each task that the schedule tool set, and a turn in a copy of
-    the session before each compaction, which writes what the context should
-    keep.'''
+    The session of an agent also runs turns without a message: a turn in a
+    copy of the session before each compaction, which writes what the context
+    should keep, and in the private chat of `USER_ID` with the bot, a wake each
+    time it idles until `/agents` stops it and each task that the schedule tool
+    set.'''
 
     __slots__ = (
         '_cwd',
         '_key',
+        '_agent',
         '_history',
         '_record',
         '_inbox',
@@ -1572,29 +1572,31 @@ class Session:
             sid = str(uuid.uuid4())
             db.add_ai_session(*key, sid, cwd)
         self._id = sid
-        # Only `USER_ID` writes in its private chat with the bot and reads the
-        # answers there, where each topic has an agent.
-        private: list[Tool] = []
-        history: History | None
-        if key[0] == USER_ID:
-            agent: int | None = key[1]
-            self._inbox: _Inbox = _AgentInbox(key[1])
-            self._record = history = Record(*key, mtproto, _tools)
-            private += (
-                schedule_tool(self),
-                name_tool(key[1]),
-                agents_tool(key[1], _open),
-                edit_tool(key[1]),
-                request_tool(key[1], lambda: self._current().source, _notified, _tools),
+        self._agent = agent = agent_of(*key)
+        own: list[Tool] = []
+        summary = None
+        if agent is not None:
+            own += (
+                name_tool(agent),
+                edit_tool(agent),
+                request_tool(agent, lambda: self._current().source, _notified, _tools),
             )
             if _pages is not None:
-                private.append(page_tool(cwd, key[1], self._allows_shell))
-            if mtproto is not None:
-                private += Peers(mtproto, cwd, key[1]).tools()
-            sends = AgentSends(key[1], self._send_widget, self._forward)
+                own.append(page_tool(cwd, agent, self._allows_shell))
             summary = self._keep_summary
+        # Only `USER_ID` writes in its private chat with the bot and reads the
+        # answers there. The record keeps the chat, and the inbox of an agent
+        # reads from it the messages that wait for a turn.
+        history: History | None
+        if key[0] == USER_ID:
+            self._inbox: _Inbox = _AgentInbox(key[1])
+            self._record = history = Record(*key, mtproto, _tools)
+            own += (schedule_tool(self), agents_tool(key[1], _open))
+            if mtproto is not None:
+                own += Peers(mtproto, cwd, key[1]).tools()
+            sends = AgentSends(key[1], self._send_widget, self._forward)
         else:
-            agent = sends = summary = None
+            sends = None
             self._inbox = _ChatInbox()
             self._record = None
             history = None if mtproto is None else mtproto.chat(key[0])
@@ -1616,7 +1618,7 @@ class Session:
                 react=None if guest else self._react,
                 known=self.known,
                 latest=self._answered,
-                private=private,
+                own=own,
                 before_compaction=self._before_compaction,
                 summary=summary,
                 agent=agent,
@@ -1893,7 +1895,7 @@ class Session:
                 return head | {
                     'message': {'id': source}
                     if m is None
-                    else known.fold(await entry(m, agent_of(*self._key)))
+                    else known.fold(await entry(m, self._agent))
                 }
             return dict(head)
 
@@ -2148,7 +2150,7 @@ class Session:
                     told = True
                 if e.stored is not None:
                     e.stored.forget()
-            if error is not None and not told and agent_of(*self._key) is not None:
+            if error is not None and not told and self._agent is not None:
                 names = ', '.join(dict.fromkeys(e.name for e in events))
                 await self._tell(f'The turn ({names}) {_failed(error)}')
         finally:
@@ -2162,7 +2164,7 @@ class Session:
         '''Sends `text` to the topic of this agent.'''
         text = truncate_text(text, MAX_TEXT_LENGTH)
         try:
-            await bot.send_message(USER_ID, text, message_thread_id=self._key[1] or None)
+            await bot.send_message(self._key[0], text, message_thread_id=self._key[1] or None)
         except (TelegramError, TimeoutError) as failed:
             log.warning('ai: %s: not sent: %r: %s', self._id, failed, text)
 
@@ -2280,9 +2282,9 @@ class Session:
 
     async def _before_compaction(self):
         '''Shows each step of the compaction on the status of the turn that waits
-        for it, and in the private chat of `USER_ID` runs a `pre-compact` turn
-        first. The deadline of the turn that waits stops until the hook ends,
-        since the CLI waits for the hook meanwhile.'''
+        for it, and in the session of an agent runs a `pre-compact` turn first.
+        The deadline of the turn that waits stops until the hook ends, since the
+        CLI waits for the hook meanwhile.'''
         outer = self._now
         deadline = self._deadline
         assert deadline is not None
@@ -2290,7 +2292,7 @@ class Session:
         left = cast('float', deadline.when()) - loop.time()
         deadline.reschedule(None)
         try:
-            if self._inbox.unattended:
+            if self._agent is not None:
                 if outer is not None:
                     await outer.reply.step('pre-compact')
                 await self._pre_compact()
@@ -2725,7 +2727,7 @@ class Session:
         if idle is None:
             return None
         # As `_expire` decides.
-        if self._inbox.unattended:
+        if self._inbox.wakes:
             end = 'wakes'
         else:
             end = 'compacts' if self._large(self._tokens) else 'closes'
@@ -2834,7 +2836,7 @@ class Session:
             # cache expires.
             db.set_ai_idle(*self._key, (int(time.time()) + IDLE_SECS, self._guest))
             try:
-                if not self._inbox.unattended:
+                if not self._inbox.wakes:
                     return await self._close(compact=True)
                 wake = _live('wake', {'event': 'wake'})
                 # The events that join the wake after a tool call extend it.
@@ -3596,8 +3598,7 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
         await s.receive(rs, msg, album)
     else:
         marked = text.startswith(SHELL_MARKS)
-        shell = _allows_shell(msg.chat_id, thread(msg), marked=marked)
-        await _ask(rs, msg, s, text[1:].lstrip() if marked else text, album, allows_shell=shell)
+        await _ask(rs, msg, s, text[1:].lstrip() if marked else text, album, allows_shell=marked)
 
 
 async def handle_visitor(rs: Responder, msg: Message, text: str) -> bool:
@@ -3698,13 +3699,6 @@ def handle_bot_message(msg: Message, channel: int):
         _deliver(agent, [_ref(msg)])
 
 
-def _allows_shell(chat_id: int, thread_id: int, *, marked: bool) -> bool:
-    '''Whether a turn about a message of the topic allows the shell, which a
-    `marked` message does, and every message of the private chat of `USER_ID`
-    and of a channel, since nobody but the owner and the agents write there.'''
-    return marked or chat_id == USER_ID or db.ai_channel(chat_id, thread_id) is not None
-
-
 async def _ask(
     rs: Responder,
     msg: Message,
@@ -3719,7 +3713,7 @@ async def _ask(
     '''Answers `msg` with `text` in `s` in a turn of its own, which allows the
     shell when `allows_shell` holds. `answered` finds the id of the guest answer
     when its responder gives it in the numbering of another account.'''
-    agent = agent_of(*key(msg))
+    agent = s._agent
     r, status = await _status_reply(rs, msg, answered)
     async with _shows_error(status):
         prompt = await _prompt(
@@ -3892,8 +3886,8 @@ async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
     else:
         return await rs.reply_cached('No session to clear.')
     cleared = db.clear_ai_session(*k, cwd)
-    if k[0] == USER_ID:
-        db.delete_ai_grants(k[1])
+    if (agent := agent_of(*k)) is not None:
+        db.delete_ai_grants(agent)
     if (s := sessions.pop(k, None)) is not None:
         create_task(s.retire(again=False))
     text = 'Cleared the session.' if cleared else 'No session to clear.'
@@ -3925,9 +3919,9 @@ async def handle_session(rs: Responder, msg: Message):
     # The CLI finds a session by the directory it ran in, and a fork leaves
     # the transcript that inoue resumes untouched.
     text, mode = pre_block(f'cd {shlex.quote(row[1])} && claude --resume {sid} --fork-session')
-    # The send tool reaches a session of the private chat by the id of its agent.
-    if k[0] == USER_ID:
-        text = f'Agent `{agent_id(k[1])}`\n{text}'
+    # The send tool reaches the session of an agent by its id.
+    if (agent := agent_of(*k)) is not None:
+        text = f'Agent `{agent_id(agent)}`\n{text}'
     await rs.reply_cached(text, mode)
 
 
@@ -3959,11 +3953,10 @@ async def handle_name(rs: Responder, msg: Message):
 @unrecorded
 async def handle_isolate(rs: Responder, msg: Message):
     '''Agent: Toggles whether the agent reads only its own sticker notes'''
-    if msg.chat_id != USER_ID:
-        return await rs.reply_cached('Only the private chat isolates an agent.')
-    k = key(msg)
-    on = db.toggle_ai_isolated(*k, workdir(USER_ID))
-    log.info('ai: agent %d: isolated: %s', k[1], on)
+    if (agent := agent_of(*(k := key(msg)))) is None:
+        return await rs.reply_cached('This chat has no agent.')
+    on = db.toggle_ai_isolated(*k, workdir(k[0]))
+    log.info('ai: agent %d: isolated: %s', agent, on)
     text = f'This agent is {"" if on else "not "}isolated.'
     if on and (row := db.get_ai_session(*k)) is not None and row[0] is not None:
         text += ' Its context keeps the notes that it has read until /clear.'
@@ -4148,8 +4141,8 @@ async def handle_cancel(rs: Responder, msg: Message, arg: MessageArg):
 @command
 async def handle_btw(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Asks a copy of the session that is discarded after the turn'''
-    if msg.chat_id != USER_ID:
-        return await rs.reply_cached('Only the private chat asks a copy of a session.')
+    if agent_of(*key(msg)) is None:
+        return await rs.reply_cached('This chat has no agent.')
     if not arg:
         return await rs.reply_cached('Give the message after /btw.')
     if (s := _session(msg, create=False)) is None:

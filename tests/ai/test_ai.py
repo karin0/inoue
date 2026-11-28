@@ -1783,7 +1783,7 @@ async def test_every_tool_fails_on_an_argument_that_it_lacks(
         react=None,
         known=AsyncMock(),
         latest=lambda: Ref(1),
-        private=[],
+        own=[],
         before_compaction=AsyncMock(),
         summary=None,
         agent=None,
@@ -1810,7 +1810,7 @@ def test_every_turn_has_the_same_tools():
         react=AsyncMock(),
         known=AsyncMock(),
         latest=lambda: Ref(1),
-        private=[],
+        own=[],
         before_compaction=AsyncMock(),
         summary=None,
         agent=None,
@@ -1857,7 +1857,7 @@ async def test_every_compaction_summarizes_the_chat():
         react=AsyncMock(),
         known=AsyncMock(),
         latest=lambda: Ref(1),
-        private=[],
+        own=[],
         before_compaction=before,
         summary=None,
         agent=None,
@@ -2600,10 +2600,10 @@ async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
 async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts_in_other_chats(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    private: list[list[str]] = []
+    own: list[list[str]] = []
 
     def options(**args: object) -> ClaudeAgentOptions:
-        private.append([t.name for t in cast('list[SdkMcpTool]', args['private'])])
+        own.append([t.name for t in cast('list[SdkMcpTool]', args['own'])])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, 'mtproto', MagicMock())
@@ -2611,19 +2611,19 @@ async def test_only_the_private_chat_schedules_edits_widgets_and_reads_and_posts
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [
+    assert own == [
         [],
-        ['schedule', 'name', 'agents', 'edit', 'request', 'read', 'post'],
+        ['name', 'edit', 'request', 'schedule', 'agents', 'read', 'post'],
     ]
 
 
 async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    private: list[list[str]] = []
+    own: list[list[str]] = []
 
     def options(**args: object) -> ClaudeAgentOptions:
-        private.append([t.name for t in cast('list[SdkMcpTool]', args['private'])])
+        own.append([t.name for t in cast('list[SdkMcpTool]', args['own'])])
         return ClaudeAgentOptions()
 
     monkeypatch.setattr(ai, '_pages', MagicMock())
@@ -2631,7 +2631,7 @@ async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert private == [[], ['schedule', 'name', 'agents', 'edit', 'request', 'page']]
+    assert own == [[], ['name', 'edit', 'request', 'page', 'schedule', 'agents']]
 
 
 async def test_only_the_private_chat_sends_widgets_and_to_other_agents(
@@ -3924,7 +3924,7 @@ async def test_btw_takes_a_text_and_a_session_in_the_private_chat(clients: list[
     rs3, msg = btw('b', 1)
     await handle_btw(rs3, msg, 'b')
     assert rs.replies + rs2.replies + rs3.replies == [
-        ('Only the private chat asks a copy of a session.', None, None),
+        ('This chat has no agent.', None, None),
         ('Give the message after /btw.', None, None),
         ('No session to ask.', None, None),
     ]
@@ -4256,7 +4256,7 @@ def private_tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, SdkMcpTool]:
     tools: dict[str, SdkMcpTool] = {}
 
     def options(**args: object) -> ClaudeAgentOptions:
-        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args['private']))
+        tools.update((t.name, t) for t in cast('list[SdkMcpTool]', args['own']))
         tools['send'] = send_tool(
             cast('str', args['cwd']),
             cast('int', args['chat_id']),
@@ -4898,7 +4898,7 @@ async def test_isolate_toggles_the_isolation_of_its_agent_and_leaves_the_record(
     assert db.ai_isolated(USER_ID, 3)
     rs, msg = guest('/isolate')
     await handle_isolate(rs, msg)
-    assert rs.replies == [('Only the private chat isolates an agent.', None, None)]
+    assert rs.replies == [('This chat has no agent.', None, None)]
 
 
 @pytest.fixture
