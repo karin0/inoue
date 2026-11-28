@@ -2966,9 +2966,7 @@ async def test_btw_in_a_session_without_a_transcript_asks_a_new_session(
     assert copy.texts == ['b']
 
 
-async def test_fork_needs_a_session_of_the_private_chat(
-    clients: list[FakeClient], topics: AsyncMock
-):
+async def test_fork_needs_the_session_of_an_agent(clients: list[FakeClient], topics: AsyncMock):
     rs, msg = owner_chat('/fork')
     await handle_fork(rs, msg, '')
     await ask('a')
@@ -2976,7 +2974,7 @@ async def test_fork_needs_a_session_of_the_private_chat(
     await handle_fork(rs2, msg, '')
     assert rs.replies + rs2.replies == [
         ('No session to fork.', None, None),
-        ('Only the private chat forks a session.', None, None),
+        ('This chat has no agent.', None, None),
     ]
     topics.assert_not_awaited()
 

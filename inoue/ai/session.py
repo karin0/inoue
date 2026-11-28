@@ -78,9 +78,9 @@ from .agents import (
     agent_of,
     agent_with_id,
     agents_tool,
+    alone,
     channel_id,
     given_name,
-    has_agents,
     is_id,
     is_name,
     isolated,
@@ -191,10 +191,11 @@ USAGE_WIDGET = Path('inoue/ai/usage.html').read_text(encoding='utf-8')
 
 
 def workdir(chat_id: int) -> str:
-    '''The directory that the sessions of a chat run in, which is `CWD` for the
-    private chat of `USER_ID` and a directory of its own for another chat.'''
+    '''The directory that the sessions of a chat run in until `/clear` gives
+    another, which is `CWD` where only `USER_ID` writes and a directory of its
+    own for another chat, which bounds the files that its members reach.'''
     assert CWD is not None
-    return CWD if chat_id == USER_ID else os.path.join(CHATS_DIR, str(chat_id))
+    return CWD if alone(chat_id) else os.path.join(CHATS_DIR, str(chat_id))
 
 
 # The prompt cache lives for an hour, so a session idle for this long wakes
@@ -450,7 +451,7 @@ def system_prompt(chat_id: int, cwd: str, *, guest: bool) -> str:
     answers guest messages when `guest` holds. Only the private chat of `USER_ID`
     with the bot keeps the answers between the two, and only the bot that is no
     member of a chat answers a guest message there, as one inline message.'''
-    prompt = _PRIVATE if chat_id == USER_ID else _INLINE if guest else _PUBLIC
+    prompt = _PRIVATE if alone(chat_id) else _INLINE if guest else _PUBLIC
     extra = _read(cwd, AGENTS_FILE)
     return f'{prompt}\n\n{extra}' if extra else prompt
 
@@ -875,7 +876,7 @@ class Reply:
                 case TextBlock(text=text) if text.strip():
                     await self._say(text, event.message_id)
                 # Thinking may hold what the other chats must not show.
-                case ThinkingBlock(thinking=text) if text.strip() and self.out.chat_id == USER_ID:
+                case ThinkingBlock(thinking=text) if text.strip() and alone(self.out.chat_id):
                     await self._say(text, event.message_id)
                 case ToolUseBlock(name=name, input=args):
                     if name in (SEND_TOOL, SHELL_TOOL):
@@ -963,7 +964,7 @@ class Reply:
 
     async def _tool(self, name: str, args: Mapping[str, object]):
         text = self._status(name.rsplit('__', 1)[-1])
-        if self.out.chat_id == USER_ID:
+        if alone(self.out.chat_id):
             text += '\n' + truncate_text(json.dumps(args, ensure_ascii=False), STATUS_ARGS)
         self._line = text
         if time.monotonic() - self._last >= STATUS_SECS:
@@ -1605,9 +1606,9 @@ class Session:
             self._record = None
             history = None if mtproto is None else mtproto.chat(key[0])
         self._history = history
-        # Only `USER_ID` writes in its private chat with the bot, so no one else
-        # steers what its agents read and post as `USER_ID` in other chats.
-        if mtproto is not None and key[0] == USER_ID:
+        # Nobody else steers what an agent reads and posts as `USER_ID` in
+        # other chats.
+        if mtproto is not None and alone(key[0]):
             assert agent is not None
             own += Peers(mtproto, cwd, agent).tools()
         prompt = system_prompt(key[0], cwd, guest=guest)
@@ -3925,15 +3926,15 @@ async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
 @command
 async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Forks the session into a new topic'''
-    if msg.chat_id != USER_ID:
-        return await rs.reply_cached('Only the private chat forks a session.')
     if (s := _session(msg, create=False)) is None:
         return await rs.reply_cached('No session to fork.')
+    if s._agent is None:
+        return await rs.reply_cached('This chat has no agent.')
     try:
         cwd = _directory(arg) if arg else None
     except ValueError as e:
         return await rs.reply_cached(str(e))
-    topic = await bot.create_forum_topic(USER_ID, 'Fork')
+    topic = await bot.create_forum_topic(msg.chat_id, 'Fork')
     if (e := await s.fork(topic.message_thread_id, cwd)) is not None:
         return await rs.reply_cached(truncate_text(_described(e), MAX_TEXT_LENGTH))
     await rs.reply_cached('Forked the session into a new topic.')
@@ -3958,7 +3959,7 @@ async def handle_name(rs: Responder, msg: Message):
     '''Agent: Sets or shows the agent id and name, or the channel id'''
     if (channel := channel_of(msg)) is not None:
         return await name_channel(rs, channel)
-    if not has_agents((k := key(msg))[0]):
+    if not alone((k := key(msg))[0]):
         return await rs.reply_cached('Only the private chat names its agents.')
     if arg := rs.get_arg():
         id, *rest = arg.split(None, 1)
@@ -3981,7 +3982,7 @@ async def handle_name(rs: Responder, msg: Message):
 @unrecorded
 async def handle_isolate(rs: Responder, msg: Message):
     '''Agent: Toggles whether the agent reads only its own sticker notes'''
-    if not has_agents((k := key(msg))[0]):
+    if not alone((k := key(msg))[0]):
         return await rs.reply_cached('This chat has no agent.')
     on = db.toggle_ai_isolated(*k, workdir(k[0]))
     log.info('ai: agent %s: isolated: %s', agent_of(*k), on)
@@ -4176,7 +4177,7 @@ async def handle_btw(rs: Responder, msg: Message, arg: MessageArg):
 @unrecorded
 async def handle_rewind(rs: Responder, msg: Message):
     '''Agent: Rewinds the session to the reply'''
-    if msg.chat_id != USER_ID:
+    if not _removes(msg):
         return await rs.reply_cached('Only the private chat rewinds a session.')
     if (targets := await _targets(rs, msg)) is None:
         return None
@@ -4193,7 +4194,7 @@ async def handle_rewind(rs: Responder, msg: Message):
 @unrecorded
 async def handle_forget(rs: Responder, msg: Message):
     '''Agent: Removes the reply and later messages that the context lacks from the chat history'''
-    if msg.chat_id != USER_ID:
+    if not _removes(msg):
         return await rs.reply_cached('Only the private chat forgets messages.')
     if (targets := await _targets(rs, msg)) is None:
         return None
@@ -4202,6 +4203,13 @@ async def handle_forget(rs: Responder, msg: Message):
         kept = await s.holds(gone)
         gone = [(id, m) for id, m in gone if id not in kept]
     await _remove(msg, gone)
+
+
+def _removes(msg: Message) -> bool:
+    '''Whether `/rewind` and `/forget` remove messages of the topic of `msg`,
+    which they take from the record, where a channel keeps its messages too,
+    though the bots keep their records of it apart.'''
+    return kept(msg.chat_id, thread(msg)) and channel_of(msg) is None
 
 
 async def _targets(

@@ -48,16 +48,18 @@ def given_name(agent: AgentKey) -> str | None:
     return _row(agent)[3]
 
 
-def has_agents(chat_id: int) -> bool:
-    '''Whether an agent runs the session of each topic of the chat, which only
-    the private chat of `USER_ID` has.'''
+def alone(chat_id: int) -> bool:
+    '''Whether only `USER_ID` writes in the chat and reads the answers there,
+    as in the private chat of `USER_ID` with the bot, so that its sessions are
+    trusted with what only `USER_ID` may see or steer. Each topic of such a
+    chat runs an agent.'''
     return chat_id == USER_ID
 
 
 def agent_of(chat_id: int, thread_id: int) -> AgentKey | None:
     '''The agent that runs the session of the topic, which needs a row of the
     session.'''
-    if not has_agents(chat_id) or (key := db.ai_session_key(chat_id, thread_id)) is None:
+    if not alone(chat_id) or (key := db.ai_session_key(chat_id, thread_id)) is None:
         return None
     return AgentKey(key)
 

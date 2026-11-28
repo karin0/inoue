@@ -62,7 +62,7 @@ def edit_tool(agent: AgentKey) -> SdkMcpTool[EditArgs]:
 
 
 async def answer(query: object, tools: notify.Tools) -> tuple[Ref, dict[notify.Agent, str]]:
-    '''Answers a request of a widget of the private chat of `USER_ID` through
+    '''Answers a request of `USER_ID` to a widget of an agent through
     its `on_request` from the send tool, which calls `tools`, and returns the
     id of the widget's message with the `notify` texts of `on_request` as
     `notify.texts` gives them.'''
@@ -74,10 +74,10 @@ async def answer(query: object, tools: notify.Tools) -> tuple[Ref, dict[notify.A
             'message_id': int(telegram_id),
             'data': str(request),
         } if (
-            sender == chat_id == USER_ID
-            and (on_request := db.ai_widget(USER_ID, telegram_id)) is not None
+            sender == USER_ID
+            and (on_request := db.ai_widget(chat_id, telegram_id)) is not None
             # The record of a message keeps the `AiWidget` row of its widget.
-            and (found := recorded_at(USER_ID, telegram_id)) is not None
+            and (found := recorded_at(chat_id, telegram_id)) is not None
         ):
             message_id = found[0]
         case _:
