@@ -118,6 +118,11 @@ multiline-quotes = "single"
 lines-between-types = 1
 
 [tool.pyright]
+# The bot writes `assets`, where its sessions may keep code of their own.
+exclude = ["**/node_modules", "**/__pycache__", "**/.*", "assets"]
 reportConstantRedefinition = "error"
 reportDeprecated = "error"
 reportUnnecessaryComparison = "error"
+
+[tool.pytest]
+testpaths = ["tests", "render_core"]
