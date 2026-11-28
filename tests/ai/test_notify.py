@@ -8,9 +8,8 @@ from inoue.ai import notify, remote
 from inoue.ai.agents import agents_tool
 from inoue.ai.chat_tools import strict
 from inoue.db import db
-from inoue.env import USER_ID
 
-from .conftest import EAST, SOUTH
+from .conftest import EAST, SOUTH, agent_at
 
 OWNER = 3
 
@@ -27,11 +26,12 @@ def _left(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_a_string_is_for_the_owner_and_an_object_for_the_agents_of_its_ids():
-    assert notify.texts(None, OWNER) == {}
-    assert notify.texts('a', OWNER) == {OWNER: 'a'}
-    assert notify.texts({'east': 'a', 'topic-32': 'b'}, OWNER) == {EAST: 'a', SOUTH: 'b'}
-    assert notify.texts({}, OWNER) == {}
-    assert notify.texts({'east': 'a', 'far@other_bot': 'b'}, OWNER) == {EAST: 'a', FAR: 'b'}
+    owner, east = agent_at(OWNER), agent_at(EAST)
+    assert notify.texts(None, owner) == {}
+    assert notify.texts('a', owner) == {owner: 'a'}
+    assert notify.texts({'east': 'a', 'topic-32': 'b'}, owner) == {east: 'a', agent_at(SOUTH): 'b'}
+    assert notify.texts({}, owner) == {}
+    assert notify.texts({'east': 'a', 'far@other_bot': 'b'}, owner) == {east: 'a', FAR: 'b'}
 
 
 @pytest.mark.parametrize(
@@ -39,16 +39,16 @@ def test_a_string_is_for_the_owner_and_an_object_for_the_agents_of_its_ids():
 )
 def test_another_notify_is_invalid(value: object):
     with pytest.raises(ValueError, match='Invalid notify'):
-        notify.texts(value, OWNER)
+        notify.texts(value, agent_at(OWNER))
 
 
 async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    db.set_ai_agent_name(USER_ID, SOUTH, 'South')
+    db.set_ai_agent_name(agent_at(SOUTH), 'South')
     remote_agents = [{'id': 'far', 'name': 'Far'}, {'id': 'near'}]
     monkeypatch.setattr(remote, 'call', call := AsyncMock(return_value=remote_agents))
-    tool = agents_tool(OWNER, lambda: [SOUTH, EAST])
+    tool = agents_tool(agent_at(OWNER), lambda: [agent_at(SOUTH), agent_at(EAST)])
     listed = json.loads((await tool.handler({}))['content'][0]['text'])
     # An agent without a name has none here.
     assert listed == [
@@ -59,7 +59,7 @@ async def test_the_agents_tool_lists_the_open_agents_that_a_notify_takes(
     ]
     call.assert_awaited_once_with(900, 'agents', {}, by='topic-3')
     ids = [a['id'] for a in listed]
-    assert len(notify.texts(dict.fromkeys(ids, 'a'), OWNER)) == len(ids)
+    assert len(notify.texts(dict.fromkeys(ids, 'a'), agent_at(OWNER))) == len(ids)
 
 
 @pytest.mark.parametrize(
@@ -80,7 +80,7 @@ async def test_the_agents_tool_leaves_out_and_logs_what_another_bot_fails_to_giv
     listed: list[str],
 ):
     monkeypatch.setattr(remote, 'call', AsyncMock(side_effect=[found]))
-    tool = agents_tool(OWNER, list)
+    tool = agents_tool(agent_at(OWNER), list)
     result = json.loads((await tool.handler({}))['content'][0]['text'])
     assert [a['id'] for a in result] == [f'{a}@Other_Bot' for a in listed]
     assert caplog.records
@@ -89,13 +89,13 @@ async def test_the_agents_tool_leaves_out_and_logs_what_another_bot_fails_to_giv
 
 async def test_the_agents_tool_takes_no_arguments():
     with pytest.raises(ValueError, match='The tool takes no arguments'):
-        await strict(agents_tool(OWNER, list)).handler({'a': 1})
+        await strict(agents_tool(agent_at(OWNER), list)).handler({'a': 1})
 
 
 def test_a_request_of_an_agent_tells_its_id():
     assert notify.requester(None) == {}
-    assert notify.requester(EAST) == {'agent': 'east'}
-    assert notify.requester(SOUTH) == {'agent': 'topic-32'}
+    assert notify.requester(agent_at(EAST)) == {'agent': 'east'}
+    assert notify.requester(agent_at(SOUTH)) == {'agent': 'topic-32'}
     assert notify.requester(FAR) == {'agent': 'far@Other_Bot'}
 
 
@@ -103,29 +103,29 @@ def test_the_requests_of_agents_start_a_limited_number_of_turns_of_other_agents(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(notify, 'WAKES', 3)
-    woken: dict[notify.Agent, str] = {EAST: 'a', SOUTH: 'b'}
+    woken: dict[notify.Agent, str] = {agent_at(EAST): 'a', agent_at(SOUTH): 'b'}
     # The turn of the requester is none of them.
     for _ in range(3):
-        notify.admit(50, EAST)
-        assert notify.started(50, woken, EAST) == {SOUTH: 'b'}
+        notify.admit(50, agent_at(EAST))
+        assert notify.started(50, woken, agent_at(EAST)) == {agent_at(SOUTH): 'b'}
     with pytest.raises(ValueError, match='the 3 turns of other agents'):
-        notify.admit(50, EAST)
+        notify.admit(50, agent_at(EAST))
     # Each page and each widget counts its own.
-    notify.admit('page', EAST)
-    assert notify.started('page', woken, OWNER) == woken
-    notify.admit('page', EAST)
-    assert notify.started('page', woken, OWNER) == woken
+    notify.admit('page', agent_at(EAST))
+    assert notify.started('page', woken, agent_at(OWNER)) == woken
+    notify.admit('page', agent_at(EAST))
+    assert notify.started('page', woken, agent_at(OWNER)) == woken
     with pytest.raises(ValueError, match='the 3 turns'):
-        notify.admit('page', SOUTH)
+        notify.admit('page', agent_at(SOUTH))
 
     notify.admit(50, None)
-    notify.admit(50, EAST)
+    notify.admit(50, agent_at(EAST))
     # A request of an agent of another bot counts like the others.
-    assert notify.started(50, {FAR: 'a', EAST: 'b'}, FAR) == {EAST: 'b'}
-    assert notify.started(50, {FAR: 'a', EAST: 'b'}, EAST) == {FAR: 'a'}
+    assert notify.started(50, {FAR: 'a', agent_at(EAST): 'b'}, FAR) == {agent_at(EAST): 'b'}
+    assert notify.started(50, {FAR: 'a', agent_at(EAST): 'b'}, agent_at(EAST)) == {FAR: 'a'}
     notify.admit(50, FAR)
     assert notify.started(50, woken, FAR) == woken
     with pytest.raises(ValueError, match='the 3 turns'):
         notify.admit(50, FAR)
     with pytest.raises(ValueError, match='the 3 turns'):
-        notify.admit('page', SOUTH)
+        notify.admit('page', agent_at(SOUTH))

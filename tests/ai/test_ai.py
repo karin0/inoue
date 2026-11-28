@@ -61,7 +61,7 @@ from telethon.tl.types import WebPage
 from bot import MediaPayload, PhotoPayload, StickerPayload, disabled_button, env, tasks
 from inoue.ai import channels, floor, history, packs, pages, remote, tool_socket
 from inoue.ai import session as ai
-from inoue.ai.chat_tools import Ref
+from inoue.ai.chat_tools import AgentKey, Ref
 from inoue.ai.history import agent_markup, record, ref
 from inoue.ai.known import Known, transcript_path
 from inoue.ai.schedule import Quota, Task, report
@@ -91,6 +91,8 @@ from inoue.env import LOG_THREAD_ID, ME_LOWER, USER_ID
 from inoue.log import notify
 from inoue.text import tilde
 from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, settle, transcript
+
+from .conftest import agent_at
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -1779,7 +1781,7 @@ async def test_every_tool_fails_on_an_argument_that_it_lacks(
         shell_allowed=lambda: True,
         send=AsyncMock(),
         dice=AsyncMock(),
-        sends=ai.AgentSends(3, AsyncMock(), AsyncMock()),
+        sends=ai.AgentSends(AgentKey(3), AsyncMock(), AsyncMock()),
         react=None,
         known=AsyncMock(),
         latest=lambda: Ref(1),
@@ -1874,9 +1876,9 @@ async def test_every_compaction_summarizes_the_chat():
     assert cast('int', matcher.timeout) > ai.CONNECT_SECS + ai.TURN_SECS
 
 
-@pytest.mark.parametrize(('chat_id', 'agent'), [(USER_ID, 0), (CHAT_ID, None)])
+@pytest.mark.parametrize('chat_id', [USER_ID, CHAT_ID])
 async def test_only_a_session_of_the_private_chat_is_an_agent(
-    monkeypatch: pytest.MonkeyPatch, chat_id: int, agent: int | None
+    monkeypatch: pytest.MonkeyPatch, chat_id: int
 ):
     agents: list[object] = []
 
@@ -1886,7 +1888,7 @@ async def test_only_a_session_of_the_private_chat_is_an_agent(
 
     monkeypatch.setattr(ai, '_options', options)
     await (owner('a') if chat_id == USER_ID else ask('a'))
-    assert agents == [agent]
+    assert agents == [agent_at(0) if chat_id == USER_ID else None]
 
 
 @pytest.mark.parametrize('chat_id', [USER_ID, CHAT_ID])
@@ -2215,7 +2217,8 @@ def stop_button(chat_id: int, thread_id: int) -> str:
 
 
 def wake_button(thread_id: int) -> str:
-    data = f'wake_{thread_id}'
+    '''The wake button of the agent of the topic.'''
+    data = f'wake_{agent_at(thread_id)}'
     return f'<tg-button type="callback_data" style="primary" data="{data}">Wake</tg-button>'
 
 
@@ -2268,9 +2271,9 @@ async def test_agents_lists_the_state_of_each_open_agent(
     assert db.set_ai_agent(USER_ID, 5, '/ai/unused', 'claw', 'The Claw')
     idle = {(c, t): at for c, t, at, _ in db.ai_idle_sessions()}
     assert ai.agents() == [f'topic-3: wakes at {clock(idle[USER_ID, 3])}', 'claw: running']
-    assert db.join_ai_channel(-1005, 8, 5) == (1, True)
-    assert db.join_ai_channel(-1005, 7, 5) == (2, True)
-    [listed] = (await call_tool(ai.agents_tool(3, ai._open), {}))['content']
+    assert db.join_ai_channel(-1005, 8, agent_at(5)) == (1, True)
+    assert db.join_ai_channel(-1005, 7, agent_at(5)) == (2, True)
+    [listed] = (await call_tool(ai.agents_tool(agent_at(3), ai._open), {}))['content']
     assert json.loads(listed['text']) == [
         {'id': 'topic-3'},
         {'id': 'claw', 'name': 'The Claw', 'channels': ['#1', '#2']},
@@ -2305,8 +2308,9 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
     due = int(time.time()) + 3600
 
     def task(thread_id: int, note: str, *, unattended: bool = False) -> Task:
-        id = db.add_ai_task(thread_id, due, note, unattended=unattended, ephemeral=False)
-        return Task(id, thread_id, due, note, unattended, False)
+        agent = agent_at(thread_id)
+        id = db.add_ai_task(agent, due, note, unattended=unattended, ephemeral=False)
+        return Task(id, agent, due, note, unattended, False)
 
     tasks = [
         task(3, 'rest ' * 10, unattended=True),
@@ -2317,9 +2321,9 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
     rest = 'rest ' * 8
     monkeypatch.setattr(ai.bot.bot, 'id', 7)
     record(post := told(60, 5, 3))
-    db.add_ai_inbox(3, [cast('Ref', ref(post))])
-    db.add_ai_reaction(9, '👍', 40, None)
-    db.add_ai_reaction(9, '🔥', 41, 3)
+    db.add_ai_inbox(agent_at(3), [cast('Ref', ref(post))])
+    db.add_ai_reaction(agent_at(9), '👍', 40, None)
+    db.add_ai_reaction(agent_at(9), '🔥', 41, agent_at(3))
     for t in (tasks[0], tasks[2], tasks[3]):
         ai._arm(t)
     text = await listing()
@@ -2428,12 +2432,12 @@ async def test_the_list_shows_only_the_context_of_a_session_whose_cli_died(
 
 
 async def wake(thread_id: int) -> tuple[MagicMock, MagicMock]:
-    '''Presses the wake button of an agent under the message of `/agents`,
-    and returns the query and the handle of that message.'''
+    '''Presses the wake button of the agent of the topic under the message of
+    `/agents`, and returns the query and the handle of that message.'''
     rs = MagicMock()
     rs.as_edit_handle.return_value = handle = MagicMock(edit_rich=AsyncMock())
     query = MagicMock(answer=AsyncMock())
-    await ai.handle_wake(rs, query, thread_id)
+    await ai.handle_wake(rs, query, agent_at(thread_id))
     return query, handle
 
 
@@ -2757,16 +2761,16 @@ async def test_clear_drops_the_grants_of_only_its_own_agent(clients: list[FakeCl
     for thread in (3, 4):
         rs, msg = owner_chat('a', thread)
         await handle_ai(rs, msg, 'a')
-        db.add_ai_grant(thread, 5, 0)
+        db.add_ai_grant(agent_at(thread), 5, 0)
     db.add_ai_session(CHAT_ID, 3, 'group', '/ai')
     rs, msg = guest('/clear')
     msg.is_topic_message, msg.message_thread_id = True, 3
     await handle_clear(rs, msg, '')
     assert rs.replies == [('Cleared the session.', None, None)]
-    assert db.has_ai_grant(3, 5, 0)
+    assert db.has_ai_grant(agent_at(3), 5, 0)
     rs, msg = owner_chat('/clear', 3)
     await handle_clear(rs, msg, '')
-    assert [db.has_ai_grant(t, 5, 0) for t in (3, 4)] == [False, True]
+    assert [db.has_ai_grant(agent_at(t), 5, 0) for t in (3, 4)] == [False, True]
 
 
 async def test_clear_takes_only_an_existing_directory_of_the_private_chat(
@@ -2800,7 +2804,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     source = db.get_ai_session(USER_ID, 3)
     assert source is not None
     sid = source[0]
-    db.add_ai_grant(3, 5, 0)
+    db.add_ai_grant(agent_at(3), 5, 0)
     rs, msg = owner_chat('/fork', 3)
     await handle_fork(rs, msg, '')
     rs2, msg = owner_chat('b', 9)
@@ -2818,9 +2822,9 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     assert [(c.args[1], c.kwargs['message_thread_id']) for c in posts.await_args_list] == [
         ('answer to wake', 9)
     ]
-    assert db.has_ai_grant(9, 5, 7)
+    assert db.has_ai_grant(agent_at(9), 5, 7)
     assert db.is_ai_chat(USER_ID, 9)
-    assert not db.ai_isolated(USER_ID, 9)
+    assert not db.ai_isolated(agent_at(9))
     assert db.get_ai_session(USER_ID, 3) == source
 
 
@@ -2833,7 +2837,7 @@ async def test_a_fork_of_an_isolated_agent_is_isolated(
     assert db.toggle_ai_isolated(USER_ID, 3, '/ai')
     rs, msg = owner_chat('/fork', 3)
     await handle_fork(rs, msg, '')
-    assert db.ai_isolated(USER_ID, 9)
+    assert db.ai_isolated(agent_at(9))
 
 
 @pytest.mark.usefixtures('posts')
@@ -2859,19 +2863,24 @@ async def test_a_failed_fork_leaves_no_session_in_its_topic(
     posts: AsyncMock,
 ):
     await owner('a')
+    assert db.toggle_ai_isolated(USER_ID, 0, cast('str', ai.CWD))
+    os.mkdir(Path(cast('str', ai.CWD), 'sub'))
 
     async def fail(text: str):
         if text == 'wake':
             raise RuntimeError('boom')
 
     monkeypatch.setattr(FakeClient, 'hook', fail)
-    rs, msg = owner_chat('/fork')
-    await handle_fork(rs, msg, '')
+    rs, msg = owner_chat('/fork sub')
+    await handle_fork(rs, msg, 'sub')
     assert rs.replies == [('RuntimeError: boom', None, None)]
     [posted] = posts.call_args_list
     assert posted.args == (USER_ID, 'The turn (wake) failed: RuntimeError: boom')
     assert posted.kwargs['message_thread_id'] == 9
-    assert db.get_ai_session(USER_ID, 9) is None
+    # The topic keeps its agent as `/clear` to the directory of the chat leaves
+    # it, without the isolation that the fork copied.
+    assert db.get_ai_session(USER_ID, 9) == (None, ai.CWD, None)
+    assert not ai.isolated(agent_at(9))
     assert not db.is_ai_chat(USER_ID, 9)
     assert (USER_ID, 9) not in ai.sessions
     assert len([r for r in caplog.records if 'turn failed' in r.getMessage()]) == 1
@@ -2896,7 +2905,7 @@ async def test_a_fork_that_a_stop_ends_before_its_first_prompt_leaves_no_session
         await ai.sessions[USER_ID, 9].stop()
         await forking
     assert rs.replies == [('Stopped: /agents stopped the session.', None, None)]
-    assert db.get_ai_session(USER_ID, 9) is None
+    assert ai._stored((USER_ID, 9)) is None
     assert (USER_ID, 9) not in ai.sessions
 
 
@@ -3094,17 +3103,21 @@ async def owner(text: str) -> FakeResponder:
 def set_task(thread_id: int, note: str, at: int | None = None, *, unattended: bool = False) -> Task:
     '''Sets a task of the agent of the topic, due at `at` or now.'''
     at = int(time.time()) if at is None else at
-    id = db.add_ai_task(thread_id, at, note, unattended=unattended, ephemeral=False)
-    ai._arm(task := Task(id, thread_id, at, note, unattended, False))
+    agent = agent_at(thread_id)
+    id = db.add_ai_task(agent, at, note, unattended=unattended, ephemeral=False)
+    ai._arm(task := Task(id, agent, at, note, unattended, False))
     return task
 
 
 def queued() -> list[tuple[str, int]]:
-    '''The table and the topic of each event that waits in the database.'''
+    '''The table and the topic of the agent of each event that waits in the
+    database.'''
     return db.conn.execute(
-        '''SELECT 'task', thread_id FROM AiTask
-           UNION ALL SELECT 'message', thread_id FROM AiInbox
-           UNION ALL SELECT 'reaction', thread_id FROM AiReaction
+        '''SELECT 'task', s.thread_id FROM AiTask e JOIN AiSession s ON s.id = e.agent
+           UNION ALL
+           SELECT 'message', s.thread_id FROM AiInbox e JOIN AiSession s ON s.id = e.agent
+           UNION ALL
+           SELECT 'reaction', s.thread_id FROM AiReaction e JOIN AiSession s ON s.id = e.agent
            ORDER BY 1, 2;'''
     ).fetchall()
 
@@ -3178,7 +3191,7 @@ async def test_a_message_starts_the_next_turn_when_the_running_one_calls_no_more
     assert answer(b) == 'answer to b'
     # Only the message that the turn left gets the reaction.
     react.assert_awaited_once_with(USER_ID, 2, ai.UNJOINED)
-    assert db.ai_inbox(3) == []
+    assert db.ai_inbox(agent_at(3)) == []
 
 
 @pytest.mark.usefixtures('running')
@@ -3237,7 +3250,7 @@ async def test_a_message_of_the_owner_that_waited_through_a_stop_runs_its_turn_a
 ):
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
     record(m := topic_message(5, text, SENDER, 3))
-    db.add_ai_inbox(3, [cast('Ref', ref(m))])
+    db.add_ai_inbox(agent_at(3), [cast('Ref', ref(m))])
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -3984,12 +3997,12 @@ async def test_a_drain_waits_for_the_running_turn_and_leaves_a_later_message_to_
         rs = await later
     assert [c.texts for c in clients] == [['think']]
     assert rs.handle.edits[-1][0] == '(answered once inoue starts again)'
-    assert len(db.ai_inbox(0)) == 1
+    assert len(db.ai_inbox(agent_at(0))) == 1
     wakes(monkeypatch, 0)
     await start_again(monkeypatch)
     await settle()
     assert clients[-1].texts == ['b']
-    assert db.ai_inbox(0) == []
+    assert db.ai_inbox(agent_at(0)) == []
 
 
 async def test_a_drain_ends_a_message_of_another_chat_with_an_error(clients: list[FakeClient]):
@@ -4031,7 +4044,7 @@ async def test_a_drain_gives_back_the_floor_of_a_member_that_runs_no_turn(
     assert held.done()
     assert clients == []
     # The message of the channel waits for the next start.
-    assert len(db.ai_inbox(3)) == 1
+    assert len(db.ai_inbox(agent_at(3))) == 1
 
 
 @pytest.mark.usefixtures('posts')
@@ -4320,8 +4333,8 @@ async def test_a_task_that_the_owner_sets_takes_no_turn_and_can_be_cancelled(
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
-    [(id, thread_id, due, note, by_bot, _)] = db.ai_tasks()
-    assert (thread_id, note, by_bot) == (0, 'stretch', False)
+    [(id, agent, due, note, by_bot, _)] = db.ai_tasks()
+    assert (agent, note, by_bot) == (agent_at(0), 'stretch', False)
     assert ai.stamp(datetime.fromtimestamp(due, UTC)) == when
     timer = ai._timers[id]
     listed = [{'id': id, 'at': when, 'note': 'stretch'}]
@@ -4339,9 +4352,9 @@ async def test_cancel_cancels_a_task_of_any_agent_whose_turn_has_not_started(
     monkeypatch: pytest.MonkeyPatch,
 ):
     later = int(time.time()) + 3600
-    first = db.add_ai_task(5, later, 'first', unattended=False, ephemeral=False)
-    second = db.add_ai_task(3, later, 'second', unattended=False, ephemeral=False)
-    runs = db.add_ai_task(3, later, 'runs', unattended=False, ephemeral=False)
+    first = db.add_ai_task(agent_at(5), later, 'first', unattended=False, ephemeral=False)
+    second = db.add_ai_task(agent_at(3), later, 'second', unattended=False, ephemeral=False)
+    runs = db.add_ai_task(agent_at(3), later, 'runs', unattended=False, ephemeral=False)
     for task in ai._tasks():
         ai._arm(task)
     timers = [ai._timers[first], ai._timers[second]]
@@ -4372,8 +4385,8 @@ async def test_the_schedule_tool_lists_the_tasks_of_its_agent_alone(
     monkeypatch: pytest.MonkeyPatch, schedule: Callable[[dict], Awaitable[dict]]
 ):
     later = int(time.time()) + 3600
-    db.add_ai_task(3, later, 'theirs', unattended=False, ephemeral=False)
-    mine = db.add_ai_task(0, later, 'mine', unattended=False, ephemeral=False)
+    db.add_ai_task(agent_at(3), later, 'theirs', unattended=False, ephemeral=False)
+    mine = db.add_ai_task(agent_at(0), later, 'mine', unattended=False, ephemeral=False)
     results: list[dict] = []
 
     async def hook(_: str):
@@ -4432,7 +4445,7 @@ async def test_a_text_sent_to_another_agent_goes_to_its_topic_and_runs_a_turn_th
             [told] = posts.await_args_list
             assert told.args == (USER_ID, 'hi')
             assert told.kwargs['message_thread_id'] == 3
-            assert told.kwargs['reply_markup'].to_dict() == agent_markup(0).to_dict()
+            assert told.kwargs['reply_markup'].to_dict() == agent_markup(agent_at(0)).to_dict()
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     before = int(time.time())
@@ -4476,7 +4489,7 @@ async def test_a_media_sent_to_another_agent_carries_its_caption_under_the_butto
         from_user=bot,
         photo=(PhotoSize('f', 'u', 1, 1),),
         caption='look',
-        reply_markup=agent_markup(0),
+        reply_markup=agent_markup(agent_at(0)),
     )
 
     def post(*_: object, **__: object) -> TgMessage:
@@ -4505,7 +4518,7 @@ async def test_a_media_sent_to_another_agent_carries_its_caption_under_the_butto
         (True, 'Give one of `path`, `message_id`, `sticker`, `dice` and `widget`.'),
     ]
     sent.assert_awaited_once_with(
-        USER_ID, caption='look', message_thread_id=3, reply_markup=agent_markup(0)
+        USER_ID, caption='look', message_thread_id=3, reply_markup=agent_markup(agent_at(0))
     )
     await spin()
     await asyncio.gather(*fired)
@@ -4542,8 +4555,8 @@ async def test_send_to_refuses_an_unknown_agent_and_its_own_and_takes_no_turn_th
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
     await settle()
-    [(id, thread_id, _, note, by_bot, _)] = db.ai_tasks()
-    assert (thread_id, note, by_bot) == (0, 'mine', True)
+    [(id, agent, _, note, by_bot, _)] = db.ai_tasks()
+    assert (agent, note, by_bot) == (agent_at(0), 'mine', True)
     assert answers(results) == [
         (True, 'No agent topic-4.'),
         (True, 'No agent nobody.'),
@@ -4586,7 +4599,7 @@ async def test_a_due_task_runs_a_turn_of_its_own_in_its_topic(
     clients: list[FakeClient], posts: AsyncMock, fired: list[asyncio.Task]
 ):
     due = int(time.time()) - 60
-    id = db.add_ai_task(3, due, 'stretch', unattended=False, ephemeral=False)
+    id = db.add_ai_task(agent_at(3), due, 'stretch', unattended=False, ephemeral=False)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -4626,7 +4639,7 @@ async def test_an_event_that_waits_behind_a_turn_runs_in_the_session_that_clear_
     _, first = waiting('think', 1)
     await spin()
     record(m := told(40, 5, 3))
-    ai._deliver(3, [cast('Ref', ref(m))])
+    ai._deliver(agent_at(3), [cast('Ref', ref(m))])
     await spin()
     await handle_clear(*owner_chat('/clear', 3), '')
     FakeClient.gate.set()
@@ -4710,9 +4723,9 @@ async def test_only_a_failed_task_of_the_owner_reaches_the_chat_with_or_without_
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     due = int(time.time()) - 60
-    blank = db.add_ai_task(0, due, '', unattended=False, ephemeral=False)
-    noted = db.add_ai_task(0, due + 1, 'fail', unattended=False, ephemeral=False)
-    db.add_ai_task(0, due + 2, 'fail', unattended=True, ephemeral=False)
+    blank = db.add_ai_task(agent_at(0), due, '', unattended=False, ephemeral=False)
+    noted = db.add_ai_task(agent_at(0), due + 1, 'fail', unattended=False, ephemeral=False)
+    db.add_ai_task(agent_at(0), due + 2, 'fail', unattended=True, ephemeral=False)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -4739,7 +4752,7 @@ async def test_the_failure_of_a_task_that_fails_to_reach_the_chat_goes_to_the_lo
     caplog: pytest.LogCaptureFixture, posts: AsyncMock, fired: list[asyncio.Task]
 ):
     posts.side_effect = TimeoutError
-    db.add_ai_task(0, int(time.time()) - 60, 'note', unattended=False, ephemeral=False)
+    db.add_ai_task(agent_at(0), int(time.time()) - 60, 'note', unattended=False, ephemeral=False)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -4759,8 +4772,8 @@ async def test_a_task_runs_with_the_quota_while_the_quota_is_low(
     ai.quota.see(RateLimitInfo('allowed_warning', raw={}))
     low = {'status': 'allowed_warning'}
     due = int(time.time()) - 60
-    db.add_ai_task(0, due, 'unattended', unattended=True, ephemeral=False)
-    db.add_ai_task(0, due, 'owned', unattended=False, ephemeral=False)
+    db.add_ai_task(agent_at(0), due, 'unattended', unattended=True, ephemeral=False)
+    db.add_ai_task(agent_at(0), due, 'owned', unattended=False, ephemeral=False)
     await ai.start()
     await spin()
     await asyncio.gather(*fired)
@@ -4772,7 +4785,7 @@ async def test_a_task_runs_with_the_quota_while_the_quota_is_low(
 
 
 async def test_stop_cancels_the_timers_of_the_tasks():
-    db.add_ai_task(0, int(time.time()) + 3600, 'later', unattended=False, ephemeral=False)
+    db.add_ai_task(agent_at(0), int(time.time()) + 3600, 'later', unattended=False, ephemeral=False)
     await ai.start()
     [timer] = ai._timers.values()
     await ai.stop()
@@ -4782,6 +4795,7 @@ async def test_stop_cancels_the_timers_of_the_tasks():
 
 
 async def test_a_turn_without_a_message_replies_to_no_message(posts: AsyncMock):
+    agent_at(3)
     record(topic_message(5, 'a', SENDER, 3))
     reply = ai.Reply(USER_ID, 3, None)
     texts = ('hi', '[[reply_to:1]] yo', '[[reply_to:9]] lost')
@@ -4811,6 +4825,7 @@ async def test_a_turn_about_a_message_without_a_responder_replies_to_it(
     monkeypatch: pytest.MonkeyPatch, posts: AsyncMock
 ):
     # The record numbers the messages 5 and 9 from Telegram as 1 and 2.
+    agent_at(3)
     record(topic_message(5, 'a', SENDER, 3))
     record(topic_message(9, 'b', SENDER, 3))
     reply = ai.Reply(USER_ID, 3, Ref(2))
@@ -4884,10 +4899,10 @@ async def test_isolate_toggles_the_isolation_of_its_agent_and_leaves_the_record(
 ):
     record(topic_message(1, 'a', SENDER, 3))
     assert await isolate(2) == 'This agent is isolated.'
-    assert (db.ai_isolated(USER_ID, 3), db.ai_isolated(USER_ID, 5)) == (True, False)
+    assert (db.ai_isolated(agent_at(3)), db.ai_isolated(agent_at(5))) == (True, False)
     assert db.get_ai_session(USER_ID, 3) == (None, ai.CWD, None)
     assert await isolate(3) == 'This agent is not isolated.'
-    assert not db.ai_isolated(USER_ID, 3)
+    assert not db.ai_isolated(agent_at(3))
     assert recorded(3) == [1]
     await handle_ai(*owner_chat('a', 3), 'a')
     kept = 'This agent is isolated. Its context keeps the notes that it has read until /clear.'
@@ -4895,7 +4910,7 @@ async def test_isolate_toggles_the_isolation_of_its_agent_and_leaves_the_record(
     # `/clear` leaves the agent isolated.
     rs, msg = owner_chat('/clear', 3)
     await handle_clear(rs, msg, '')
-    assert db.ai_isolated(USER_ID, 3)
+    assert db.ai_isolated(agent_at(3))
     rs, msg = guest('/isolate')
     await handle_isolate(rs, msg)
     assert rs.replies == [('This chat has no agent.', None, None)]
@@ -5252,11 +5267,12 @@ def test_a_rewind_leaves_a_topic_that_left_its_session():
 
 
 def told(id: int, agent: int, thread: int) -> TgMessage:
-    '''The post of a text that `agent` told the agent of `thread`.'''
+    '''The post of a text that the agent of the topic `agent` told the agent of
+    `thread`.'''
     return TgMessage.de_json(
         {
             **topic_message(id, f'from {agent}', BOT_SENDER, thread).to_dict(),
-            'reply_markup': agent_markup(agent).to_dict(),
+            'reply_markup': agent_markup(agent_at(agent)).to_dict(),
         },
         None,
     )
@@ -5336,7 +5352,7 @@ async def test_a_reaction_of_the_owner_runs_a_turn_of_the_agent_that_wrote_the_m
     session = ai._load((USER_ID, agent), guest=False)
     session._left = 0
     handle_reaction(reacted(message_id, '👍', '🔥'))
-    [(_, _, emoji, to, by)] = db.ai_reactions(agent)
+    [(_, _, emoji, to, by)] = db.ai_reactions(agent_at(agent))
     assert (emoji, to, by) == ('👍 🔥', message['id'], None)
 
     await spin()
@@ -5363,7 +5379,9 @@ async def test_each_reaction_of_the_owner_waits_for_a_turn_and_taking_one_away_a
     handle_reaction(reacted(52, '👍'))
     handle_reaction(reacted(52, '🔥'))
     handle_reaction(reacted(52))
-    assert [(emoji, at <= time.time()) for (_, at, emoji, _, _) in db.ai_reactions(3)] == [
+    assert [
+        (emoji, at <= time.time()) for (_, at, emoji, _, _) in db.ai_reactions(agent_at(3))
+    ] == [
         ('👍', True),
         ('🔥', True),
     ]
@@ -5423,18 +5441,18 @@ async def test_a_reaction_of_an_agent_to_a_text_of_another_runs_a_turn_of_that_a
     async def hook(text: str):
         if text == 'a':
             for id in (1, 3, 2):
-                await reacts[3](id, '👍')
+                await reacts[agent_at(3)](id, '👍')
             # The message 71 lies in the topic of another agent.
             try:
-                await reacts[3](6, '👍')
+                await reacts[agent_at(3)](6, '👍')
             except ValueError as e:
                 refused.append(str(e))
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await handle_ai(*owner_chat('a', 3), 'a')
     assert refused == ['No message 6.']
-    [(_, _, emoji, to, by)] = db.ai_reactions(5)
-    assert (emoji, to, by) == ('👍', 2, 3)
+    [(_, _, emoji, to, by)] = db.ai_reactions(agent_at(5))
+    assert (emoji, to, by) == ('👍', 2, agent_at(3))
     assert [c.args for c in set_reaction.await_args_list] == [
         (USER_ID, id, '👍') for id in (50, 52, 51)
     ]
@@ -5479,7 +5497,7 @@ async def test_a_notify_of_a_widget_runs_a_turn_of_its_topic_that_replies_to_it(
     monkeypatch.setattr(FakeClient, 'hook', see)
     query = {'id': 'q'}
     # The record numbers the widget as 1.
-    answer = AsyncMock(return_value=(Ref(1), {3: 'two'}))
+    answer = AsyncMock(return_value=(Ref(1), {agent_at(3): 'two'}))
     monkeypatch.setattr(ai, 'answer', answer)
     await ai.handle_widget_query(query)
     answer.assert_awaited_once_with(query, ai._tools)
@@ -5542,7 +5560,7 @@ async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
     monkeypatch.setattr(ai, '_poke', MagicMock())
     db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
     told: dict[str, object] = {'to': 'topic-3', 'text': 'hi'}
-    async with ai._tools(5) as directory:
+    async with ai._tools(agent_at(5)) as directory:
         assert not (await command(directory, 'send', {'dice': '🎲'}))[0]
         assert await command(directory, 'react', {'emoji': '👍'}) == (
             True,
@@ -5557,7 +5575,7 @@ async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
         )
     dice.assert_awaited_once_with(USER_ID, emoji='🎲', message_thread_id=5, reply_parameters=None)
     # The record numbers the dice as 1 and the text as 2.
-    assert db.ai_inbox(3) == [(2, None)]
+    assert db.ai_inbox(agent_at(3)) == [(2, None)]
     sid = ai.sessions[USER_ID, 5].id
     logged = f'ai: {sid}: on_request: [inoue send {json.dumps(told)}: "{{'
     assert any(m.startswith(logged) for m in caplog.messages)
@@ -5572,7 +5590,7 @@ async def test_the_react_tool_tells_nothing_of_a_message_that_its_agent_does_not
     db.add_ai_session(USER_ID, 3, 'other', cast('str', ai.CWD))
     # A text that agent 3 told the agent of topic 7.
     record(m := told(40, 3, 7))
-    async with ai._tools(5) as directory:
+    async with ai._tools(agent_at(5)) as directory:
         assert await command(directory, 'react', {'message_id': ref(m), 'emoji': '👍'}) == (
             True,
             f'No message {ref(m)}.',
@@ -5585,7 +5603,7 @@ async def test_an_on_request_calls_no_tool_that_waits_for_an_on_request(
     monkeypatch.setattr(ai, '_options', OPTIONS)
     edit: dict[str, object] = {'message_id': 1, 'data': 'x'}
     calls = {'edit': edit, 'media': {'message_id': 1}, 'request': {'message_id': 1, 'request': 'x'}}
-    async with ai._tools(5) as directory:
+    async with ai._tools(agent_at(5)) as directory:
         for tool, args in calls.items():
             assert await command(directory, tool, args) == (
                 True,
@@ -5609,7 +5627,7 @@ async def test_a_send_of_an_on_request_replies_to_no_message_while_a_turn_answer
     await spin()
     session = ai.sessions[USER_ID, 3]
     running = session._current()
-    async with ai._tools(3) as directory:
+    async with ai._tools(agent_at(3)) as directory:
         assert not (await command(directory, 'send', {'dice': '🎲'}))[0]
     dice.assert_awaited_once_with(USER_ID, emoji='🎲', message_thread_id=3, reply_parameters=None)
     # The turn keeps its own caller.
@@ -5698,7 +5716,7 @@ async def test_a_notify_of_a_widget_for_another_agent_runs_a_turn_in_the_topic_o
 
     monkeypatch.setattr(FakeClient, 'hook', see)
     # The record numbers the widget after the messages of `agents`.
-    monkeypatch.setattr(ai, 'answer', AsyncMock(return_value=(Ref(7), {5: 'yours'})))
+    monkeypatch.setattr(ai, 'answer', AsyncMock(return_value=(Ref(7), {agent_at(5): 'yours'})))
     await ai.handle_widget_query({'id': 'q'})
     await spin()
     await asyncio.gather(*fired)
@@ -5725,7 +5743,7 @@ async def test_a_request_of_a_page_runs_a_turn_of_the_topic_that_published_it(
         sources.append(ai.sessions[USER_ID, 3]._current().source)
 
     monkeypatch.setattr(FakeClient, 'hook', see)
-    await ai._notified(3, 'two', source)
+    await ai._notified(agent_at(3), 'two', source)
     assert sources == [source]
     [prompt] = unattended(clients[0])
     assert (prompt['event'], prompt['notify'], prompt['page']) == ('page', 'two', '~/a/page.html')
@@ -5751,9 +5769,9 @@ async def test_a_reaction_of_an_agent_without_a_message_takes_a_turn(
 
     async def hook(text: str):
         if text == 'wake' and not errors:
-            await reacts[3](2, '👍')
+            await reacts[agent_at(3)](2, '👍')
             try:
-                await reacts[3](4, '👍')
+                await reacts[agent_at(3)](4, '👍')
             except ValueError as e:
                 errors.append(str(e))
 
@@ -6136,8 +6154,9 @@ async def test_a_result_that_fails_to_go_back_leaves_a_warning(
 async def test_the_agents_of_another_bot_get_the_open_agents_of_this_one(
     monkeypatch: pytest.MonkeyPatch, posts: AsyncMock, fired: list[asyncio.Task]
 ):
-    monkeypatch.setattr(ai, '_open', lambda: {3: 'running', 5: 'idle'})
     assert db.set_ai_agent(USER_ID, 3, cast('str', ai.CWD), 'claw', 'The Claw')
+    opened = {agent_at(3): 'running', agent_at(5): 'idle'}
+    monkeypatch.setattr(ai, '_open', lambda: opened)
     await handle_remote(letter(40, remote_call('agents', {})), 900)
     await asyncio.gather(*fired)
     [result] = results(posts)
@@ -6178,12 +6197,12 @@ async def test_a_reaction_to_a_text_of_an_agent_of_another_bot_goes_to_that_bot(
 
     async def hook(text: str):
         if text == 'a':
-            await reacts[3](7, '👍')
-            await reacts[3](7, None)
+            await reacts[agent_at(3)](7, '👍')
+            await reacts[agent_at(3)](7, None)
         elif not errors:
-            await reacts[3](7, '🔥')
+            await reacts[agent_at(3)](7, '🔥')
             try:
-                await reacts[3](7, '👍')
+                await reacts[agent_at(3)](7, '👍')
             except ValueError as e:
                 errors.append(str(e))
 
@@ -6207,7 +6226,7 @@ async def test_a_reaction_of_the_owner_to_a_text_of_another_bot_reaches_the_agen
     record(told_by_other(54, 3, None))
     handle_reaction(reacted(54, '👍'))
     # The record numbers the text after the messages of `agents`.
-    assert [(to, by) for *_, to, by in db.ai_reactions(3)] == [(7, None)]
+    assert [(to, by) for *_, to, by in db.ai_reactions(agent_at(3))] == [(7, None)]
 
 
 # The call of agent 3 that told the agent `far` of the other bot a text.
@@ -6296,7 +6315,7 @@ async def test_a_notify_for_an_agent_of_another_bot_calls_the_notify_of_that_bot
     monkeypatch.setattr(ai, 'answer', AsyncMock(return_value=(WIDGET_80, {FAR: 'yours'})))
     await ai.handle_widget_query({'id': 'q'})
     await asyncio.gather(*fired)
-    page = db.set_ai_page('shared', 5, '/a/page.html', None)
+    page = db.set_ai_page('shared', agent_at(5), '/a/page.html', None)
     await ai._notified(FAR, 'wait', ai.pages.Source(page, '/a/page.html'))
     await asyncio.gather(*fired)
     assert calls(posts) == [
@@ -6401,7 +6420,7 @@ async def test_a_request_of_an_agent_of_another_bot_goes_to_the_page_or_widget_t
     monkeypatch: pytest.MonkeyPatch, posts: AsyncMock, fired: list[asyncio.Task]
 ):
     monkeypatch.setattr(ai, 'send', send := AsyncMock())
-    page = db.set_ai_page('requested', 3, '/b/page.html', None)
+    page = db.set_ai_page('requested', agent_at(3), '/b/page.html', None)
 
     async def request(id: int, query: object, about: dict | None, by: str = 'far'):
         await handle_remote(
@@ -6456,7 +6475,8 @@ def agent_message(agent: int, id: int, text: str, thread: int | None = None) -> 
     in the channel, or in the topic `thread` of the private chat.'''
     m = channel_message(id, text, BOT_SENDER) if thread is None else None
     m = m or topic_message(id, text, BOT_SENDER, cast('int', thread))
-    return TgMessage.de_json({**m.to_dict(), 'reply_markup': agent_markup(agent).to_dict()}, None)
+    markup = agent_markup(agent_at(agent)).to_dict()
+    return TgMessage.de_json({**m.to_dict(), 'reply_markup': markup}, None)
 
 
 def far_message(id: int, text: str, agent: str | None = 'far') -> TgMessage:
@@ -6480,7 +6500,7 @@ def members(monkeypatch: pytest.MonkeyPatch) -> None:
     db.add_ai_session(USER_ID, 3, str(uuid.uuid4()), cast('str', ai.CWD))
     assert db.set_ai_agent(USER_ID, 5, cast('str', ai.CWD), 'claw', None)
     for agent in (3, 5):
-        assert db.join_ai_channel(GROUP, CHANNEL, agent) == (1, True)
+        assert db.join_ai_channel(GROUP, CHANNEL, agent_at(agent)) == (1, True)
 
 
 def prompts_of(clients: list[FakeClient]) -> dict[str, list[dict[str, object]]]:
@@ -6637,7 +6657,7 @@ async def test_send_to_a_channel_posts_under_the_button_and_starts_no_turn(
     send: Callable[[dict], Awaitable[dict]],
 ):
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 1)
-    assert db.join_ai_channel(GROUP, 9, 5) == (2, True)
+    assert db.join_ai_channel(GROUP, 9, agent_at(5)) == (2, True)
     results: list[dict] = []
 
     async def hook(text: str):
@@ -6660,7 +6680,7 @@ async def test_send_to_a_channel_posts_under_the_button_and_starts_no_turn(
     }
     [channel] = posts.await_args_list[:1]
     assert (channel.args, channel.kwargs['message_thread_id']) == ((GROUP, 'hello'), CHANNEL)
-    assert channel.kwargs['reply_markup'].to_dict() == agent_markup(3).to_dict()
+    assert channel.kwargs['reply_markup'].to_dict() == agent_markup(agent_at(3)).to_dict()
     # A send to a channel takes no turn without a message of the owner.
     assert session.left == 0
     assert queued() == []
@@ -6761,7 +6781,7 @@ async def test_join_and_leave_change_the_members_of_the_channel_of_a_topic(
     assert await command(join, '', CHANNEL) == 'Give the id of an agent.'
     assert await command(join, 'topic-3', CHANNEL) == 'Agent topic-3 joined channel #1.'
     assert await command(join, 'topic-3', CHANNEL) == 'Agent topic-3 is in channel #1 already.'
-    assert db.ai_channels_of(3) == [(1, GROUP, CHANNEL)]
+    assert db.ai_channels_of(agent_at(3)) == [(1, GROUP, CHANNEL)]
     # A channel takes no AI mode.
     rs, msg = in_group('/ai', CHANNEL)
     await handle_mode(rs, msg)
@@ -6776,7 +6796,7 @@ async def test_join_and_leave_change_the_members_of_the_channel_of_a_topic(
         'Agent topic-3 left channel #1.'
     )
     # The topic stays the channel without members, which an agent joins again.
-    assert db.ai_channels_of(3) == []
+    assert db.ai_channels_of(agent_at(3)) == []
     assert db.ai_channel(GROUP, CHANNEL) == 1
     assert await command(join, 'topic-3', CHANNEL) == 'Agent topic-3 joined channel #1.'
 
@@ -6800,7 +6820,7 @@ async def test_name_gives_a_channel_the_id_that_its_agents_see(
     )
     assert await name('dev') == 'This channel is #dev.'
     assert await name('dev') == 'This channel is #dev.'
-    assert db.join_ai_channel(GROUP, 9, 3) == (2, True)
+    assert db.join_ai_channel(GROUP, 9, agent_at(3)) == (2, True)
     assert await name('dev', 9) == 'Another channel is #dev.'
     assert await name('', 9) == 'This channel is #2.'
     assert await name('dev', 7) == 'Only the private chat names its agents.'
@@ -6886,7 +6906,7 @@ async def test_a_text_of_another_agent_joins_the_running_turn_and_leaves_it_unat
     await spin()
     record(agent_message(5, 30, 'hi', 3))
     # The record numbers the text as 1.
-    ai._deliver(3, [Ref(1)])
+    ai._deliver(agent_at(3), [Ref(1)])
     await spin()
     FakeClient.gate.set()
     await asyncio.gather(wake, *fired)
@@ -6904,7 +6924,7 @@ async def test_a_text_of_another_agent_joins_the_running_turn_and_leaves_it_unat
 
 async def test_discussion_toggles_in_a_channel_alone(clients: list[FakeClient]):
     db.add_ai_session(USER_ID, 3, 'three', cast('str', ai.CWD))
-    db.join_ai_channel(GROUP, CHANNEL, 3)
+    db.join_ai_channel(GROUP, CHANNEL, agent_at(3))
     replies: list[object] = []
     # `/discuss` without a bot toggles discussion on each bot.
     for text, thread in (
@@ -6941,8 +6961,12 @@ async def send_as(
 
 
 def woken() -> list[tuple[int, int]]:
-    '''The agent and the message of each turn that a send to a channel started.'''
-    return db.conn.execute('SELECT thread_id, message FROM AiInbox ORDER BY 1, 2;').fetchall()
+    '''The topic of the agent and the message of each turn that a send to a
+    channel started.'''
+    return db.conn.execute(
+        '''SELECT s.thread_id, i.message FROM AiInbox i JOIN AiSession s ON s.id = i.agent
+           ORDER BY 1, 2;'''
+    ).fetchall()
 
 
 @pytest.mark.usefixtures('members')
@@ -6956,7 +6980,7 @@ async def test_a_send_in_a_discussion_runs_a_turn_of_each_other_member_while_one
     monkeypatch.setattr(ai, 'UNATTENDED_TURNS', 2)
     monkeypatch.setattr(ai, 'LOW_TURNS', 1)
     db.add_ai_session(USER_ID, 4, str(uuid.uuid4()), cast('str', ai.CWD))
-    assert db.join_ai_channel(GROUP, CHANNEL, 4) == (1, True)
+    assert db.join_ai_channel(GROUP, CHANNEL, agent_at(4)) == (1, True)
     session = ai._load((USER_ID, 3), guest=False)
     # Each send of a turn without a message takes one of its turns, while a
     # channel without discussion starts no turn.
@@ -6974,7 +6998,7 @@ async def test_a_send_in_a_discussion_runs_a_turn_of_each_other_member_while_one
     await send_as(session, channel=1)
     assert ai._channel_left == {1: 0}
     assert lows(caplog) == [
-        f'ai: {ai.agent_id(3)}: 1 unattended turns left',
+        f'ai: {ai.agent_id(agent_at(3))}: 1 unattended turns left',
         'ai: #1: 1 unattended turns left',
     ]
     # A send of a turn about a message of the owner takes no turn.
@@ -6989,10 +7013,10 @@ async def test_a_send_in_a_discussion_runs_a_turn_of_each_other_member_while_one
     assert ai._channel_left == {}
 
 
-def give_floor(agent: int, channel: int) -> asyncio.Future[None]:
+def give_floor(thread_id: int, channel: int) -> asyncio.Future[None]:
     '''Gives the agent of the topic the floor of the channel, as a grant does.'''
     held = asyncio.get_running_loop().create_future()
-    ai._holding.setdefault(agent, {})[channel] = held
+    ai._holding.setdefault(agent_at(thread_id), {})[channel] = held
     return held
 
 
@@ -7013,7 +7037,7 @@ async def test_a_floor_given_to_a_member_that_runs_a_turn_joins_it_after_a_tool_
     _, running = waiting('a', 1)
     await spin()
     record(message := channel_message(20, 'hi all', SENDER))
-    ai._deliver(3, [cast('Ref', ref(message))])
+    ai._deliver(agent_at(3), [cast('Ref', ref(message))])
     held = give_floor(3, 1)
     FakeClient.gate.set()
     await running
@@ -7045,7 +7069,7 @@ async def test_a_turn_that_a_send_to_a_channel_started_takes_the_turns_of_the_ch
     session = ai._load((USER_ID, 3), guest=False)
     # The record numbers the text as 1, which waits for the floor of the
     # channel.
-    ai._deliver(3, [Ref(1)])
+    ai._deliver(agent_at(3), [Ref(1)])
     await session.serve()
     assert clients == []
     give_floor(3, 1)
@@ -7080,7 +7104,7 @@ async def test_send_rolls_a_dice_in_a_channel_under_the_button(
     assert 'is_error' not in result
     assert json.loads(result['content'][0]['text'])['dice'] == {'emoji': '🎲', 'value': 3}
     dice.assert_awaited_once_with(
-        GROUP, emoji='🎯', message_thread_id=CHANNEL, reply_markup=agent_markup(3)
+        GROUP, emoji='🎯', message_thread_id=CHANNEL, reply_markup=agent_markup(agent_at(3))
     )
 
 
@@ -7162,7 +7186,7 @@ async def test_a_reaction_to_an_agent_of_another_bot_in_a_channel_goes_to_that_b
 
     async def hook(text: str):
         if text == 'a':
-            await reacts[3](1, '👍')
+            await reacts[agent_at(3)](1, '👍')
 
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await handle_ai(*owner_chat('a', 3), 'a')
@@ -7247,9 +7271,9 @@ async def test_the_members_of_a_channel_answer_one_at_a_time_and_see_the_answers
     assert sorted(len(r) for r in running) == [1, 1]
     first, second = (r[0] for r in running)
     prompts = prompts_of(clients)
-    [later] = prompts[ai.agent_id(second)]
+    [later] = prompts[ai.agent_id(agent_at(second))]
     assert [m.get('note') for m in cast('list[dict]', later['missed'])] == [f'said by {first}']
-    [earlier] = prompts[ai.agent_id(first)]
+    [earlier] = prompts[ai.agent_id(agent_at(first))]
     assert 'missed' not in earlier
 
 
@@ -7300,12 +7324,17 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
     assert calls(posts) == [
         {
             'method': 'floor',
-            'arguments': {'chat': GROUP, 'thread': CHANNEL, 'members': [3, 5]},
+            'arguments': {
+                'chat': GROUP,
+                'thread': CHANNEL,
+                'members': [agent_at(3), agent_at(5)],
+            },
         }
     ]
     assert clients == []
     asked.clear()
-    grant = {'method': 'grant', 'arguments': {'chat': GROUP, 'thread': CHANNEL, 'member': 3}}
+    member = agent_at(3)
+    grant = {'method': 'grant', 'arguments': {'chat': GROUP, 'thread': CHANNEL, 'member': member}}
     await handle_remote(letter(41, {**grant, 'id': 'g1'}), 900)
     await asked.wait()
     await spin()
@@ -7313,7 +7342,11 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
     assert {'result': 'g1', 'value': True} in results(posts)
     # Agent 5 still owes a turn.
     assert [c['method'] for c in calls(posts)] == ['floor', 'release', 'floor']
-    assert calls(posts)[-1]['arguments'] == {'chat': GROUP, 'thread': CHANNEL, 'members': [5]}
+    assert calls(posts)[-1]['arguments'] == {
+        'chat': GROUP,
+        'thread': CHANNEL,
+        'members': [agent_at(5)],
+    }
     await ai._seekers.stop()
 
 
@@ -7391,7 +7424,7 @@ async def test_a_message_of_the_owner_waits_before_its_status_goes_out(
     status_reply = ai._status_reply
 
     async def status(rs: FakeResponder, msg: TgMessage) -> tuple[ai.Reply, object]:
-        waited.append(db.ai_inbox(3))
+        waited.append(db.ai_inbox(agent_at(3)))
         return await status_reply(rs, msg)
 
     monkeypatch.setattr(ai, '_status_reply', status)
@@ -7465,7 +7498,7 @@ async def test_an_idle_wake_that_clear_or_a_stop_cancels_gives_its_events_back(
     await ask_in(3, 'a', 10)
     FakeClient.gate.clear()
     record(m := topic_message(11, 'there?', SENDER, 3))
-    db.add_ai_inbox(3, [cast('Ref', ref(m))])
+    db.add_ai_inbox(agent_at(3), [cast('Ref', ref(m))])
     await spin()
     # The wake of the idle timer took the message.
     assert json.loads(clients[0].prompts[-1])['message']['text'] == 'there?'
@@ -7510,7 +7543,7 @@ async def test_the_stop_of_agents_ends_an_idle_wake_with_the_events_that_it_took
     session = ai.sessions[USER_ID, 3]
     FakeClient.gate.clear()
     record(m := topic_message(11, 'there?', SENDER, 3))
-    db.add_ai_inbox(3, [cast('Ref', ref(m))])
+    db.add_ai_inbox(agent_at(3), [cast('Ref', ref(m))])
     await spin()
     # The wake of the idle timer took the message.
     assert json.loads(clients[0].prompts[-1])['message']['text'] == 'there?'
@@ -7615,7 +7648,7 @@ async def test_a_fork_that_fails_after_a_tool_call_leaves_no_session_in_its_topi
     rs, msg = owner_chat('/fork')
     await handle_fork(rs, msg, '')
     assert rs.replies == [('RuntimeError: boom', None, None)]
-    assert db.get_ai_session(USER_ID, 9) is None
+    assert ai._stored((USER_ID, 9)) is None
     assert (USER_ID, 9) not in ai.sessions
 
 
@@ -7625,9 +7658,9 @@ async def test_a_member_takes_the_messages_of_a_channel_only_while_it_holds_its_
 ):
     monkeypatch.setattr(ai, '_poke', MagicMock())
     # An ephemeral task fell due before the message of the channel.
-    db.add_ai_task(3, int(time.time()) - 60, 'tidy', unattended=False, ephemeral=True)
+    db.add_ai_task(agent_at(3), int(time.time()) - 60, 'tidy', unattended=False, ephemeral=True)
     record(message := channel_message(20, 'hi all', SENDER))
-    ai._deliver(3, [cast('Ref', ref(message))])
+    ai._deliver(agent_at(3), [cast('Ref', ref(message))])
     session = ai._load((USER_ID, 3), guest=False)
     await session.serve()
     assert [c.texts for c in clients] == [['tidy']]
@@ -7720,7 +7753,7 @@ async def test_a_cancel_while_a_turn_ends_waits_until_its_events_are_forgotten(
     await ask_in(3, 'a', 10)
     session = ai.sessions[USER_ID, 3]
     # A task without a timer is due.
-    db.add_ai_task(3, int(time.time()) - 5, 'nap', unattended=False, ephemeral=False)
+    db.add_ai_task(agent_at(3), int(time.time()) - 5, 'nap', unattended=False, ephemeral=False)
     [event] = session._take()
     entered = asyncio.Event()
     shown = asyncio.Event()
@@ -7796,7 +7829,7 @@ async def test_a_stop_waits_for_a_turn_that_ends_to_forget_its_events(
     # A message whose status failed, which the wake of the idle timer takes.
     record(m := topic_message(11, 'there?', SENDER, 3))
     ai._waiters[cast('Ref', ref(m))] = ai._Waiter(None, busy=False, waits=False)
-    db.add_ai_inbox(3, [cast('Ref', ref(m))])
+    db.add_ai_inbox(agent_at(3), [cast('Ref', ref(m))])
     async with asyncio.timeout(1):
         await entered.wait()
     stopping = asyncio.create_task(ai.stop())
@@ -7966,6 +7999,6 @@ async def test_the_stop_of_agents_ends_compact_without_an_error(
 async def test_a_member_that_leaves_a_channel_owes_it_no_turn(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ai, '_poke', MagicMock())
     record(message := channel_message(20, 'hi all', SENDER))
-    ai._deliver(3, [cast('Ref', ref(message))])
-    assert db.leave_ai_channel(GROUP, CHANNEL, 3) == 1
-    assert db.ai_inbox(3) == []
+    ai._deliver(agent_at(3), [cast('Ref', ref(message))])
+    assert db.leave_ai_channel(GROUP, CHANNEL, agent_at(3)) == 1
+    assert db.ai_inbox(agent_at(3)) == []

@@ -45,6 +45,7 @@ from .chat_tools import (
     MEDIA_DESCRIPTION,
     MISSED_LIMIT,
     SAVE_DIR,
+    AgentKey,
     ChatArgs,
     Fields,
     MediaArgs,
@@ -206,7 +207,7 @@ def _place(
     m: Message,
     sets: Mapping[int, StickerSet],
     found: Mapping[str, BotStickerSet | None],
-    reader: int | None,
+    reader: AgentKey | None,
 ) -> Fields | None:
     '''The place of the sticker in `m` in its pack, which `sets` holds by its id
     as MTProto lists it, and `found` by its name as the Bot API lists it in the
@@ -262,7 +263,7 @@ class Mtproto:
         return cast('StickerSet', await self.client(GetStickerSetRequest(s, 0)))
 
     async def describe(
-        self, msgs: Iterable[Message], reader: int | None, *, topics: bool = False
+        self, msgs: Iterable[Message], reader: AgentKey | None, *, topics: bool = False
     ) -> list[Fields]:
         '''`msgs` as `reader` of `packs.notes` reads them, each with its forum
         topic when `topics` holds.'''

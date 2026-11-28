@@ -23,6 +23,7 @@ from inoue.log import log
 from inoue.text import tilde
 
 from . import notify, shell
+from .chat_tools import AgentKey
 from .tool_socket import COMMAND, DOCS
 
 if TYPE_CHECKING:
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
 # Runs a turn of an agent about a `notify` text that the `on_request` of a
 # page returned, and returns whether it ended without an error.
 type Turn = Callable[[notify.Agent, str, Source], Coroutine[object, object, bool]]
+# The agent that published a page, the file and the `on_request` of the page.
+type Page = tuple[AgentKey, str, str | None]
 
 
 def _address(listen: str) -> tuple[str, int]:
@@ -71,8 +74,8 @@ class PageArgs(TypedDict):
     on_request: NotRequired[str]
 
 
-def page_tool(cwd: str, thread_id: int, allowed: Callable[[], bool]) -> SdkMcpTool[PageArgs]:
-    who = f'page: {thread_id}'
+def page_tool(cwd: str, agent: AgentKey, allowed: Callable[[], bool]) -> SdkMcpTool[PageArgs]:
+    who = f'page: {agent}'
 
     # `docs.py` prints `page.md` beside this file.
     @tool(
@@ -89,7 +92,7 @@ def page_tool(cwd: str, thread_id: int, allowed: Callable[[], bool]) -> SdkMcpTo
             if (e := args.get('on_request')) is None
             else shell.executable(cwd, e, who, allowed=allowed())
         )
-        id = db.set_ai_page(secrets.token_urlsafe(16), thread_id, path, on_request)
+        id = db.set_ai_page(secrets.token_urlsafe(16), agent, path, on_request)
         log.info('%s: %s', who, args)
         return {'content': [{'type': 'text', 'text': f'{_link()}{id}'}]}
 
@@ -100,14 +103,22 @@ def _link() -> str:
     return f'https://t.me/{bot.bot.username}?startapp='
 
 
-def linked(url: str) -> tuple[int, str, str | None] | None:
-    '''The topic, the file and the `on_request` of the page that `url` links.'''
-    return db.ai_page(url.removeprefix(link)) if url.startswith(link := _link()) else None
+def page_of(id: str) -> Page | None:
+    '''The agent, the file and the `on_request` of the page `id`.'''
+    if (row := db.ai_page(id)) is None:
+        return None
+    owner, path, on_request = row
+    return AgentKey(owner), path, on_request
 
 
-def source(url: str, thread_id: int) -> Source | None:
-    '''The page that `url` links, which the agent of the topic published.'''
-    if (page := linked(url)) is None or page[0] != thread_id:
+def linked(url: str) -> Page | None:
+    '''The page that `url` links.'''
+    return page_of(url.removeprefix(link)) if url.startswith(link := _link()) else None
+
+
+def source(url: str, agent: AgentKey) -> Source | None:
+    '''The page that `url` links, which `agent` published.'''
+    if (page := linked(url)) is None or page[0] != agent:
         return None
     return Source(url.removeprefix(_link()), page[1])
 
@@ -135,7 +146,7 @@ def opened(init_data: str) -> str:
     return fields.get('start_param', '')
 
 
-def _page(request: web.Request) -> tuple[str, tuple[int, str, str | None]]:
+def _page(request: web.Request) -> tuple[str, Page]:
     '''The id and the row of the page that `request` opened.'''
     try:
         id = opened(request.headers.get('Authorization', '').removeprefix('tma '))
@@ -143,7 +154,7 @@ def _page(request: web.Request) -> tuple[str, tuple[int, str, str | None]]:
         # Every host of the network reaches this address.
         log.info('page: refused: %s', e)
         raise web.HTTPUnauthorized(text='Open this page from its link in Telegram.') from e
-    if (page := db.ai_page(id)) is None:
+    if (page := page_of(id)) is None:
         raise web.HTTPNotFound(text='No such page.')
     return id, page
 
@@ -162,10 +173,10 @@ async def _html(request: web.Request) -> web.Response:
 
 
 async def _answer(
-    on_request: str, stdin: dict[str, object], owner: int, tools: notify.Tools
+    on_request: str, stdin: dict[str, object], owner: AgentKey, tools: notify.Tools
 ) -> tuple[object, dict[notify.Agent, str], bool]:
     '''The `result` of `on_request` for `stdin`, its `notify` texts as
-    `notify.texts` gives them for the topic `owner` of the page, and its
+    `notify.texts` gives them for the agent `owner` of the page, and its
     `wait`.'''
     match await shell.ask(on_request, stdin, REQUEST_SECS, tools(owner)):
         case {'wait': bool(wait), **rest}:
@@ -179,7 +190,7 @@ async def _answer(
 
 
 async def _respond(
-    page: tuple[int, str, str | None], body: str, tools: notify.Tools, *, preview: bool
+    page: Page, body: str, tools: notify.Tools, *, preview: bool
 ) -> tuple[object, dict[notify.Agent, str], bool]:
     '''`_answer` for the request with `body` that `USER_ID` sends from `page`.'''
     owner, path, on_request = page
@@ -198,9 +209,7 @@ async def _respond(
             raise web.HTTPInternalServerError(text='The request failed.') from e
 
 
-async def screenshot_request(
-    page: tuple[int, str, str | None], tools: notify.Tools, body: str
-) -> web.Response:
+async def screenshot_request(page: Page, tools: notify.Tools, body: str) -> web.Response:
     '''The response to the request with `body` that `page` sends in a
     screenshot, which starts no turn.'''
     try:
@@ -225,7 +234,7 @@ class Source:
         '''Sends `query` of the turn of the agent `by` to the `on_request` of
         the page, which calls `tools` and whose `result` the responses that
         wait take, and returns the `notify` texts for the other agents.'''
-        page = db.ai_page(self.id)
+        page = page_of(self.id)
         # The bot keeps the row of every published page.
         assert page is not None
         if (on_request := page[2]) is None:

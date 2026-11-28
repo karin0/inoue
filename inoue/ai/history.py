@@ -46,12 +46,13 @@ from inoue.env import USER_ID, VISITOR_USER_IDS
 from inoue.text import visible
 
 from . import packs, pages, remote
-from .agents import agent_id, agent_name, agent_of, channel_id, is_id, is_name
+from .agents import agent_id, agent_name, agent_of, channel_id, given_name, is_id, is_name, place_of
 from .chat_tools import (
     HISTORY_LIMIT,
     MESSAGE_MEDIA,
     MISSED_LIMIT,
     SAVE_DIR,
+    AgentKey,
     ChatArgs,
     Fields,
     Ref,
@@ -175,9 +176,9 @@ class Packs:
     notes: Mapping[str, Fields]
 
 
-async def packs_of(msgs: Iterable[Message], reader: int | None) -> Packs:
+async def packs_of(msgs: Iterable[Message], reader: AgentKey | None) -> Packs:
     '''The packs of the stickers in `msgs`, which `describe` places them in,
-    with their notes as `reader` reads them, the topic of an agent or None for
+    with their notes as `reader` reads them, an agent or None for
     a session of another chat.'''
     stickers = [s for m in msgs if (s := m.sticker) and s.set_name]
     sets = await packs.fetch(name for s in stickers if (name := s.set_name))
@@ -198,12 +199,12 @@ def _place(s: Sticker, found: Packs) -> Fields | None:
 _SIGNED = re.compile(rf'{AGENT_KEY}_(\d+)(?:_(.+))?')
 
 
-def agent_markup(agent: int) -> InlineKeyboardMarkup:
-    '''The button that shows `USER_ID` the agent of the topic `agent` that sent a
-    message of the bot with its name, which `describe` reads the topic from, and
-    another bot in a channel the id and the name.'''
+def agent_markup(agent: AgentKey) -> InlineKeyboardMarkup:
+    '''The button that shows `USER_ID` the agent `agent` that sent a message of
+    the bot with its name, which `describe` reads the agent from, and another
+    bot in a channel the id and the name.'''
     id = agent_id(agent)
-    text = signature(id, db.get_ai_agent_name(USER_ID, agent))
+    text = signature(id, given_name(agent))
     return InlineKeyboardMarkup.from_button(
         InlineKeyboardButton(text, callback_data=f'{AGENT_KEY}_{agent}_{id}')
     )
@@ -220,7 +221,7 @@ def _signer(m: Message) -> str | None:
             return None
 
 
-def _agent(m: Message) -> int | Told | Remote | None:
+def _agent(m: Message) -> AgentKey | Told | Remote | None:
     '''The agent that the button of `m` names: a local agent or an agent of
     another bot whose text this bot posted, or the agent of the bot of
     `REMOTE_AGENT_BOTS` that posted `m` in a channel.'''
@@ -236,13 +237,13 @@ def _agent(m: Message) -> int | Told | Remote | None:
         case _:
             return None
     if u.id == bot.bot.id:
-        return int(signed[1])
+        return AgentKey(int(signed[1]))
     if u.id in remote.bots and is_id(id := signed[2] or ''):
         return Remote(u.id, id)
     return None
 
 
-def author(m: Message) -> int | Told | Remote | None:
+def author(m: Message) -> AgentKey | Told | Remote | None:
     '''The agent that wrote `m`, which is the agent that the button of a text
     between agents names, or the agent of the topic of another message of the
     bot.'''
@@ -455,12 +456,12 @@ def ref(m: Message) -> Ref | None:
     return ref_at(m.chat_id, thread(m), m.message_id)
 
 
-def sees(agent: int, m: Message) -> bool:
-    '''Whether the agent of the topic `agent` reaches `m` by its id, which lies
-    in the topic of the agent or in one of its channels, or is a text that the
-    agent sent another agent, whose id the send tool returned.'''
+def sees(agent: AgentKey, m: Message) -> bool:
+    '''Whether `agent` reaches `m` by its id, which lies in the topic of the
+    agent or in one of its channels, or is a text that the agent sent another
+    agent, whose id the send tool returned.'''
     if m.chat_id == USER_ID:
-        return thread(m) == agent or _agent(m) == agent
+        return (m.chat_id, thread(m)) == place_of(agent) or _agent(m) == agent
     return any(
         (chat_id, thread_id) == (m.chat_id, thread(m))
         for _, chat_id, thread_id in db.ai_channels_of(agent)
@@ -473,7 +474,10 @@ def located(chat_id: int, thread_id: int, id: Ref) -> tuple[int, int] | None:
     session of a topic of the private chat of `USER_ID`, reads the record.'''
     if chat_id != USER_ID:
         return chat_id, id
-    if (m := recorded(id)) is None or not sees(thread_id, m):
+    agent = agent_of(chat_id, thread_id)
+    # A session of the private chat has an agent.
+    assert agent is not None
+    if (m := recorded(id)) is None or not sees(agent, m):
         return None
     return m.chat_id, m.message_id
 
@@ -483,7 +487,7 @@ def loaded(rows: Iterable[tuple[int, str]]) -> list[Message]:
     return [_load(data) for _, data in rows][::-1]
 
 
-async def entries(msgs: Sequence[Message], reader: int | None) -> list[Fields]:
+async def entries(msgs: Sequence[Message], reader: AgentKey | None) -> list[Fields]:
     '''`msgs` as the chat tool returns them to `reader` of `packs_of`.'''
     found = await packs_of(msgs, reader)
     return [_entry(m, found) for m in msgs]
@@ -496,7 +500,7 @@ def chat_fields(chat: Chat) -> Fields:
     return {'type': chat.type, 'title': visible(chat.title or '')}
 
 
-async def entry(m: Message, reader: int | None) -> Fields:
+async def entry(m: Message, reader: AgentKey | None) -> Fields:
     '''`m` as the chat tool returns it to `reader` of `packs_of`.'''
     return _entry(m, await packs_of((m,), reader))
 
@@ -530,26 +534,34 @@ def _load(data: str) -> Message:
 
 
 class Record:
-    '''The `History` of the agent of one topic of the private chat of
+    '''The `History` of the agent `agent` of one topic of the private chat of
     `USER_ID`, which reads the messages of that topic and of the channels of the
     agent, and where the `on_request` of a page calls `tools` for a
     screenshot.'''
 
-    __slots__ = ('chat_id', 'thread_id', 'mtproto', 'agent_tools')
+    __slots__ = ('chat_id', 'thread_id', 'agent', 'mtproto', 'agent_tools')
 
-    def __init__(self, chat_id: int, thread_id: int, mtproto: Mtproto | None, tools: Tools):
+    def __init__(
+        self,
+        chat_id: int,
+        thread_id: int,
+        agent: AgentKey,
+        mtproto: Mtproto | None,
+        tools: Tools,
+    ):
         self.chat_id = chat_id
         self.thread_id = thread_id
+        self.agent = agent
         self.mtproto = mtproto
         self.agent_tools = tools
 
     def _places(self) -> list[tuple[int, int]]:
-        channels = db.ai_channels_of(self.thread_id)
+        channels = db.ai_channels_of(self.agent)
         return [(self.chat_id, self.thread_id), *((c, t) for _, c, t in channels)]
 
     async def missed(self, after: Ref, before: Ref) -> tuple[list[Fields], bool]:
         rows = db.find_messages(self._places(), after=after, before=before, limit=MISSED_LIMIT + 1)
-        shown = await entries(loaded(rows[:MISSED_LIMIT]), self.thread_id)
+        shown = await entries(loaded(rows[:MISSED_LIMIT]), self.agent)
         return shown, len(rows) > MISSED_LIMIT
 
     def latest(self) -> Ref:
@@ -558,7 +570,7 @@ class Record:
 
     def seen(self, message_id: Ref) -> Message | None:
         '''The recorded message `message_id` when the agent reaches it by its id.'''
-        if (m := recorded(message_id)) is None or not sees(self.thread_id, m):
+        if (m := recorded(message_id)) is None or not sees(self.agent, m):
             return None
         return m
 
@@ -604,7 +616,7 @@ class Record:
         )
         async def chat(args: ChatArgs) -> ToolResult:
             if (id := alone(args)) is not None:
-                return {'content': [full([await entry(self._message(id), self.thread_id)])]}
+                return {'content': [full([await entry(self._message(id), self.agent)])]}
             sender_id = None
             if (id := args.get('from_message_id')) is not None:
                 _, _, sender_id = _sender(self._message(Ref(id)))
@@ -616,7 +628,7 @@ class Record:
                 query=args.get('query'),
                 sender_id=sender_id,
             )
-            shown = await entries(loaded(rows), self.thread_id)
+            shown = await entries(loaded(rows), self.agent)
             return {'content': [await listing(shown, known)]}
 
         @tool('media', LINK_MEDIA_DESCRIPTION, LinkMediaArgs)
@@ -644,7 +656,7 @@ class Record:
                 if url is None:
                     return error('The message has no media.')
                 if (page := pages.linked(url)) is not None:
-                    thread_id, path, _ = page
+                    owner, path, _ = page
                     if args.get('frames') is not None:
                         return error('A page has no frames.')
                     try:
@@ -652,7 +664,7 @@ class Record:
                     except OSError:
                         return error('The file of this page is gone.')
                     # The `on_request` of a page runs only for its own agent.
-                    if (self.chat_id, self.thread_id) == (USER_ID, thread_id):
+                    if owner == self.agent:
                         request = partial(pages.screenshot_request, page, self.agent_tools)
                         text = PAGE_SCREENSHOT
                     else:

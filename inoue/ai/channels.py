@@ -15,7 +15,7 @@ from bot import MessageArg, Responder, bot, command
 from inoue.db import db
 
 from . import remote
-from .agents import channel_id, is_id, thread_of
+from .agents import agent_with_id, channel_id, is_id
 from .history import thread
 
 
@@ -50,7 +50,7 @@ async def handle_join(rs: Responder, msg: Message, arg: MessageArg):
         )
     if not arg:
         return await rs.reply_cached('Give the id of an agent.')
-    if (agent := thread_of(arg)) is None:
+    if (agent := agent_with_id(arg)) is None:
         return await rs.reply_cached(f'No agent {arg}.')
     channel, joined = db.join_ai_channel(msg.chat_id, t, agent)
     if not joined:
@@ -90,7 +90,7 @@ async def handle_leave(rs: Responder, msg: Message, arg: MessageArg):
         return await rs.reply_cached(refusal)
     if not arg:
         return await rs.reply_cached('Give the id of an agent.')
-    if (agent := thread_of(arg)) is None or (
+    if (agent := agent_with_id(arg)) is None or (
         channel := db.leave_ai_channel(msg.chat_id, thread(msg), agent)
     ) is None:
         return await rs.reply_cached(f'No agent {arg} in this topic.')

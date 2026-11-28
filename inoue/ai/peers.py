@@ -33,8 +33,8 @@ from inoue.env import USER_ID
 from inoue.log import log
 from inoue.text import tilde, visible
 
-from .agents import agent_id, agent_name
-from .chat_tools import HISTORY_LIMIT, Fields, Tool, ToolResult, stamp
+from .agents import agent_id, agent_name, place_of
+from .chat_tools import HISTORY_LIMIT, AgentKey, Fields, Tool, ToolResult, stamp
 from .mtproto import CHUNK, mtproto, topic_of
 
 if TYPE_CHECKING:
@@ -131,9 +131,9 @@ async def _grants() -> tuple[str, InlineKeyboardMarkup]:
     chats = dict(zip(ids, await asyncio.gather(*map(_entity, ids)), strict=True))
     blocks: dict[int, list[str]] = {}
     rows: list[list[InlineKeyboardButton]] = []
-    for id, thread_id, chat_id, topic in grants:
+    for id, agent, chat_id, topic in grants:
         name = html.escape(_name(chat_id, chats[chat_id], topic))
-        blocks.setdefault(thread_id, [f'Agent <code>{agent_id(thread_id)}</code>']).append(
+        blocks.setdefault(agent, [f'Agent <code>{agent_id(AgentKey(agent))}</code>']).append(
             f'<code>{id}</code> {name}'
         )
         rows.append([InlineKeyboardButton(f'Revoke {id}', callback_data=f'grants_{id}')])
@@ -164,14 +164,14 @@ async def handle_grant(query: CallbackQuery, action: str, *ids: int):
     '''Answers the request for the grant that the button holds, which stays
     valid after the call that asked has ended.'''
     match action, ids:
-        case 'allow' | 'deny', (thread_id, chat_id, topic):
+        case 'allow' | 'deny', (agent, chat_id, topic):
             if allowed := action == 'allow':
-                id = db.add_ai_grant(thread_id, chat_id, topic)
-                log.info('ai: agent %d: granted %d/%d', thread_id, chat_id, topic)
+                id = db.add_ai_grant(agent, chat_id, topic)
+                log.info('ai: agent %d: granted %d/%d', agent, chat_id, topic)
                 await query.edit_message_reply_markup(_markup(('Revoke', f'revoke_{id}')))
             else:
                 await query.edit_message_reply_markup()
-            if (answer := _requests.pop((thread_id, chat_id, topic), None)) is not None:
+            if (answer := _requests.pop((agent, chat_id, topic), None)) is not None:
                 answer.set_result(allowed)
         case 'revoke', (id,):
             db.delete_ai_grant(id)
@@ -182,36 +182,37 @@ async def handle_grant(query: CallbackQuery, action: str, *ids: int):
 
 
 class Peers:
-    '''The chats and topics that one session of the private chat of `USER_ID`
-    reads and posts in.'''
+    '''The chats and topics that the agent of one session of the private chat
+    of `USER_ID` reads and posts in.'''
 
-    __slots__ = ('_mtproto', '_cwd', '_thread_id')
+    __slots__ = ('_mtproto', '_cwd', '_agent')
 
-    def __init__(self, mtproto: Mtproto, cwd: str, thread_id: int):
+    def __init__(self, mtproto: Mtproto, cwd: str, agent: AgentKey):
         self._mtproto = mtproto
         self._cwd = cwd
-        self._thread_id = thread_id
+        self._agent = agent
 
     def _describe(
         self, msgs: Iterable[patched.Message], *, topics: bool = False
     ) -> Awaitable[list[Fields]]:
-        return self._mtproto.describe(msgs, self._thread_id, topics=topics)
+        return self._mtproto.describe(msgs, self._agent, topics=topics)
 
     async def _grant(self, peer: EntityLike, topic: int):
         '''Returns once `USER_ID` grants the topic of the chat `peer`, where topic 0
         is the whole chat.'''
         chat_id = get_peer_id(peer)
-        if db.has_ai_grant(self._thread_id, chat_id, topic):
+        if db.has_ai_grant(self._agent, chat_id, topic):
             return
         name = _name(chat_id, await self._mtproto.client.get_entity(peer), topic)
-        text = f'{agent_name(self._thread_id)} asks to read and post as you in {name}.'
-        key = (self._thread_id, chat_id, topic)
+        text = f'{agent_name(self._agent)} asks to read and post as you in {name}.'
+        key = (self._agent, chat_id, topic)
         ids = '_'.join(map(str, key))
         answer = _requests.setdefault(key, asyncio.get_running_loop().create_future())
+        home, thread_id = place_of(self._agent)
         await bot.send_message(
-            USER_ID,
+            home,
             text,
-            message_thread_id=self._thread_id or None,
+            message_thread_id=thread_id or None,
             reply_markup=_markup(('Allow', f'allow_{ids}'), ('Deny', f'deny_{ids}')),
         )
         try:
@@ -446,7 +447,7 @@ class Peers:
                 else client.send_file(peer, file, caption=text, reply_to=to, parse_mode=None)
             )
             sent = cast('patched.Message', sent)
-            log.info('ai: agent %d: posted %d in %s', self._thread_id, sent.id, args['chat'])
+            log.info('ai: agent %d: posted %d in %s', self._agent, sent.id, args['chat'])
             # The call holds the content of the message.
             fields: Fields = {'sent': {'id': sent.id, 'date': stamp(cast('datetime', sent.date))}}
             if (wait := args.get('wait')) is not None:

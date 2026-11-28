@@ -9,7 +9,7 @@ import pytest
 from claude_agent_sdk import RateLimitInfo, RateLimitStatus
 
 from inoue.ai import schedule
-from inoue.ai.chat_tools import stamp
+from inoue.ai.chat_tools import AgentKey, stamp
 from inoue.ai.schedule import Quota, ScheduleArgs, Task, report, schedule_tool
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ class FakePlanner:
 
     def tasks(self) -> list[Task]:
         return [
-            Task(id, 0, at, note, unattended=False, ephemeral=False)
+            Task(id, AgentKey(0), at, note, unattended=False, ephemeral=False)
             for id, (at, note) in enumerate(self.added, 1)
         ]
 
@@ -93,8 +93,13 @@ async def test_a_task_is_ephemeral_only_when_asked():
 
 
 def test_only_a_task_set_in_a_turn_without_a_message_of_the_owner_is_unattended():
-    assert Task(1, 3, 0, 'x', unattended=True, ephemeral=False).fields()['unattended'] is True
-    assert 'unattended' not in Task(1, 3, 0, 'x', unattended=False, ephemeral=False).fields()
+    assert (
+        Task(1, AgentKey(3), 0, 'x', unattended=True, ephemeral=False).fields()['unattended']
+        is True
+    )
+    assert (
+        'unattended' not in Task(1, AgentKey(3), 0, 'x', unattended=False, ephemeral=False).fields()
+    )
 
 
 async def test_a_time_that_has_passed_sets_no_task():

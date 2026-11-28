@@ -16,12 +16,15 @@ from inoue.ai import chat_tools, packs
 from inoue.db import db
 from inoue.env import USER_ID
 
+from .conftest import agent_at
+
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
     from claude_agent_sdk import SdkMcpTool
 
+    from inoue.ai.chat_tools import AgentKey
     from inoue.ai.chat_tools import History as ChatHistory
     from inoue.ai.packs import StickersArgs
 
@@ -201,7 +204,7 @@ class History:
                 raise ValueError(f'No message {message_id} in this chat.')
 
 
-def placed(reader: int | None) -> dict[str, Any]:
+def placed(reader: AgentKey | None) -> dict[str, Any]:
     '''The third sticker of the cats as a message shows it to `reader`.'''
     return packs.place('cats_by_bot', 2, packs.notes(('u2',), reader).get('u2', {}))
 
@@ -224,7 +227,7 @@ async def test_a_note_finds_its_sticker_at_its_number_in_its_pack():
 
 async def test_each_agent_writes_only_its_own_note_and_reads_every_note(telegram: AsyncMock):
     assert db.set_ai_agent(USER_ID, 5, '/ai', 'claw', None)
-    main, claw, guest = (packs.stickers_tool(None, a) for a in (3, 5, None))
+    main, claw, guest = (packs.stickers_tool(None, a) for a in (agent_at(3), agent_at(5), None))
     # A note written before notes had authors has no author and no time.
     with db.conn:
         db.conn.execute(
@@ -274,15 +277,15 @@ async def test_each_agent_writes_only_its_own_note_and_reads_every_note(telegram
 
 async def test_an_isolated_agent_reads_only_its_own_note_without_an_author():
     assert db.toggle_ai_isolated(USER_ID, 5, '/ai')
-    main, alone, guest = (packs.stickers_tool(None, a) for a in (3, 5, None))
+    main, alone, guest = (packs.stickers_tool(None, a) for a in (agent_at(3), agent_at(5), None))
     await run(main, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
     await run(guest, {'note': 'tears', 'sticker': 'cats_by_bot/2'})
     await run(main, {'note': 'purring', 'sticker': 'cats_by_bot/0'})
-    assert placed(5) == {'sticker': 'cats_by_bot/2'}
+    assert placed(agent_at(5)) == {'sticker': 'cats_by_bot/2'}
     assert json.loads(text(await run(alone, {'query': 'r'}))) == []
     noted = await run(alone, {'note': 'sobbing', 'sticker': 'cats_by_bot/2'})
     assert text(noted) == 'Noted.'
-    assert placed(5) == {'sticker': 'cats_by_bot/2', 'at': AT, 'note': 'sobbing'}
+    assert placed(agent_at(5)) == {'sticker': 'cats_by_bot/2', 'at': AT, 'note': 'sobbing'}
     listing = json.loads(text(await run(alone, {'name': 'cats_by_bot', 'text_only': True})))
     assert listing['stickers'] == [
         {'number': 0, 'emoji': '🥰'},
@@ -293,14 +296,14 @@ async def test_an_isolated_agent_reads_only_its_own_note_without_an_author():
         {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'at': AT, 'note': 'sobbing'}
     ]
     # The other sessions read its note like that of any agent.
-    assert placed(3)['notes'] == [
+    assert placed(agent_at(3))['notes'] == [
         {'agent': 'topic-3', 'at': AT, 'note': 'crying'},
         {'agent': None, 'at': AT, 'note': 'tears'},
         {'agent': 'topic-5', 'at': AT, 'note': 'sobbing'},
     ]
     assert text(await run(alone, {'note': '', 'sticker': 'cats_by_bot/2'})) == 'Deleted your note.'
-    assert placed(5) == {'sticker': 'cats_by_bot/2'}
-    assert len(placed(3)['notes']) == 2
+    assert placed(agent_at(5)) == {'sticker': 'cats_by_bot/2'}
+    assert len(placed(agent_at(3))['notes']) == 2
 
 
 async def test_a_note_of_a_sticker_that_left_its_pack_says_so(monkeypatch: pytest.MonkeyPatch):

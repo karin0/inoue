@@ -32,15 +32,24 @@ from inoue.db import db
 from inoue.env import USER_ID
 from tests.fakes import FakeResponder
 
+from .conftest import agent_at
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from claude_agent_sdk import SdkMcpTool
     from telethon.tl.types import TypeMessage, TypeSendMessageAction
 
+    from inoue.ai.chat_tools import AgentKey
+
 PEER = InputPeerUser(9, 0)
 # The topics of the agents, unique to each test since the tests share the database.
-AGENTS = itertools.count(1000)
+TOPICS = itertools.count(1000)
+
+
+def fresh() -> AgentKey:
+    '''The agent of a topic that no other test uses.'''
+    return agent_at(next(TOPICS))
 
 
 def message(id: int, text: str, edited: int | None = None) -> MagicMock:
@@ -100,12 +109,12 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> Owner:
     return Owner(monkeypatch)
 
 
-def tools(client: MagicMock, agent: int | None = None) -> dict[str, SdkMcpTool[Any]]:
+def tools(client: MagicMock, agent: AgentKey | None = None) -> dict[str, SdkMcpTool[Any]]:
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=PEER)
     client.get_entity = AsyncMock(return_value=User(9, first_name='Over', username='over_bot'))
-    p = peers.Peers(reader, '/ai', next(AGENTS) if agent is None else agent)
+    p = peers.Peers(reader, '/ai', fresh() if agent is None else agent)
     return {t.name: t for t in cast('list[SdkMcpTool[Any]]', p.tools())}
 
 
@@ -123,8 +132,9 @@ def texts(result: dict[str, Any], field: str | None = None) -> list[str]:
 
 
 async def test_a_request_carries_the_name_of_the_agent_that_asks(owner: Owner):
-    agent = next(AGENTS)
-    assert db.set_ai_agent(USER_ID, agent, '/ai', f'claw-{agent}', 'The Claw')
+    topic = next(TOPICS)
+    assert db.set_ai_agent(USER_ID, topic, '/ai', f'claw-{topic}', 'The Claw')
+    agent = agent_at(topic)
     client = MagicMock(get_messages=AsyncMock(return_value=[]))
     call = asyncio.ensure_future(tools(client, agent)['read'].handler({'chat': 'over_bot'}))
     await until(lambda: owner.requests)
@@ -216,7 +226,7 @@ def in_topic(m: MagicMock, header: MessageReplyHeader) -> MagicMock:
 
 
 async def test_a_read_outside_a_topic_shows_the_topic_of_each_message():
-    agent = next(AGENTS)
+    agent = fresh()
     db.add_ai_grant(agent, 9, 0)
     created = message(5, '')
     created.action = MessageActionTopicCreate('Plans', 0)
@@ -246,7 +256,7 @@ def forum_topic(id: int, title: str, top: int) -> ForumTopic:
 
 
 async def test_topics_lists_the_latest_active_topics_with_their_last_messages():
-    agent = next(AGENTS)
+    agent = fresh()
     db.add_ai_grant(agent, 9, 0)
     topics = [
         forum_topic(5, 'Pla\u200bns', 12),
@@ -284,10 +294,10 @@ async def test_topics_lists_the_topics_of_a_whole_chat(args: dict[str, object]):
 
 
 def test_a_grant_of_a_topic_covers_only_that_topic_and_one_of_the_chat_every_topic():
-    agent = next(AGENTS)
+    agent = fresh()
     db.add_ai_grant(agent, 9, 5)
     assert [db.has_ai_grant(agent, 9, t) for t in (5, 6, 0)] == [True, False, False]
-    assert not db.has_ai_grant(next(AGENTS), 9, 5)
+    assert not db.has_ai_grant(fresh(), 9, 5)
     db.add_ai_grant(agent, 9, 0)
     assert [db.has_ai_grant(agent, 9, t) for t in (5, 6, 0)] == [True, True, True]
 
@@ -309,7 +319,7 @@ class Chat:
             add_event_handler=lambda *h: self.handlers.append(h),
             remove_event_handler=lambda *h: self.handlers.remove(h),
         )
-        self.agent = next(AGENTS)
+        self.agent = fresh()
         db.add_ai_grant(self.agent, 9, 5)
 
     def post(self, wait: float) -> asyncio.Future[dict[str, Any]]:
@@ -429,7 +439,7 @@ async def test_post_needs_one_kind_of_content(args: dict[str, object]):
 
 
 async def test_read_searches_within_a_topic():
-    agent = next(AGENTS)
+    agent = fresh()
     db.add_ai_grant(agent, 9, 5)
     header = MessageReplyHeader(forum_topic=True, reply_to_msg_id=5)
     found: list[TypeMessage] = [
@@ -475,7 +485,7 @@ async def test_a_post_asks_only_for_the_topic_that_it_goes_to(
     reply_to: int | None,
 ):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
-    agent = next(AGENTS)
+    agent = fresh()
     db.add_ai_grant(agent, 9, topic)
     target = message(9, 'x')
     target.reply_to = header
@@ -515,7 +525,7 @@ async def test_a_post_in_a_topic_replies_only_within_it(
     monkeypatch: pytest.MonkeyPatch, header: MessageReplyHeader | None, allowed: bool
 ):
     monkeypatch.setattr(chat_tools.bot.bot, 'id', 7)
-    agent = next(AGENTS)
+    agent = fresh()
     db.add_ai_grant(agent, 9, 5)
     target = message(9, 'x')
     target.reply_to = header
@@ -571,8 +581,8 @@ def chat(chat_id: int = USER_ID) -> FakeResponder:
 async def test_grants_lists_each_grant_by_agent_with_a_button_to_revoke_it(
     lookups: MagicMock, caplog: pytest.LogCaptureFixture
 ):
-    ids = [db.add_ai_grant(3, 9, 0), db.add_ai_grant(3, 8, 5)]
-    ids += [db.add_ai_grant(4, 8, 0), db.add_ai_grant(4, 7, peers.GENERAL)]
+    ids = [db.add_ai_grant(agent_at(3), 9, 0), db.add_ai_grant(agent_at(3), 8, 5)]
+    ids += [db.add_ai_grant(agent_at(4), 8, 0), db.add_ai_grant(agent_at(4), 7, peers.GENERAL)]
     rs = chat()
     await peers.handle_grants(rs, rs.get_message())
     [(text, mode, markup)] = rs.replies
@@ -597,13 +607,13 @@ async def test_grants_lists_each_grant_by_agent_with_a_button_to_revoke_it(
 async def test_the_revoke_button_of_grants_revokes_its_grant_and_shows_the_rest(
     lookups: MagicMock,
 ):
-    revoked, kept = db.add_ai_grant(3, 9, 0), db.add_ai_grant(3, 9, 5)
+    revoked, kept = db.add_ai_grant(agent_at(3), 9, 0), db.add_ai_grant(agent_at(3), 9, 5)
     rs = MagicMock()
     rs.as_edit_handle.return_value = handle = MagicMock(edit=AsyncMock())
     query = MagicMock(answer=AsyncMock())
     await peers.handle_revoke(rs, query, revoked)
-    assert not db.has_ai_grant(3, 9, 6)
-    assert db.has_ai_grant(3, 9, 5)
+    assert not db.has_ai_grant(agent_at(3), 9, 6)
+    assert db.has_ai_grant(agent_at(3), 9, 5)
     [call] = handle.edit.await_args_list
     assert call.args[0] == (
         f'Agent <code>topic-3</code>\n<code>{kept}</code> A&amp;B (@over_bot), topic 5'
@@ -614,7 +624,7 @@ async def test_the_revoke_button_of_grants_revokes_its_grant_and_shows_the_rest(
 
 
 async def test_grants_lists_only_in_the_private_chat(lookups: MagicMock):
-    db.add_ai_grant(3, 9, 0)
+    db.add_ai_grant(agent_at(3), 9, 0)
     rs = chat(0)
     await peers.handle_grants(rs, rs.get_message())
     assert rs.replies == [('Only the private chat lists the grants.', None, None)]

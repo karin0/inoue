@@ -12,7 +12,8 @@ from inoue.env import USER_ID
 from inoue.log import log
 
 from . import notify, shell
-from .chat_tools import Ref
+from .agents import agent_of
+from .chat_tools import AgentKey, Ref
 from .history import record, recorded, recorded_at, sees, thread
 
 if TYPE_CHECKING:
@@ -33,8 +34,8 @@ class EditArgs(TypedDict):
     data: str
 
 
-def edit_tool(agent: int) -> SdkMcpTool[EditArgs]:
-    '''The edit tool of the agent of the topic `agent`.'''
+def edit_tool(agent: AgentKey) -> SdkMcpTool[EditArgs]:
+    '''The edit tool of `agent`.'''
 
     @tool(
         'edit',
@@ -118,7 +119,9 @@ async def _run(
     m = recorded(message_id)
     # The record of a message keeps the `AiWidget` row of its widget.
     assert m is not None
-    owner = thread(m)
+    owner = agent_of(m.chat_id, thread(m))
+    # A widget lies in the topic of the agent that sent it.
+    assert owner is not None
     data: str | None = m.api_kwargs['widget'].get('chat_data')
     stdin = {'request': request, 'data': data, **notify.requester(by)}
     raw = dict(await shell.ask(on_request, stdin, ON_REQUEST_SECS, tools(owner)))

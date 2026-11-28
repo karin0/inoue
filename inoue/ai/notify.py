@@ -3,19 +3,20 @@ of agents, and the requests that agents send to the `on_request`.'''
 
 from typing import TYPE_CHECKING
 
-from .agents import agent_id, thread_of
+from .agents import agent_id, agent_with_id
 from .remote import Remote, remote_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from contextlib import AbstractAsyncContextManager
 
-# The topic of an agent of this bot, or an agent of another bot.
-type Agent = int | Remote
-# Serves the tools of the agent of a topic to the `on_request` of its pages
-# and widgets while one of them runs, and yields the directory that
-# `shell.ask` takes.
-type Tools = Callable[[int], AbstractAsyncContextManager[str]]
+    from .chat_tools import AgentKey
+
+# An agent of this bot, or an agent of another bot.
+type Agent = AgentKey | Remote
+# Serves the tools of an agent to the `on_request` of its pages and widgets
+# while one of them runs, and yields the directory that `shell.ask` takes.
+type Tools = Callable[[AgentKey], AbstractAsyncContextManager[str]]
 
 # The turns of other agents that the requests of agents to one page or widget
 # may start after a request of `USER_ID`, so that agents that keep starting
@@ -26,9 +27,9 @@ WAKES = 25
 _left: dict[int | str, int] = {}
 
 
-def texts(notify: object, owner: int) -> dict[Agent, str]:
+def texts(notify: object, owner: AgentKey) -> dict[Agent, str]:
     '''The texts of the `notify` of an `on_request` by the agents whose turns
-    they start, where a string is for the agent of the topic `owner`.'''
+    they start, where a string is for the agent `owner`.'''
     match notify:
         case None:
             return {}
@@ -37,7 +38,7 @@ def texts(notify: object, owner: int) -> dict[Agent, str]:
         case dict():
             woken: dict[Agent, str] = {}
             for id, text in notify.items():
-                agent = remote_of(id) if '@' in id else thread_of(id)
+                agent = remote_of(id) if '@' in id else agent_with_id(id)
                 if not isinstance(text, str) or agent is None:
                     break
                 woken[agent] = text

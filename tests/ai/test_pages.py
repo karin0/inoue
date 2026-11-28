@@ -21,7 +21,7 @@ from inoue.ai import notify, pages, shell
 from inoue.db import db
 from inoue.env import USER_ID
 
-from .conftest import EAST, SOUTH, agent_tools
+from .conftest import EAST, SOUTH, agent_at, agent_tools
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -103,7 +103,11 @@ def page(tmp_path: Path) -> tuple[str, Path, Path]:
     (html := tmp_path / 'page.html').write_text(PAGE)
     (handler := tmp_path / 'handler').write_text(f'#!{sys.executable}\n{COUNTER}')
     handler.chmod(0o755)
-    return db.set_ai_page(f'id-{tmp_path.name}', THREAD, str(html), str(handler)), html, handler
+    return (
+        db.set_ai_page(f'id-{tmp_path.name}', agent_at(THREAD), str(html), str(handler)),
+        html,
+        handler,
+    )
 
 
 type Started = tuple[notify.Agent, str, pages.Source]
@@ -188,14 +192,14 @@ async def test_the_page_tool_keeps_the_link_of_a_file_and_replaces_its_on_reques
 ):
     id, html, handler = page
     allowed = True
-    tool = pages.page_tool(str(tmp_path), THREAD + 1, lambda: allowed)
+    tool = pages.page_tool(str(tmp_path), agent_at(THREAD + 1), lambda: allowed)
 
     result = await tool.handler({'path': 'page.html'})
     assert result['content'] == [{'type': 'text', 'text': f'https://t.me/test_bot?startapp={id}'}]
-    assert db.ai_page(id) == (THREAD + 1, str(html), None)
+    assert db.ai_page(id) == (agent_at(THREAD + 1), str(html), None)
 
     await tool.handler({'path': str(html), 'on_request': 'handler'})
-    assert db.ai_page(id) == (THREAD + 1, str(html), str(handler))
+    assert db.ai_page(id) == (agent_at(THREAD + 1), str(html), str(handler))
 
     (tmp_path / 'other.html').write_text('<p>b</p>')
     other = (await tool.handler({'path': 'other.html'}))['content'][0]['text']
@@ -236,10 +240,12 @@ async def test_the_on_request_of_a_page_runs_with_the_tools_of_the_agent_that_pu
         f'#!{sys.executable}\nimport json, os\n'
         'print(json.dumps({"result": os.environ["PATH"].split(os.pathsep)[0]}))'
     )
-    expected = (200, json.dumps({'result': f'/tools/{THREAD}'}))
+    expected = (200, json.dumps({'result': f'/tools/{agent_at(THREAD)}'}))
     async with serving() as (url, _):
         assert await post(f'{url}request', init_data(id), 1) == expected
-    response = await pages.screenshot_request((THREAD, str(html), str(handler)), agent_tools, '1')
+    response = await pages.screenshot_request(
+        (agent_at(THREAD), str(html), str(handler)), agent_tools, '1'
+    )
     assert (response.status, response.text) == expected
 
 
@@ -258,7 +264,7 @@ async def test_requests_run_on_request_one_at_a_time_and_notify_the_agent(
         assert [status for status, _ in answers] == [200, 200]
         assert [r['count'] for r in results] == [1, 2]
         assert sorted((r['request'] for r in results), key=str) == ['b', {'a': [1, '二']}]
-        assert notified == [(THREAD, 'two', pages.Source(id, str(html)))]
+        assert notified == [(agent_at(THREAD), 'two', pages.Source(id, str(html)))]
 
 
 WAITER = '''
@@ -276,7 +282,7 @@ async def test_a_request_with_a_wait_waits_for_its_turn_to_end(page: tuple[str, 
         request = asyncio.create_task(post(f'{url}request', init_data(id), 1))
         await asyncio.sleep(0.5)
         [(thread_id, text, source)] = started
-        assert (thread_id, text, source.id, source.path) == (THREAD, 'why', id, str(html))
+        assert (thread_id, text, source.id, source.path) == (agent_at(THREAD), 'why', id, str(html))
         assert source.wait
         assert not request.done()
         ended.set()
@@ -292,8 +298,8 @@ async def test_the_first_request_of_a_turn_answers_the_request_that_waits_for_it
     requested = asyncio.Event()
 
     async def turn(source: pages.Source):
-        await source.request('answer', THREAD, agent_tools)
-        await source.request('wait', THREAD, agent_tools)
+        await source.request('answer', agent_at(THREAD), agent_tools)
+        await source.request('wait', agent_at(THREAD), agent_tools)
         requested.set()
         await ended.wait()
 
@@ -311,13 +317,13 @@ async def test_a_request_of_a_turn_fails_with_the_stderr_of_the_file(
 ):
     id, html, handler = page
     source = pages.Source(id, str(html))
-    await source.request('a', THREAD, agent_tools)
+    await source.request('a', agent_at(THREAD), agent_tools)
     handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
     with pytest.raises(ValueError, match='boom'):
-        await source.request('a', THREAD, agent_tools)
-    db.set_ai_page('other', THREAD, str(html), None)
+        await source.request('a', agent_at(THREAD), agent_tools)
+    db.set_ai_page('other', agent_at(THREAD), str(html), None)
     with pytest.raises(ValueError, match='takes no requests'):
-        await source.request('a', THREAD, agent_tools)
+        await source.request('a', agent_at(THREAD), agent_tools)
 
 
 async def test_a_request_stops_waiting_for_a_long_turn_which_goes_on(
@@ -366,7 +372,7 @@ async def test_the_request_of_any_agent_answers_every_request_that_waits(
         await asyncio.sleep(0.5)
         assert not any(wait.done() for wait in waits)
         assert started == []
-        await pages.Source(id, str(html)).request('a', EAST, agent_tools)
+        await pages.Source(id, str(html)).request('a', agent_at(EAST), agent_tools)
         assert await asyncio.gather(*waits) == [(200, '{"result": ["a", "east"]}')] * 2
         assert pages._waiting == {}
 
@@ -384,7 +390,7 @@ async def test_a_request_that_waits_ends_with_the_last_of_its_turns(
 ):
     id, _, handler = page
     handler.write_text(f'#!{sys.executable}\n{HOLDER}')
-    ended = {EAST: asyncio.Event(), SOUTH: asyncio.Event()}
+    ended = {agent_at(EAST): asyncio.Event(), agent_at(SOUTH): asyncio.Event()}
     agents = iter(ended)
     async with serving(lambda _: ended[next(agents)].wait()) as (url, started):
         request = asyncio.create_task(
@@ -392,10 +398,10 @@ async def test_a_request_that_waits_ends_with_the_last_of_its_turns(
         )
         await asyncio.sleep(0.5)
         assert [source.wait for _, _, source in started] == [True, True]
-        ended[EAST].set()
+        ended[agent_at(EAST)].set()
         await asyncio.sleep(0.1)
         assert not request.done()
-        ended[SOUTH].set()
+        ended[agent_at(SOUTH)].set()
         assert await request == (200, '{"result": "own"}')
 
 
@@ -462,7 +468,7 @@ async def test_a_notify_object_starts_a_turn_of_each_agent_of_its_ids(
     source = pages.Source(id, str(html))
     async with serving() as (url, started):
         assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": null}')
-        assert started == [(EAST, 'yours', source), (SOUTH, 'wait', source)]
+        assert started == [(agent_at(EAST), 'yours', source), (agent_at(SOUTH), 'wait', source)]
 
 
 @pytest.mark.usefixtures('players')
@@ -473,14 +479,14 @@ async def test_a_request_of_an_agent_tells_its_id_and_notifies_the_other_agents(
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
     monkeypatch.setattr(notify, 'WAKES', 2)
     source = pages.Source(id, str(html))
-    assert await source.request(1, EAST, agent_tools) == {SOUTH: 'wait'}
-    assert await source.request(1, SOUTH, agent_tools) == {EAST: 'yours'}
+    assert await source.request(1, agent_at(EAST), agent_tools) == {agent_at(SOUTH): 'wait'}
+    assert await source.request(1, agent_at(SOUTH), agent_tools) == {agent_at(EAST): 'yours'}
     with pytest.raises(ValueError, match='the 2 turns of other agents'):
-        await source.request(1, EAST, agent_tools)
+        await source.request(1, agent_at(EAST), agent_tools)
     # A request of the owner lets them go on.
     async with serving() as (url, _):
         await post(f'{url}request', init_data(id), 1)
-    assert await source.request(1, EAST, agent_tools) == {SOUTH: 'wait'}
+    assert await source.request(1, agent_at(EAST), agent_tools) == {agent_at(SOUTH): 'wait'}
 
 
 # Answers each request with its `preview` and notifies.
@@ -499,21 +505,25 @@ async def test_a_request_of_a_screenshot_tells_the_file_and_starts_no_turn(
         assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": false}')
         assert len(started) == 1
         response = await pages.screenshot_request(
-            (THREAD, str(html), str(handler)), agent_tools, '1'
+            (agent_at(THREAD), str(html), str(handler)), agent_tools, '1'
         )
         assert (response.status, response.text) == (200, '{"result": true}')
         assert len(started) == 1
 
     monkeypatch.setattr(pages.log, 'warning', warning := MagicMock())
     assert (
-        await pages.screenshot_request((THREAD, str(html), None), agent_tools, '1')
+        await pages.screenshot_request((agent_at(THREAD), str(html), None), agent_tools, '1')
     ).status == 404
     assert (
-        await pages.screenshot_request((THREAD, str(html), str(handler)), agent_tools, '{')
+        await pages.screenshot_request(
+            (agent_at(THREAD), str(html), str(handler)), agent_tools, '{'
+        )
     ).status == 400
     handler.write_text(f'#!{sys.executable}\nraise SystemExit(3)')
     assert (
-        await pages.screenshot_request((THREAD, str(html), str(handler)), agent_tools, '1')
+        await pages.screenshot_request(
+            (agent_at(THREAD), str(html), str(handler)), agent_tools, '1'
+        )
     ).status == 500
     warning.assert_called_once()
 
@@ -527,7 +537,7 @@ async def test_the_server_refuses_the_other_requests(page: tuple[str, Path, Path
             0
         ] == 413
         (plain := tmp_path / 'plain.html').write_text('<p>a</p>')
-        other = db.set_ai_page('plain', THREAD, str(plain), None)
+        other = db.set_ai_page('plain', agent_at(THREAD), str(plain), None)
         assert (await post(f'{url}request', init_data(other), 1))[0] == 404
         assert not (tmp_path / 'count').exists()
 

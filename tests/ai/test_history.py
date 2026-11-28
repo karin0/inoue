@@ -23,8 +23,8 @@ from bot import PhotoPayload, StickerPayload, VoicePayload, env, message_respond
 from bot.message_responder import MessageEditHandle
 from bot.request import Request
 from inoue.ai import chat_tools, frames, history, packs, remote, screenshot, tool_socket
-from inoue.ai.agents import agent_id, agent_name, name_tool
-from inoue.ai.chat_tools import Ref
+from inoue.ai.agents import agent_id, agent_name, given_name, name_tool
+from inoue.ai.chat_tools import AgentKey, Ref
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
 from inoue.ai.send import send_tool
@@ -34,7 +34,7 @@ from inoue.ffmpeg import capture_ffmpeg
 from inoue.text import tilde
 from tests.fakes import tgs
 
-from .conftest import agent_tools
+from .conftest import agent_at, agent_tools
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -130,7 +130,9 @@ def tools(
 
     tools = cast(
         'list[SdkMcpTool[Any]]',
-        history.Record(USER_ID, thread, None, agent_tools).tools(cwd, read, lambda: Ref(latest)),
+        history.Record(USER_ID, thread, agent_at(thread), None, agent_tools).tools(
+            cwd, read, lambda: Ref(latest)
+        ),
     )
     return {t.name: t for t in tools}
 
@@ -338,7 +340,7 @@ async def test_a_command_reads_in_full_a_message_that_the_context_holds():
 
 
 async def test_a_message_of_another_agent_keeps_its_sender_and_folds_once_a_turn_held_it():
-    receive(message(1, 'hi', sender=BOT, reply_markup=history.agent_markup(3).to_dict()))
+    receive(message(1, 'hi', sender=BOT, reply_markup=history.agent_markup(agent_at(3)).to_dict()))
     # The entry shows the id that the agent has when it is read.
     assert db.set_ai_agent(USER_ID, 3, '/ai', 'claw', None)
     [entry] = await read({})
@@ -356,13 +358,19 @@ async def test_a_message_of_the_bot_carries_the_name_of_the_agent_that_wrote_it(
     origin = {'type': 'user', 'date': 1, 'sender_user': BOT}
     receive(
         message(1, 'mine', sender=BOT, thread=3),
-        message(2, 'told', sender=BOT, thread=3, reply_markup=history.agent_markup(5).to_dict()),
+        message(
+            2,
+            'told',
+            sender=BOT,
+            thread=3,
+            reply_markup=history.agent_markup(agent_at(5)).to_dict(),
+        ),
         message(3, 'forwarded', sender=BOT, thread=3, forward_origin=origin),
         message(4, 'asked', thread=3),
     )
     # The button shows the name beside the id, or the id alone.
-    assert history.agent_markup(5).inline_keyboard[0][0].text == 'Paw\u200b (paw)'
-    assert history.agent_markup(4).inline_keyboard[0][0].text == 'topic-4'
+    assert history.agent_markup(agent_at(5)).inline_keyboard[0][0].text == 'Paw\u200b (paw)'
+    assert history.agent_markup(agent_at(4)).inline_keyboard[0][0].text == 'topic-4'
     assert [cast('dict', e['from'])['name'] for e in await read({}, thread=3)] == [
         'The Claw',
         'Paw',
@@ -375,21 +383,21 @@ async def test_only_an_agent_removes_its_name_and_only_the_owner_changes_its_id(
     assert db.set_ai_agent(USER_ID, 3, '/ai', 'claw', 'The Claw')
     db.add_ai_session(USER_ID, 5, 'sid', '/ai')
 
-    async def name(agent: int, given: str) -> tuple[bool, str]:
+    async def name(agent: AgentKey, given: str) -> tuple[bool, str]:
         r = await name_tool(agent).handler({'name': given})
         return r.get('is_error', False), r['content'][0]['text']
 
     refused = (True, 'A name is one line of up to 64 characters.')
-    assert [await name(3, n) for n in ('a\nb', 'x' * 65)] == [refused] * 2
-    assert agent_name(3) == 'The Claw'
-    assert await name(3, ' Paw ') == (False, 'Your name is Paw.')
+    assert [await name(agent_at(3), n) for n in ('a\nb', 'x' * 65)] == [refused] * 2
+    assert agent_name(agent_at(3)) == 'The Claw'
+    assert await name(agent_at(3), ' Paw ') == (False, 'Your name is Paw.')
     # `/name` with an id alone keeps the name.
     assert db.set_ai_agent(USER_ID, 3, '/ai', 'paw', None)
-    assert (agent_id(3), agent_name(3)) == ('paw', 'Paw')
-    assert await name(3, ' ') == (False, 'Your name is Bot.')
-    assert (agent_id(3), db.get_ai_agent_name(USER_ID, 3)) == ('paw', None)
-    assert await name(5, 'x' * 64) == (False, f'Your name is {"x" * 64}.')
-    assert (agent_id(5), agent_name(5)) == ('topic-5', 'x' * 64)
+    assert (agent_id(agent_at(3)), agent_name(agent_at(3))) == ('paw', 'Paw')
+    assert await name(agent_at(3), ' ') == (False, 'Your name is Bot.')
+    assert (agent_id(agent_at(3)), given_name(agent_at(3))) == ('paw', None)
+    assert await name(agent_at(5), 'x' * 64) == (False, f'Your name is {"x" * 64}.')
+    assert (agent_id(agent_at(5)), agent_name(agent_at(5))) == ('topic-5', 'x' * 64)
 
 
 @pytest.mark.parametrize(
@@ -403,7 +411,7 @@ async def test_only_an_agent_removes_its_name_and_only_the_owner_changes_its_id(
     ],
 )
 async def test_only_a_message_that_the_bot_sent_names_an_agent(extra: dict[str, object]):
-    receive(message(1, 'hi', reply_markup=history.agent_markup(3).to_dict()) | extra)
+    receive(message(1, 'hi', reply_markup=history.agent_markup(agent_at(3)).to_dict()) | extra)
     [entry] = await read({})
     assert 'agent' not in cast('dict', entry['from'])
     assert 'note' not in entry
@@ -416,10 +424,14 @@ async def test_the_chat_tool_fails_on_a_missing_message():
 
 async def test_missed_keeps_the_latest_messages_of_the_topic_between_the_ids():
     receive(*(message(i, str(i), thread=10) for i in range(1, 31)), message(31, 'x'))
-    missed, more = await history.Record(USER_ID, 10, None, agent_tools).missed(Ref(5), Ref(31))
+    missed, more = await history.Record(USER_ID, 10, agent_at(10), None, agent_tools).missed(
+        Ref(5), Ref(31)
+    )
     assert [m['id'] for m in missed] == list(range(31 - chat_tools.MISSED_LIMIT, 31))
     assert more
-    missed, more = await history.Record(USER_ID, 10, None, agent_tools).missed(Ref(25), Ref(31))
+    missed, more = await history.Record(USER_ID, 10, agent_at(10), None, agent_tools).missed(
+        Ref(25), Ref(31)
+    )
     assert [m['id'] for m in missed] == list(range(26, 31))
     assert not more
 
@@ -441,7 +453,7 @@ def in_group(
 
 
 async def test_the_record_keeps_nothing_of_an_unrecorded_command_of_the_private_chat():
-    assert db.join_ai_channel(GROUP, 20, 10) == (1, True)
+    assert db.join_ai_channel(GROUP, 20, agent_at(10)) == (1, True)
     turns: list[asyncio.Task[None]] = []
 
     @history.unrecorded
@@ -466,8 +478,8 @@ async def test_the_record_keeps_nothing_of_an_unrecorded_command_of_the_private_
 
 
 async def test_the_record_of_an_agent_reads_its_channels_with_their_ids():
-    assert db.join_ai_channel(GROUP, 20, 10) == (1, True)
-    assert db.join_ai_channel(GROUP, 30, 11) == (2, True)
+    assert db.join_ai_channel(GROUP, 20, agent_at(10)) == (1, True)
+    assert db.join_ai_channel(GROUP, 30, agent_at(11)) == (2, True)
     receive(
         message(1, 'a', thread=10),
         in_group(1, 'b', thread=20),
@@ -479,7 +491,9 @@ async def test_the_record_of_an_agent_reads_its_channels_with_their_ids():
         in_group(4, 'f', thread=40),
         in_group(5, thread=20, new_chat_members=[BOT]),
     )
-    missed, _ = await history.Record(USER_ID, 10, None, agent_tools).missed(Ref(1), Ref(5))
+    missed, _ = await history.Record(USER_ID, 10, agent_at(10), None, agent_tools).missed(
+        Ref(1), Ref(5)
+    )
     assert [(m['id'], m.get('channel')) for m in missed] == [(2, '#1'), (4, None)]
     listed = await read({}, thread=10)
     assert [(m['id'], m.get('channel')) for m in listed] == [
@@ -512,7 +526,7 @@ async def test_a_message_of_another_bot_in_a_channel_names_the_agent_of_its_butt
     monkeypatch: pytest.MonkeyPatch, data: str, text: str, person: dict[str, str] | None
 ):
     monkeypatch.setitem(remote.bots, 99, remote.Bot(99, 'other_bot', 'Other'))
-    db.join_ai_channel(GROUP, 20, 10)
+    db.join_ai_channel(GROUP, 20, agent_at(10))
     other = {'id': 99, 'is_bot': True, 'first_name': 'Other', 'username': 'other_bot'}
     button = {'text': text, 'callback_data': data}
     receive(
@@ -678,7 +692,7 @@ async def test_the_media_tool_shows_a_screenshot_of_the_page_that_a_message_link
     monkeypatch.setattr(chat_tools.bot.bot, 'username', 'the_bot')
     file = tmp_path / 'page.html'
     file.write_text('<body style="background: #ff0000">')
-    link = f'https://t.me/the_bot?startapp={db.set_ai_page("shown", 0, str(file), None)}'
+    link = f'https://t.me/the_bot?startapp={db.set_ai_page("shown", agent_at(0), str(file), None)}'
     receive(message(1, link, sender=BOT, entities=[link_entity(0, len(link))]))
     media = tools(cwd=str(tmp_path))['media']
     content = (await media.handler({'message_id': 1}))['content']
@@ -699,7 +713,8 @@ async def test_a_screenshot_of_a_page_runs_its_on_request_only_for_its_agent(
         f'#!{sys.executable}\nprint(\'{{"result": "#00ff00", "notify": "n"}}\')'
     )
     handler.chmod(0o755)
-    link = f'https://t.me/the_bot?startapp={db.set_ai_page("asking", 0, str(file), str(handler))}'
+    page = db.set_ai_page('asking', agent_at(0), str(file), str(handler))
+    link = f'https://t.me/the_bot?startapp={page}'
 
     for thread, text, color in (
         (0, screenshot.PAGE_SCREENSHOT, (0, 255, 0)),
@@ -968,7 +983,7 @@ async def test_the_profile_tool_resolves_the_author_over_mtproto(
     )
     entity = AsyncMock(return_value=InputPeerUser(11, 0))
     monkeypatch.setattr(Mtproto, 'entity', entity)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+    server = history.Record(USER_ID, 0, agent_at(0), reader, agent_tools).tools(
         '/ai', AsyncMock(), lambda: Ref(1)
     )
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
@@ -986,7 +1001,7 @@ async def test_the_profile_tool_fails_on_a_forward_from_a_hidden_author():
     origin = {'type': 'hidden_user', 'date': 1, 'sender_user_name': 'B'}
     receive(message(3, 'hi', forward_origin=origin))
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+    server = history.Record(USER_ID, 0, agent_at(0), reader, agent_tools).tools(
         '/ai', AsyncMock(), lambda: Ref(1)
     )
     profile = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['profile']
@@ -1071,7 +1086,7 @@ async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes
 async def test_an_entry_shows_an_isolated_agent_only_its_own_note_on_a_sticker():
     assert db.toggle_ai_isolated(USER_ID, 3, '/ai')
     db.set_ai_sticker_note('s', 'cats_by_bot', None, 1794199560, 'a cat')
-    db.set_ai_sticker_note('s', 'cats_by_bot', 5, 1794199560, 'their cat')
+    db.set_ai_sticker_note('s', 'cats_by_bot', agent_at(5), 1794199560, 'their cat')
     receive(message(1, sticker=STICKER) | {'message_thread_id': 3, 'is_topic_message': True})
     sticker = {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰', 'sticker': 'cats_by_bot/1'}
 
@@ -1080,7 +1095,7 @@ async def test_an_entry_shows_an_isolated_agent_only_its_own_note_on_a_sticker()
         return json.loads(result['content'][0]['text'])[0]['media']
 
     assert await media() == sticker
-    db.set_ai_sticker_note('s', 'cats_by_bot', 3, 1794199560, 'my cat')
+    db.set_ai_sticker_note('s', 'cats_by_bot', agent_at(3), 1794199560, 'my cat')
     assert await media() == {**sticker, 'at': '2026-11-09 13:46 +0900', 'note': 'my cat'}
 
 
@@ -1145,7 +1160,7 @@ async def test_the_media_of_a_message_is_sent_again_by_its_file_id(
     extra: dict[str, object], kind: type, file_id: str
 ):
     receive(message(1) | extra)
-    media = await history.Record(USER_ID, 0, None, agent_tools).payload(Ref(1))
+    media = await history.Record(USER_ID, 0, agent_at(0), None, agent_tools).payload(Ref(1))
     assert type(media) is kind
     assert not isinstance(media, Dice)
     assert media.content == file_id
@@ -1153,7 +1168,7 @@ async def test_the_media_of_a_message_is_sent_again_by_its_file_id(
 
 async def test_a_sticker_is_sent_again_with_its_pack_and_its_unique_id():
     receive(message(1) | {'sticker': STICKER | {'set_name': 'cats_by_bot'}})
-    media = await history.Record(USER_ID, 0, None, agent_tools).payload(Ref(1))
+    media = await history.Record(USER_ID, 0, agent_at(0), None, agent_tools).payload(Ref(1))
     assert isinstance(media, StickerPayload)
     assert isinstance(s := media.content, Sticker)
     assert (s.file_id, s.file_unique_id, s.set_name) == ('s', 's', 'cats_by_bot')
@@ -1161,13 +1176,15 @@ async def test_a_sticker_is_sent_again_with_its_pack_and_its_unique_id():
 
 async def test_the_dice_of_a_message_is_rolled_again():
     receive(message(1) | {'dice': {'emoji': '🎯', 'value': 6}})
-    assert await history.Record(USER_ID, 0, None, agent_tools).payload(Ref(1)) == Dice(6, '🎯')
+    assert await history.Record(USER_ID, 0, agent_at(0), None, agent_tools).payload(Ref(1)) == Dice(
+        6, '🎯'
+    )
 
 
 async def test_only_media_that_the_bot_api_sends_by_its_file_id_is_sent_again():
     animation = {'file_id': 'a', 'file_unique_id': 'a', 'width': 1, 'height': 1, 'duration': 1}
     receive(message(1, 'a'), message(2, animation=animation, document=animation))
-    record = history.Record(USER_ID, 0, None, agent_tools)
+    record = history.Record(USER_ID, 0, agent_at(0), None, agent_tools)
     with pytest.raises(ValueError, match='Message 1 has no media'):
         await record.payload(Ref(1))
     with pytest.raises(ValueError, match='animation of message 2 cannot be sent'):
@@ -1211,7 +1228,7 @@ async def test_the_media_tool_shows_the_media_of_the_link_preview_of_a_text(
     page_media = AsyncMock(return_value=shown)
     monkeypatch.setattr(Mtproto, 'page_media', page_media)
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+    server = history.Record(USER_ID, 0, agent_at(0), reader, agent_tools).tools(
         '/ai', AsyncMock(), lambda: Ref(1)
     )
     media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
@@ -1225,11 +1242,11 @@ async def test_the_media_tool_takes_a_link_in_place_of_a_message(
     monkeypatch.setattr(chat_tools.bot.bot, 'username', 'the_bot')
     file = tmp_path / 'page.html'
     file.write_text('<body style="background: #ff0000">')
-    link = f'https://t.me/the_bot?startapp={db.set_ai_page("linked", 0, str(file), None)}'
+    link = f'https://t.me/the_bot?startapp={db.set_ai_page("linked", agent_at(0), str(file), None)}'
     page_media = AsyncMock(return_value=(shown := {'content': []}))
     monkeypatch.setattr(Mtproto, 'page_media', page_media)
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+    server = history.Record(USER_ID, 0, agent_at(0), reader, agent_tools).tools(
         str(tmp_path), AsyncMock(), lambda: Ref(3)
     )
     media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
@@ -1255,7 +1272,7 @@ async def test_the_media_tool_takes_a_link_in_place_of_a_message(
 async def test_the_media_tool_fails_on_a_text_without_a_link():
     receive(message(3, 'hi'))
     reader = object.__new__(Mtproto)
-    server = history.Record(USER_ID, 0, reader, agent_tools).tools(
+    server = history.Record(USER_ID, 0, agent_at(0), reader, agent_tools).tools(
         '/ai', AsyncMock(), lambda: Ref(1)
     )
     media = {t.name: t for t in cast('list[SdkMcpTool[Any]]', server)}['media']
@@ -1271,7 +1288,7 @@ def test_an_agent_reaches_by_id_its_topic_its_channels_and_its_own_texts(
     monkeypatch.setattr(history.bot.bot, 'id', 7)
     db.add_ai_session(USER_ID, 3, 'three', '/ai')
     db.add_ai_session(USER_ID, 5, 'five', '/ai')
-    db.join_ai_channel(-100, 0, 3)
+    db.join_ai_channel(-100, 0, agent_at(3))
     bot = {'id': 7, 'is_bot': True, 'first_name': 'Bot'}
     owner = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
 
@@ -1288,10 +1305,12 @@ def test_an_agent_reaches_by_id_its_topic_its_channels_and_its_own_texts(
         data = {'message_id': 1, 'date': 0, 'chat': chat, 'from': sender, 'text': 'x', **topic}
         return Message.de_json(data | fields, None)
 
-    signed = history.agent_markup(3).to_dict()
-    assert history.sees(3, at(3, owner))
-    assert history.sees(3, at(None, owner))
-    assert history.sees(3, at(5, bot, reply_markup=signed))
-    assert not history.sees(3, at(5, owner))
-    assert not history.sees(3, at(5, bot, reply_markup=history.agent_markup(5).to_dict()))
-    assert not history.sees(5, at(None, owner))
+    signed = history.agent_markup(agent_at(3)).to_dict()
+    assert history.sees(agent_at(3), at(3, owner))
+    assert history.sees(agent_at(3), at(None, owner))
+    assert history.sees(agent_at(3), at(5, bot, reply_markup=signed))
+    assert not history.sees(agent_at(3), at(5, owner))
+    assert not history.sees(
+        agent_at(3), at(5, bot, reply_markup=history.agent_markup(agent_at(5)).to_dict())
+    )
+    assert not history.sees(agent_at(5), at(None, owner))

@@ -64,7 +64,10 @@ class DataStore:
                     UNIQUE(chat_id, message_id)
                 );
 
+                -- `id` never comes again, and the other tables refer to the
+                -- agent of a session by it.
                 CREATE TABLE IF NOT EXISTS AiSession (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                     chat_id         INTEGER NOT NULL,
                     thread_id       INTEGER NOT NULL,
                     session_id      TEXT,
@@ -75,18 +78,17 @@ class DataStore:
                     agent_id        TEXT,
                     agent_name      TEXT,
                     isolated        INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (chat_id, thread_id)
+                    UNIQUE (chat_id, thread_id)
                 );
 
-                CREATE UNIQUE INDEX IF NOT EXISTS AiSession_agent_id
-                ON AiSession (chat_id, agent_id);
+                CREATE UNIQUE INDEX IF NOT EXISTS AiSession_agent_id ON AiSession (agent_id);
 
                 CREATE TABLE IF NOT EXISTS AiGrant (
-                    id        INTEGER PRIMARY KEY NOT NULL,
-                    thread_id INTEGER NOT NULL,
-                    chat_id   INTEGER NOT NULL,
-                    topic_id  INTEGER NOT NULL,
-                    UNIQUE(thread_id, chat_id, topic_id)
+                    id       INTEGER PRIMARY KEY NOT NULL,
+                    agent    INTEGER NOT NULL,
+                    chat_id  INTEGER NOT NULL,
+                    topic_id INTEGER NOT NULL,
+                    UNIQUE(agent, chat_id, topic_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS AiChat (
@@ -110,8 +112,8 @@ class DataStore:
                     name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE
                 );
 
-                -- `agent` is the topic of the agent that wrote the note, and
-                -- a note of an unknown author has none.
+                -- `agent` is the agent that wrote the note, and a note of an
+                -- unknown author has none.
                 CREATE TABLE IF NOT EXISTS AiStickerNote (
                     file_unique_id TEXT    NOT NULL,
                     pack           TEXT    NOT NULL,
@@ -123,11 +125,10 @@ class DataStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS AiStickerNote_author
                 ON AiStickerNote (file_unique_id, ifnull(agent, -1));
 
-                -- Each row is a task that the agent of the topic `thread_id`
-                -- of the private chat of `USER_ID` set for itself.
+                -- Each row is a task that the agent `agent` set for itself.
                 CREATE TABLE IF NOT EXISTS AiTask (
                     id         INTEGER PRIMARY KEY NOT NULL,
-                    thread_id  INTEGER NOT NULL,
+                    agent      INTEGER NOT NULL,
                     at         INTEGER NOT NULL,
                     note       TEXT    NOT NULL,
                     unattended INTEGER NOT NULL,
@@ -135,31 +136,31 @@ class DataStore:
                 );
 
                 -- Each row is the recorded message `message` that waits for a
-                -- turn of the agent of the topic `thread_id`.
+                -- turn of the agent `agent`.
                 CREATE TABLE IF NOT EXISTS AiInbox (
-                    thread_id INTEGER NOT NULL,
-                    message   INTEGER NOT NULL,
-                    PRIMARY KEY (thread_id, message)
+                    agent   INTEGER NOT NULL,
+                    message INTEGER NOT NULL,
+                    PRIMARY KEY (agent, message)
                 );
 
                 -- Each row is a reaction with `emoji` that waits for a turn of
-                -- the agent of the topic `thread_id`, to the recorded message
-                -- `message` or to the `text` that this bot sent another bot.
-                -- The agent of the topic `by_thread` set it, or the agent
-                -- `by_agent` of the bot `by_bot`, or `USER_ID` without either.
+                -- the agent `agent`, to the recorded message `message` or to the
+                -- `text` that this bot sent another bot. The agent `by_local`
+                -- of this bot set it, or the agent `by_agent` of the bot
+                -- `by_bot`, or `USER_ID` without either.
                 CREATE TABLE IF NOT EXISTS AiReaction (
-                    id        INTEGER PRIMARY KEY NOT NULL,
-                    thread_id INTEGER NOT NULL,
-                    at        INTEGER NOT NULL,
-                    emoji     TEXT    NOT NULL,
-                    message   INTEGER,
-                    text      TEXT,
-                    by_thread INTEGER,
-                    by_bot    INTEGER,
-                    by_agent  TEXT,
+                    id       INTEGER PRIMARY KEY NOT NULL,
+                    agent    INTEGER NOT NULL,
+                    at       INTEGER NOT NULL,
+                    emoji    TEXT    NOT NULL,
+                    message  INTEGER,
+                    text     TEXT,
+                    by_local INTEGER,
+                    by_bot   INTEGER,
+                    by_agent TEXT,
                     CHECK ((message IS NULL) <> (text IS NULL)),
                     CHECK ((by_bot IS NULL) = (by_agent IS NULL)),
-                    CHECK (by_thread IS NULL OR by_bot IS NULL)
+                    CHECK (by_local IS NULL OR by_bot IS NULL)
                 );
 
                 -- `id` numbers the messages in the order of their arrival
@@ -215,8 +216,8 @@ class DataStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS AiChannel_channel_id
                 ON AiChannel (channel_id);
 
-                -- Each row is the agent of the topic `agent` of the private
-                -- chat of `USER_ID` as a member of the channel `channel`.
+                -- Each row is the agent `agent` as a member of the channel
+                -- `channel`.
                 CREATE TABLE IF NOT EXISTS AiMember (
                     channel INTEGER NOT NULL,
                     agent   INTEGER NOT NULL,
@@ -225,7 +226,7 @@ class DataStore:
 
                 CREATE TABLE IF NOT EXISTS AiPage (
                     id         TEXT    PRIMARY KEY NOT NULL,
-                    thread_id  INTEGER NOT NULL,
+                    agent      INTEGER NOT NULL,
                     path       TEXT    NOT NULL UNIQUE,
                     on_request TEXT
                 );
@@ -438,7 +439,8 @@ class DataStore:
             self.conn.execute(
                 '''INSERT INTO AiSession (chat_id, thread_id, session_id, cwd)
                    VALUES (?, ?, ?, ?)
-                   ON CONFLICT DO UPDATE SET session_id = excluded.session_id;''',
+                   ON CONFLICT (chat_id, thread_id)
+                   DO UPDATE SET session_id = excluded.session_id;''',
                 (chat_id, thread_id, session_id, cwd),
             )
 
@@ -472,26 +474,34 @@ class DataStore:
                 (at, guest, chat_id, thread_id),
             )
 
-    def get_ai_agent_id(self, chat_id: int, thread_id: int) -> str | None:
-        '''The agent id that `/name` gave the session of the topic.'''
+    def ensure_ai_session(self, chat_id: int, thread_id: int, cwd: str) -> int:
+        '''The `id` of the session of the topic, which gets a row that runs in
+        `cwd` unless it has one.'''
+        with self.conn:
+            return self.conn.execute(
+                '''INSERT INTO AiSession (chat_id, thread_id, cwd) VALUES (?, ?, ?)
+                   ON CONFLICT (chat_id, thread_id) DO UPDATE SET id = id RETURNING id;''',
+                (chat_id, thread_id, cwd),
+            ).fetchone()[0]
+
+    def ai_session_key(self, chat_id: int, thread_id: int) -> int | None:
+        '''The `id` of the session of the topic.'''
         row = self.conn.execute(
-            'SELECT agent_id FROM AiSession WHERE chat_id = ? AND thread_id = ?;',
-            (chat_id, thread_id),
+            'SELECT id FROM AiSession WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
         ).fetchone()
         return None if row is None else row[0]
 
-    def ai_agent_thread(self, chat_id: int, agent_id: str) -> int | None:
-        row = self.conn.execute(
-            'SELECT thread_id FROM AiSession WHERE chat_id = ? AND agent_id = ?;',
-            (chat_id, agent_id),
+    def ai_agent(self, agent: int) -> tuple[int, int, str | None, str | None] | None:
+        '''The chat and the topic of the session of the agent, and the agent id
+        and the name that `/name` or the agent itself gave it.'''
+        return self.conn.execute(
+            'SELECT chat_id, thread_id, agent_id, agent_name FROM AiSession WHERE id = ?;',
+            (agent,),
         ).fetchone()
-        return None if row is None else row[0]
 
-    def get_ai_agent_name(self, chat_id: int, thread_id: int) -> str | None:
-        '''The name that `/name` or the agent itself gave the agent of the topic.'''
+    def ai_agent_with_id(self, agent_id: str) -> int | None:
         row = self.conn.execute(
-            'SELECT agent_name FROM AiSession WHERE chat_id = ? AND thread_id = ?;',
-            (chat_id, thread_id),
+            'SELECT id FROM AiSession WHERE agent_id = ?;', (agent_id,)
         ).fetchone()
         return None if row is None else row[0]
 
@@ -500,7 +510,7 @@ class DataStore:
     ) -> bool:
         '''Gives the session of the topic the agent id, and the name unless it
         is None, where a topic without a session gets one that runs in `cwd`.
-        Returns whether no other topic of the chat has the agent id.'''
+        Returns whether no other agent has the agent id.'''
         try:
             with self.conn:
                 self.conn.execute(
@@ -515,19 +525,15 @@ class DataStore:
             return False
         return True
 
-    def set_ai_agent_name(self, chat_id: int, thread_id: int, agent_name: str | None):
+    def set_ai_agent_name(self, agent: int, agent_name: str | None):
         with self.conn:
             self.conn.execute(
-                'UPDATE AiSession SET agent_name = ? WHERE chat_id = ? AND thread_id = ?;',
-                (agent_name, chat_id, thread_id),
+                'UPDATE AiSession SET agent_name = ? WHERE id = ?;', (agent_name, agent)
             )
 
-    def ai_isolated(self, chat_id: int, thread_id: int) -> bool:
-        '''Whether `/isolate` isolated the agent of the topic.'''
-        row = self.conn.execute(
-            'SELECT isolated FROM AiSession WHERE chat_id = ? AND thread_id = ?;',
-            (chat_id, thread_id),
-        ).fetchone()
+    def ai_isolated(self, agent: int) -> bool:
+        '''Whether `/isolate` isolated the agent.'''
+        row = self.conn.execute('SELECT isolated FROM AiSession WHERE id = ?;', (agent,)).fetchone()
         return row is not None and bool(row[0])
 
     def toggle_ai_isolated(self, chat_id: int, thread_id: int, cwd: str) -> bool:
@@ -544,30 +550,22 @@ class DataStore:
                 ).fetchone()[0]
             )
 
-    def copy_ai_isolated(self, chat_id: int, source: int, target: int):
-        '''Isolates the agent of the topic `target` when that of `source` is.'''
+    def set_ai_isolated(self, agent: int, isolated: bool):
         with self.conn:
-            self.conn.execute(
-                '''UPDATE AiSession SET isolated = (
-                     SELECT isolated FROM AiSession WHERE chat_id = ?1 AND thread_id = ?2
-                   )
-                   WHERE chat_id = ?1 AND thread_id = ?3;''',
-                (chat_id, source, target),
-            )
+            self.conn.execute('UPDATE AiSession SET isolated = ? WHERE id = ?;', (isolated, agent))
 
-    def ai_agents_waiting(self, chat_id: int) -> list[tuple[int, str | None, str]]:
-        '''The topic, the session id and the directory of each session of the
-        private chat `chat_id` that has a task, a message or a reaction that
-        waits for its turn.'''
+    def ai_agents_waiting(self) -> list[tuple[int, int, int, str | None, str]]:
+        '''The agent, the chat, the topic, the session id and the directory of
+        each session whose agent has a task, a message or a reaction that waits
+        for its turn.'''
         return self.conn.execute(
-            '''SELECT thread_id, session_id, cwd FROM AiSession
-               WHERE chat_id = ? AND thread_id IN (
-                 SELECT thread_id FROM AiTask
-                 UNION SELECT thread_id FROM AiInbox
-                 UNION SELECT thread_id FROM AiReaction
+            '''SELECT id, chat_id, thread_id, session_id, cwd FROM AiSession
+               WHERE id IN (
+                 SELECT agent FROM AiTask
+                 UNION SELECT agent FROM AiInbox
+                 UNION SELECT agent FROM AiReaction
                )
-               ORDER BY thread_id;''',
-            (chat_id,),
+               ORDER BY id;'''
         ).fetchall()
 
     def ai_idle_sessions(self) -> list[tuple[int, int, int, bool]]:
@@ -592,56 +590,50 @@ class DataStore:
             ).fetchone()
             self.conn.execute(
                 '''INSERT INTO AiSession (chat_id, thread_id, cwd) VALUES (?, ?, ?)
-                   ON CONFLICT DO UPDATE SET
+                   ON CONFLICT (chat_id, thread_id) DO UPDATE SET
                      session_id = NULL, cwd = excluded.cwd, last_message_id = NULL,
                      idle_at = NULL, idle_guest = NULL;''',
                 (chat_id, thread_id, cwd),
             )
             return ended is not None
 
-    def delete_ai_session(self, chat_id: int, thread_id: int):
-        with self.conn:
-            self.conn.execute(
-                'DELETE FROM AiSession WHERE chat_id = ? AND thread_id = ?;', (chat_id, thread_id)
-            )
-
-    def has_ai_grant(self, thread_id: int, chat_id: int, topic_id: int) -> bool:
-        '''Whether the session of the topic `thread_id` may use the topic of the
-        chat, where a grant of topic 0 covers the whole chat.'''
+    def has_ai_grant(self, agent: int, chat_id: int, topic_id: int) -> bool:
+        '''Whether the agent may use the topic of the chat, where a grant of
+        topic 0 covers the whole chat.'''
         cursor = self.conn.execute(
             '''SELECT 1 FROM AiGrant
-               WHERE thread_id = ? AND chat_id = ? AND topic_id IN (0, ?);''',
-            (thread_id, chat_id, topic_id),
+               WHERE agent = ? AND chat_id = ? AND topic_id IN (0, ?);''',
+            (agent, chat_id, topic_id),
         )
         return cursor.fetchone() is not None
 
-    def add_ai_grant(self, thread_id: int, chat_id: int, topic_id: int) -> int:
+    def add_ai_grant(self, agent: int, chat_id: int, topic_id: int) -> int:
         with self.conn:
             r = self.conn.execute(
-                '''INSERT INTO AiGrant (thread_id, chat_id, topic_id) VALUES (?, ?, ?)
+                '''INSERT INTO AiGrant (agent, chat_id, topic_id) VALUES (?, ?, ?)
                    ON CONFLICT DO UPDATE SET id = id RETURNING id;''',
-                (thread_id, chat_id, topic_id),
+                (agent, chat_id, topic_id),
             )
             return r.fetchone()[0]
 
     def ai_grants(self) -> list[tuple[int, int, int, int]]:
-        '''The id, the topic of the session, the chat and the topic of the chat
-        of each grant, by the topic of the session.'''
+        '''The id, the agent, the chat and the topic of the chat of each grant,
+        by the agent.'''
         return self.conn.execute(
-            'SELECT id, thread_id, chat_id, topic_id FROM AiGrant ORDER BY thread_id, id;'
+            'SELECT id, agent, chat_id, topic_id FROM AiGrant ORDER BY agent, id;'
         ).fetchall()
 
-    def copy_ai_grants(self, source: int, thread_id: int):
+    def copy_ai_grants(self, source: int, target: int):
         with self.conn:
             self.conn.execute(
-                '''INSERT INTO AiGrant (thread_id, chat_id, topic_id)
-                   SELECT ?, chat_id, topic_id FROM AiGrant WHERE thread_id = ?;''',
-                (thread_id, source),
+                '''INSERT INTO AiGrant (agent, chat_id, topic_id)
+                   SELECT ?, chat_id, topic_id FROM AiGrant WHERE agent = ?;''',
+                (target, source),
             )
 
-    def delete_ai_grants(self, thread_id: int):
+    def delete_ai_grants(self, agent: int):
         with self.conn:
-            self.conn.execute('DELETE FROM AiGrant WHERE thread_id = ?;', (thread_id,))
+            self.conn.execute('DELETE FROM AiGrant WHERE agent = ?;', (agent,))
 
     def delete_ai_grant(self, id: int):
         with self.conn:
@@ -764,75 +756,73 @@ class DataStore:
         return notes
 
     def add_ai_task(
-        self, thread_id: int, at: int, note: str, *, unattended: bool, ephemeral: bool
+        self, agent: int, at: int, note: str, *, unattended: bool, ephemeral: bool
     ) -> int:
         with self.conn:
             r = self.conn.execute(
-                'INSERT INTO AiTask (thread_id, at, note, unattended, ephemeral) '
+                'INSERT INTO AiTask (agent, at, note, unattended, ephemeral) '
                 'VALUES (?, ?, ?, ?, ?) RETURNING id;',
-                (thread_id, at, note, unattended, ephemeral),
+                (agent, at, note, unattended, ephemeral),
             )
             return r.fetchone()[0]
 
-    def ai_tasks(self, thread_id: int | None = None) -> list[tuple[int, int, int, str, bool, bool]]:
-        '''The id, topic, time, note, whether an unattended turn set it, and
-        whether its turn is ephemeral, of each task of the topic `thread_id`, or
-        of every topic without it, earliest first.'''
+    def ai_tasks(self, agent: int | None = None) -> list[tuple[int, int, int, str, bool, bool]]:
+        '''The id, agent, time, note, whether an unattended turn set it, and
+        whether its turn is ephemeral, of each task of `agent`, or of every agent
+        without it, earliest first.'''
         return [
-            (id, thread, at, note, bool(unattended), bool(ephemeral))
-            for id, thread, at, note, unattended, ephemeral in self.conn.execute(
-                'SELECT id, thread_id, at, note, unattended, ephemeral FROM AiTask '
-                'WHERE ?1 IS NULL OR thread_id = ?1 ORDER BY at, id;',
-                (thread_id,),
+            (id, by, at, note, bool(unattended), bool(ephemeral))
+            for id, by, at, note, unattended, ephemeral in self.conn.execute(
+                'SELECT id, agent, at, note, unattended, ephemeral FROM AiTask '
+                'WHERE ?1 IS NULL OR agent = ?1 ORDER BY at, id;',
+                (agent,),
             )
         ]
 
-    def delete_ai_task(self, id: int, thread_id: int) -> bool:
+    def delete_ai_task(self, id: int, agent: int) -> bool:
         with self.conn:
-            r = self.conn.execute(
-                'DELETE FROM AiTask WHERE id = ? AND thread_id = ?;', (id, thread_id)
-            )
+            r = self.conn.execute('DELETE FROM AiTask WHERE id = ? AND agent = ?;', (id, agent))
             return r.rowcount > 0
 
-    def add_ai_inbox(self, thread_id: int, messages: Iterable[int]):
+    def add_ai_inbox(self, agent: int, messages: Iterable[int]):
         with self.conn:
             self.conn.executemany(
-                'INSERT OR IGNORE INTO AiInbox (thread_id, message) VALUES (?, ?);',
-                ((thread_id, m) for m in messages),
+                'INSERT OR IGNORE INTO AiInbox (agent, message) VALUES (?, ?);',
+                ((agent, m) for m in messages),
             )
 
-    def ai_inbox(self, thread_id: int) -> list[tuple[int, int | None]]:
-        '''The id of each message that waits for a turn of the agent of the topic
-        `thread_id`, oldest first, with the channel that the message lies in.'''
+    def ai_inbox(self, agent: int) -> list[tuple[int, int | None]]:
+        '''The id of each message that waits for a turn of the agent, oldest
+        first, with the channel that the message lies in.'''
         return self.conn.execute(
             '''SELECT i.message, c.id FROM AiInbox i
                JOIN Message m ON m.id = i.message
                LEFT JOIN AiChannel c ON c.chat_id = m.chat_id AND c.thread_id = m.thread_id
-               WHERE i.thread_id = ? ORDER BY i.message;''',
-            (thread_id,),
+               WHERE i.agent = ? ORDER BY i.message;''',
+            (agent,),
         ).fetchall()
 
     def ai_channel_inbox(self, channel: int) -> list[tuple[int, int]]:
-        '''The topic of each agent that a message of the channel waits for, with
-        the id of the message.'''
+        '''Each agent that a message of the channel waits for, with the id of
+        the message.'''
         return self.conn.execute(
-            '''SELECT i.thread_id, i.message FROM AiInbox i
+            '''SELECT i.agent, i.message FROM AiInbox i
                JOIN Message m ON m.id = i.message
                JOIN AiChannel c ON c.chat_id = m.chat_id AND c.thread_id = m.thread_id
                WHERE c.id = ?;''',
             (channel,),
         ).fetchall()
 
-    def ai_owed_channels(self, thread_id: int) -> list[int]:
-        '''Each channel whose message waits for the agent of the topic.'''
+    def ai_owed_channels(self, agent: int) -> list[int]:
+        '''Each channel whose message waits for the agent.'''
         return [
             channel
             for (channel,) in self.conn.execute(
                 '''SELECT DISTINCT c.id FROM AiInbox i
                    JOIN Message m ON m.id = i.message
                    JOIN AiChannel c ON c.chat_id = m.chat_id AND c.thread_id = m.thread_id
-                   WHERE i.thread_id = ? ORDER BY c.id;''',
-                (thread_id,),
+                   WHERE i.agent = ? ORDER BY c.id;''',
+                (agent,),
             )
         ]
 
@@ -842,50 +832,49 @@ class DataStore:
             'SELECT chat_id, thread_id FROM AiChannel WHERE id = ?;', (channel,)
         ).fetchone()
 
-    def delete_ai_inbox(self, thread_id: int, messages: Iterable[int]):
+    def delete_ai_inbox(self, agent: int, messages: Iterable[int]):
         with self.conn:
             self.conn.executemany(
-                'DELETE FROM AiInbox WHERE thread_id = ? AND message = ?;',
-                ((thread_id, m) for m in messages),
+                'DELETE FROM AiInbox WHERE agent = ? AND message = ?;',
+                ((agent, m) for m in messages),
             )
 
     def add_ai_reaction(
         self,
-        thread_id: int,
+        agent: int,
         emoji: str,
         to: int | str,
         by: int | tuple[int, str] | None,
     ):
-        '''Adds a reaction with `emoji` for the agent of the topic `thread_id` to
-        the recorded message `to`, or to the text `to`, by the agent of the
-        topic `by`, by an agent of another bot as its bot and its id, or by
-        `USER_ID` for None.'''
+        '''Adds a reaction with `emoji` for the agent to the recorded message
+        `to`, or to the text `to`, by the agent `by` of this bot, by an agent of
+        another bot as its bot and its id, or by `USER_ID` for None.'''
         message, text = (to, None) if isinstance(to, int) else (None, to)
         match by:
             case int():
-                by_thread, by_bot, by_agent = by, None, None
-            case (bot, agent):
-                by_thread, by_bot, by_agent = None, bot, agent
+                by_local, by_bot, by_agent = by, None, None
+            case (bot, remote):
+                by_local, by_bot, by_agent = None, bot, remote
             case None:
-                by_thread = by_bot = by_agent = None
+                by_local = by_bot = by_agent = None
         with self.conn:
             self.conn.execute(
                 'INSERT INTO AiReaction '
-                '(thread_id, at, emoji, message, text, by_thread, by_bot, by_agent) '
+                '(agent, at, emoji, message, text, by_local, by_bot, by_agent) '
                 'VALUES (?, unixepoch(), ?, ?, ?, ?, ?, ?);',
-                (thread_id, emoji, message, text, by_thread, by_bot, by_agent),
+                (agent, emoji, message, text, by_local, by_bot, by_agent),
             )
 
     def ai_reactions(
-        self, thread_id: int
+        self, agent: int
     ) -> list[tuple[int, int, str, int | str, int | tuple[int, str] | None]]:
         '''The id, the time, the emoji, the message or the text and the sender
-        of each reaction for the agent of the topic `thread_id`, as
-        `add_ai_reaction` takes them, oldest first.'''
+        of each reaction for the agent, as `add_ai_reaction` takes them, oldest
+        first.'''
         rows = self.conn.execute(
-            'SELECT id, at, emoji, message, text, by_thread, by_bot, by_agent FROM AiReaction '
-            'WHERE thread_id = ? ORDER BY id;',
-            (thread_id,),
+            'SELECT id, at, emoji, message, text, by_local, by_bot, by_agent FROM AiReaction '
+            'WHERE agent = ? ORDER BY id;',
+            (agent,),
         )
         return [
             (
@@ -893,9 +882,9 @@ class DataStore:
                 at,
                 emoji,
                 text if message is None else message,
-                by_thread if by_bot is None else (by_bot, by_agent),
+                by_local if by_bot is None else (by_bot, by_agent),
             )
-            for id, at, emoji, message, text, by_thread, by_bot, by_agent in rows
+            for id, at, emoji, message, text, by_local, by_bot, by_agent in rows
         ]
 
     def delete_ai_reaction(self, id: int):
@@ -986,24 +975,23 @@ class DataStore:
             (chat_id, json.dumps(list(api_ids))),
         ).fetchall()
 
-    def set_ai_page(self, id: str, thread_id: int, path: str, on_request: str | None) -> str:
-        '''Gives the page of the file `path` to the agent of the topic
-        `thread_id` with its `on_request`, and returns the id of the page, which
-        is `id` for a new page.'''
+    def set_ai_page(self, id: str, agent: int, path: str, on_request: str | None) -> str:
+        '''Gives the page of the file `path` to the agent with its `on_request`,
+        and returns the id of the page, which is `id` for a new page.'''
         with self.conn:
             cursor = self.conn.execute(
-                '''INSERT INTO AiPage (id, thread_id, path, on_request) VALUES (?, ?, ?, ?)
+                '''INSERT INTO AiPage (id, agent, path, on_request) VALUES (?, ?, ?, ?)
                    ON CONFLICT(path) DO UPDATE
-                   SET thread_id = excluded.thread_id, on_request = excluded.on_request
+                   SET agent = excluded.agent, on_request = excluded.on_request
                    RETURNING id;''',
-                (id, thread_id, path, on_request),
+                (id, agent, path, on_request),
             )
             return cursor.fetchone()[0]
 
     def ai_page(self, id: str) -> tuple[int, str, str | None] | None:
-        '''The topic, the file and the `on_request` of a page.'''
+        '''The agent, the file and the `on_request` of a page.'''
         cursor = self.conn.execute(
-            'SELECT thread_id, path, on_request FROM AiPage WHERE id = ?;', (id,)
+            'SELECT agent, path, on_request FROM AiPage WHERE id = ?;', (id,)
         )
         return cursor.fetchone()
 
@@ -1085,7 +1073,7 @@ class DataStore:
                 'DELETE FROM AiMember WHERE channel = ? AND agent = ?;', (channel, agent)
             )
             self.conn.execute(
-                '''DELETE FROM AiInbox WHERE thread_id = ? AND message IN (
+                '''DELETE FROM AiInbox WHERE agent = ? AND message IN (
                      SELECT id FROM Message WHERE chat_id = ? AND thread_id = ?
                    );''',
                 (agent, chat_id, thread_id),

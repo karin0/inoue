@@ -21,7 +21,7 @@ from inoue.log import log
 from inoue.text import visible
 
 from .agents import agent_id, isolated
-from .chat_tools import IMAGE_SIDE, Ref, ToolResult, error, image, stamp
+from .chat_tools import IMAGE_SIDE, AgentKey, Ref, ToolResult, error, image, stamp
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -83,19 +83,18 @@ def _note(at: int | None, text: str) -> Fields:
 
 
 def _signed(agent: int | None, at: int | None, text: str) -> Fields:
-    '''A note with the id of the agent that wrote it, which is None when the
-    author is unknown.'''
-    return {'agent': None if agent is None else agent_id(agent), **_note(at, text)}
+    '''A note with the id of the agent that wrote it, the `agent` of its row in
+    `AiStickerNote`, which is None when the author is unknown.'''
+    return {'agent': None if agent is None else agent_id(AgentKey(agent)), **_note(at, text)}
 
 
-def _alone(reader: int | None) -> bool:
+def _alone(reader: AgentKey | None) -> bool:
     '''Whether `reader` reads only its own notes, as an isolated agent does,
-    where `reader` is the topic of an agent or None for a session of another
-    chat.'''
+    where `reader` is an agent or None for a session without one.'''
     return reader is not None and isolated(reader)
 
 
-def notes(file_unique_ids: Iterable[str], reader: int | None) -> dict[str, Fields]:
+def notes(file_unique_ids: Iterable[str], reader: AgentKey | None) -> dict[str, Fields]:
     '''The fields that show `reader` the notes on each sticker of
     `file_unique_ids` that has one: every note with its author as `notes`, or
     for an isolated agent its own note alone.'''
@@ -162,7 +161,7 @@ async def _grid_of(s: StickerSet) -> bytes:
     return data
 
 
-async def _show(s: StickerSet, reader: int | None, *, grid: bool) -> ToolResult:
+async def _show(s: StickerSet, reader: AgentKey | None, *, grid: bool) -> ToolResult:
     noted = notes((x.file_unique_id for x in s.stickers), reader)
     entries: list[Fields] = [
         {'number': i, 'emoji': x.emoji, **noted.get(x.file_unique_id, {})}
@@ -186,7 +185,7 @@ async def _saved() -> ToolResult:
     return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
 
-async def _noted(query: str, reader: int | None) -> ToolResult:
+async def _noted(query: str, reader: AgentKey | None) -> ToolResult:
     alone = _alone(reader)
     found = [n for n in db.ai_sticker_notes(query) if not alone or n[2] == reader]
 
@@ -213,10 +212,9 @@ async def _noted(query: str, reader: int | None) -> ToolResult:
     return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
 
-def stickers_tool(history: History | None, agent: int | None) -> SdkMcpTool[StickersArgs]:
+def stickers_tool(history: History | None, agent: AgentKey | None) -> SdkMcpTool[StickersArgs]:
     '''The stickers tool, whose notes `agent` writes and reads as `notes`
-    shows them, which is the topic of an agent of the private chat of `USER_ID`
-    or None for any other chat.'''
+    shows them, which is None for a session without an agent.'''
 
     async def of_message(message_id: int) -> Sticker:
         if history is None:

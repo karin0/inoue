@@ -16,7 +16,7 @@ from claude_agent_sdk import tool
 
 from inoue.log import log
 
-from .chat_tools import Fields, ToolResult, error, stamp
+from .chat_tools import AgentKey, Fields, ToolResult, error, stamp
 
 if TYPE_CHECKING:
     from claude_agent_sdk import RateLimitInfo, SdkMcpTool
@@ -45,7 +45,7 @@ WINDOW_SECS = {
 @dataclass(frozen=True, slots=True)
 class Task:
     id: int
-    thread_id: int
+    agent: AgentKey
     # Unix seconds.
     at: int
     note: str

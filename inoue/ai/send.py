@@ -20,7 +20,7 @@ from bot import (
 from inoue.log import log
 
 from . import packs, shell
-from .chat_tools import Ref, ToolResult, error
+from .chat_tools import AgentKey, Ref, ToolResult, error
 from .history import describe, packs_of
 from .tool_socket import COMMAND, DOCS
 
@@ -78,10 +78,10 @@ type Forward = Callable[
 
 @dataclass(frozen=True, slots=True)
 class AgentSends:
-    '''The topic of an agent, and what only an agent sends: a widget, and a
-    message to another agent.'''
+    '''An agent, and what only an agent sends: a widget, and a message to
+    another agent.'''
 
-    topic: int
+    agent: AgentKey
     widget: WidgetSender
     forward: Forward
 
@@ -215,7 +215,7 @@ def send_tool(
             return {'content': [{'type': 'text', 'text': done}]}
         # The sender, the text and the media let a later prompt refer to the
         # message by its id.
-        found = await packs_of((sent,), None if agent is None else agent.topic)
+        found = await packs_of((sent,), None if agent is None else agent.agent)
         fields = describe(sent, sent.text or sent.caption or '', found)
         return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 

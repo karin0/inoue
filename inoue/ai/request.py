@@ -8,7 +8,7 @@ from inoue.log import log
 
 from . import pages, remote, widgets
 from .agents import agent_id
-from .chat_tools import Ref, ToolResult, error
+from .chat_tools import AgentKey, Ref, ToolResult, error
 from .history import link, recorded, sees
 from .pages import Source
 from .remote import Wake
@@ -34,12 +34,12 @@ class RequestArgs(TypedDict):
     message_id: NotRequired[int]
 
 
-def _target(message_id: Ref, m: Message, thread_id: int) -> Source | Ref | None:
-    '''The page that the message `m`, whose id is `message_id`, links for the
-    agent of the topic, or the widget of the message.'''
+def _target(message_id: Ref, m: Message, agent: AgentKey) -> Source | Ref | None:
+    '''The page of `agent` that the message `m`, whose id is `message_id`,
+    links, or the widget of the message.'''
     if 'widget' in m.api_kwargs:
         return message_id
-    return None if (url := link(m)) is None else pages.source(url, thread_id)
+    return None if (url := link(m)) is None else pages.source(url, agent)
 
 
 async def send(target: Source | Ref, query: object, by: Agent, turn: Turn, tools: Tools):
@@ -60,9 +60,9 @@ async def send(target: Source | Ref, query: object, by: Agent, turn: Turn, tools
 
 
 def request_tool(
-    thread_id: int, source: Callable[[], Source | Wake | Ref | None], turn: Turn, tools: Tools
+    agent: AgentKey, source: Callable[[], Source | Wake | Ref | None], turn: Turn, tools: Tools
 ) -> SdkMcpTool[RequestArgs]:
-    '''The request tool of the agent of a topic, where `source` gives the page,
+    '''The request tool of `agent`, where `source` gives the page,
     the message of the widget or the message of another bot that started the
     turn, and `turn` and `tools` are those of `send`.'''
 
@@ -79,20 +79,20 @@ def request_tool(
         if (message_id := args.get('message_id')) is None or message_id == source():
             if (target := source()) is None:
                 return error('No page or widget started this turn, so give a `message_id`.')
-        elif (m := recorded(Ref(message_id))) is None or not sees(thread_id, m):
+        elif (m := recorded(Ref(message_id))) is None or not sees(agent, m):
             return error(f'No message {message_id}.')
-        elif (target := _target(Ref(message_id), m, thread_id)) is None:
+        elif (target := _target(Ref(message_id), m, agent)) is None:
             return error(f'Message {message_id} links no page and has no widget.')
         if isinstance(target, Wake):
             await remote.call(
                 target.by.bot,
                 'request',
                 {'request': args['request']},
-                by=agent_id(thread_id),
+                by=agent_id(agent),
                 reply_to=target.message_id,
             )
         else:
-            await send(target, args['request'], thread_id, turn, tools)
+            await send(target, args['request'], agent, turn, tools)
         log.info('request: %s', args)
         return {'content': [{'type': 'text', 'text': 'Sent.'}]}
 

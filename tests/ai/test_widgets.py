@@ -16,7 +16,7 @@ from inoue.ai.history import entry, record, recorded
 from inoue.db import db
 from inoue.env import USER_ID
 
-from .conftest import EAST, SOUTH, agent_tools
+from .conftest import EAST, SOUTH, agent_at, agent_tools
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -41,6 +41,8 @@ print(json.dumps(out))
 
 
 def widget_message(data: str | None) -> Message:
+    '''The widget that the agent of the topic `THREAD` sent with `data`.'''
+    agent_at(THREAD)
     fields: dict[str, object] = {'html': '<p>a</p>'}
     if data is not None:
         fields['chat_data'] = data
@@ -116,8 +118,8 @@ async def test_requests_write_the_chat_data_one_at_a_time_and_get_their_results(
     m = recorded(REF)
     assert m is not None
     assert m.api_kwargs['widget'] == {'html': '<p>a</p>', 'chat_data': '2'}
-    assert (await entry(m, THREAD))['widget'] == {'data': '2'}
-    assert notified == [(REF, {}), (REF, {THREAD: 'two'})]
+    assert (await entry(m, agent_at(THREAD)))['widget'] == {'data': '2'}
+    assert notified == [(REF, {}), (REF, {agent_at(THREAD): 'two'})]
 
 
 async def test_the_on_request_of_a_widget_runs_with_the_tools_of_the_agent_of_its_topic(
@@ -129,8 +131,8 @@ async def test_the_on_request_of_a_widget_runs_with_the_tools_of_the_agent_of_it
         'print(json.dumps({"data": f"{json.load(sys.stdin)[\'request\']} {first}"}))'
     )
     await widgets.answer(query(), agent_tools)
-    await widgets.request(REF, 'a', EAST, agent_tools)
-    tools = f'/tools/{THREAD}'
+    await widgets.request(REF, 'a', agent_at(EAST), agent_tools)
+    tools = f'/tools/{agent_at(THREAD)}'
     assert calls(requests) == [edit(f'tap {tools}'), answered('tap', None), edit(f'a {tools}')]
 
 
@@ -203,7 +205,7 @@ async def test_a_request_from_another_user_or_widget_runs_nothing(requests: Asyn
 
 @pytest.mark.usefixtures('handler')
 async def test_the_edit_tool_replaces_the_chat_data_after_a_running_request(requests: AsyncMock):
-    tool = widgets.edit_tool(THREAD)
+    tool = widgets.edit_tool(agent_at(THREAD))
     await asyncio.gather(
         widgets.answer(query('a'), agent_tools), tool.handler({'message_id': REF, 'data': '9'})
     )
@@ -226,7 +228,10 @@ print(json.dumps({'data': data, 'notify': {'east': 'yours', 'topic-32': 'wait'}}
 @pytest.mark.usefixtures('players')
 async def test_a_notify_object_is_for_the_agents_of_its_ids(handler: Path, requests: AsyncMock):
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
-    assert await widgets.answer(query(), agent_tools) == (REF, {EAST: 'yours', SOUTH: 'wait'})
+    assert await widgets.answer(query(), agent_tools) == (
+        REF,
+        {agent_at(EAST): 'yours', agent_at(SOUTH): 'wait'},
+    )
     assert calls(requests) == [edit('None:tap'), answered('tap', None)]
 
 
@@ -235,8 +240,10 @@ async def test_a_request_of_an_agent_tells_its_id_and_notifies_the_other_agents(
     handler: Path, requests: AsyncMock
 ):
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
-    assert await widgets.request(REF, 'a', EAST, agent_tools) == {SOUTH: 'wait'}
-    assert await widgets.request(REF, 'b', SOUTH, agent_tools) == {EAST: 'yours'}
+    assert await widgets.request(REF, 'a', agent_at(EAST), agent_tools) == {agent_at(SOUTH): 'wait'}
+    assert await widgets.request(REF, 'b', agent_at(SOUTH), agent_tools) == {
+        agent_at(EAST): 'yours'
+    }
     assert calls(requests) == [edit('east:a'), edit('topic-32:b')]
 
 
@@ -244,12 +251,12 @@ async def test_a_request_of_an_agent_tells_its_id_and_notifies_the_other_agents(
 async def test_a_request_of_the_owning_agent_writes_the_chat_data_and_starts_no_turn(
     requests: AsyncMock,
 ):
-    assert await widgets.request(REF, 'a', THREAD, agent_tools) == {}
+    assert await widgets.request(REF, 'a', agent_at(THREAD), agent_tools) == {}
     # The second request of the counter notifies.
-    assert await widgets.request(REF, 'b', THREAD, agent_tools) == {}
+    assert await widgets.request(REF, 'b', agent_at(THREAD), agent_tools) == {}
     assert calls(requests) == [edit('1'), edit('2')]
     with pytest.raises(ValueError, match='takes no requests'):
-        await widgets.request(Ref(REF + 1), 'a', THREAD, agent_tools)
+        await widgets.request(Ref(REF + 1), 'a', agent_at(THREAD), agent_tools)
 
 
 @pytest.mark.usefixtures('players')
@@ -258,14 +265,14 @@ async def test_the_requests_of_agents_run_until_they_started_every_turn_that_the
 ):
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
     monkeypatch.setattr(notify, 'WAKES', 2)
-    await widgets.request(REF, 'a', EAST, agent_tools)
-    await widgets.request(REF, 'b', SOUTH, agent_tools)
+    await widgets.request(REF, 'a', agent_at(EAST), agent_tools)
+    await widgets.request(REF, 'b', agent_at(SOUTH), agent_tools)
     with pytest.raises(ValueError, match='the 2 turns of other agents'):
-        await widgets.request(REF, 'c', EAST, agent_tools)
+        await widgets.request(REF, 'c', agent_at(EAST), agent_tools)
     assert calls(requests) == [edit('east:a'), edit('topic-32:b')]
     # A request of the owner lets them go on.
     await widgets.answer(query(), agent_tools)
-    assert await widgets.request(REF, 'd', EAST, agent_tools) == {SOUTH: 'wait'}
+    assert await widgets.request(REF, 'd', agent_at(EAST), agent_tools) == {agent_at(SOUTH): 'wait'}
 
 
 async def test_a_failed_request_of_the_agent_keeps_the_chat_data(
@@ -273,13 +280,13 @@ async def test_a_failed_request_of_the_agent_keeps_the_chat_data(
 ):
     handler.write_text(f'#!{sys.executable}\nimport sys\nsys.exit("boom")')
     with pytest.raises(ValueError, match='boom'):
-        await widgets.request(REF, 'a', THREAD, agent_tools)
+        await widgets.request(REF, 'a', agent_at(THREAD), agent_tools)
     assert calls(requests) == []
 
 
 @pytest.mark.usefixtures('handler')
 async def test_the_edit_tool_edits_only_a_widget_whose_data_it_changes(requests: AsyncMock):
-    tool = widgets.edit_tool(THREAD)
+    tool = widgets.edit_tool(agent_at(THREAD))
     record(widget_message('5'))
     with pytest.raises(ValueError, match='already has this data'):
         await tool.handler({'message_id': REF, 'data': '5'})
@@ -287,7 +294,7 @@ async def test_the_edit_tool_edits_only_a_widget_whose_data_it_changes(requests:
         await tool.handler({'message_id': REF + 1, 'data': '5'})
     # The widget lies in the topic of another agent.
     with pytest.raises(ValueError, match='no widget of this chat'):
-        await widgets.edit_tool(THREAD + 1).handler({'message_id': REF, 'data': '6'})
+        await widgets.edit_tool(agent_at(THREAD + 1)).handler({'message_id': REF, 'data': '6'})
     record(
         Message.de_json(
             {'message_id': WIDGET + 2, 'date': 0, 'chat': {'id': USER_ID, 'type': 'private'}},

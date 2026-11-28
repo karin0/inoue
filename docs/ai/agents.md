@@ -7,12 +7,16 @@ bot. This document covers what only an agent does, in
 
 ## Ids and names
 
-The id of an agent may change, so inoue keeps the topic in every record, such as
-a task or a button, and shows the id that the agent has when Claude reads the
-record. Telegram shows
-one name for the bot, so the name of an agent appears in what Claude reads, as
-the name of the bot in the turns of that agent and as the sender of each message
-that the agent wrote, in the request of that agent for a grant and in `/agents`.
+The id of an agent may change, so every record, such as a task or a button,
+refers to the agent by the `id` of the row of its session in `AiSession`, which
+the session keeps through `/clear`, and inoue shows the id that the agent has
+when Claude reads the record. A topic has its agent once its session has a row,
+which its first message, `/name`, `/isolate` or `/clear` with a directory adds,
+and keeps it, since the row stays even when a fork into the topic fails.
+Telegram shows one name for the bot, so the name of an agent appears in what
+Claude reads, as the name of the bot in the turns of that agent and as the
+sender of each message that the agent wrote, in the request of that agent for a
+grant and in `/agents`.
 The agents tool lists the agents whose sessions are open, as `/agents` does,
 though a text and a `notify` also reach an agent whose session has closed.
 

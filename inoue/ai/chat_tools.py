@@ -87,6 +87,8 @@ MEDIA_DESCRIPTION = media_description(MESSAGE_MEDIA)
 # of a topic that the record keeps, the private chat of `USER_ID` or a channel,
 # and the id from Telegram for one of another topic.
 Ref = NewType('Ref', int)
+# An agent of this bot, by the `id` of its session in `AiSession`.
+AgentKey = NewType('AgentKey', int)
 
 type ToolResult = dict[str, Any]
 type Fields = dict[str, object]

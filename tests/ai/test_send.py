@@ -19,6 +19,7 @@ from bot import (
     VideoPayload,
 )
 from inoue.ai import packs, send
+from inoue.ai.chat_tools import AgentKey
 from inoue.ai.send import AgentSends, payload, react_tool, send_tool
 
 if TYPE_CHECKING:
@@ -107,7 +108,7 @@ async def test_send_with_to_forwards_a_text_alone_or_a_media_but_no_dice_or_widg
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        agent=AgentSends(3, AsyncMock(), forward),
+        agent=AgentSends(AgentKey(3), AsyncMock(), forward),
     )
     calls: list[dict[str, object]] = [
         {'to': 'claw', 'text': 'hi'},
@@ -331,7 +332,7 @@ async def test_send_gives_a_file_or_a_widget_its_text_as_the_caption(tmp_path: P
         lambda: True,
         deliver=deliver,
         dice=AsyncMock(),
-        agent=AgentSends(3, widget, AsyncMock()),
+        agent=AgentSends(AgentKey(3), widget, AsyncMock()),
     )
     result = await tool.handler({'path': 'a.png', 'text': 'c'})
     assert json.loads(result['content'][0]['text'])['text'] == 'c'
@@ -381,7 +382,7 @@ async def test_send_sends_an_html_file_as_a_widget_and_shows_only_its_data(tmp_p
         lambda: True,
         deliver=attach,
         dice=AsyncMock(),
-        agent=AgentSends(3, widget, AsyncMock()),
+        agent=AgentSends(AgentKey(3), widget, AsyncMock()),
     )
     args: send.AgentSendArgs = {'widget': {'path': 'a.html', 'data': '{"n":1}'}}
     result = await tool.handler(args)
@@ -406,7 +407,7 @@ async def test_send_gives_a_widget_the_absolute_path_of_its_executable_on_reques
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        agent=AgentSends(3, widget, AsyncMock()),
+        agent=AgentSends(AgentKey(3), widget, AsyncMock()),
     )
     args: send.AgentSendArgs = {'widget': {'path': 'a.html', 'on_request': 'h'}}
     await tool.handler(args)
@@ -426,7 +427,7 @@ async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        agent=AgentSends(3, widget, AsyncMock()),
+        agent=AgentSends(AgentKey(3), widget, AsyncMock()),
     )
     with pytest.raises(ValueError, match=r'^No executable file at'):
         await tool.handler({'widget': {'path': 'a.html', 'on_request': 'h'}})
@@ -438,7 +439,7 @@ async def test_send_takes_on_request_only_of_an_executable_in_a_turn_that_allows
         lambda: False,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        agent=AgentSends(3, widget, AsyncMock()),
+        agent=AgentSends(AgentKey(3), widget, AsyncMock()),
     )
     with pytest.raises(ValueError, match='Shell commands are not allowed'):
         await tool.handler({'widget': {'path': 'a.html', 'on_request': 'h'}})
@@ -458,7 +459,7 @@ async def test_send_reads_a_widget_only_from_a_file_that_it_reaches(tmp_path: Pa
         lambda: False,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        agent=AgentSends(3, widget, AsyncMock()),
+        agent=AgentSends(AgentKey(3), widget, AsyncMock()),
     )
     with pytest.raises(ValueError, match=r'^No file at'):
         await tool.handler({'widget': {'path': 'a.html'}})
@@ -490,7 +491,7 @@ async def test_only_a_send_tool_given_a_sender_of_widgets_takes_a_widget(tmp_pat
         lambda: True,
         deliver=AsyncMock(),
         dice=AsyncMock(),
-        agent=AgentSends(3, widget, AsyncMock()),
+        agent=AgentSends(AgentKey(3), widget, AsyncMock()),
     )
     assert 'widget' in get_type_hints(tool.input_schema)
     assert '`inoue docs widget`' in tool.description
