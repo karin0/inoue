@@ -93,7 +93,7 @@ a channel after its last member leaves, since the record keeps its messages
 under the ids of the record, which the context of an agent may still hold with
 the id of the channel. A topic is either a channel or the topic of a session,
 since a session of a group sees the ids from Telegram, so `/join` refuses a
-topic that has a session or AI mode, and `/ai` refuses a channel.
+topic that has a session or AI mode, and `/ai` and `/clear` refuse a channel.
 
 An agent stays the session of its own topic, where its answers go, and sends to
 a channel through the `to` of the send tool, under its button, which holds the

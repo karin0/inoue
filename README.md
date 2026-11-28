@@ -174,7 +174,7 @@ else keeps a later turn of a visitor from showing what a turn after `!` read.
 | Command | |
 | --- | --- |
 | `/ai` | turns the answering on or off for the chat or topic |
-| `/clear [directory]` | starts a new session in the directory of the session it ends, or in the private chat in the directory that follows the command, absolute or relative to `AI_CWD`, which the topic keeps. The tasks and the isolation of the topic stay, and its grants end |
+| `/clear [directory]` | starts a new session in the directory of the session it ends, or in the directory that follows the command, absolute or relative to `AI_CWD`, which the topic keeps. The tasks and the isolation of the topic stay, and its grants end |
 | `/fork [directory]` | copies the session into a new topic with its grants and its isolation, in that directory or in the session's own, where the copy goes on with the work of the session at once |
 | `/btw <text>` | answers the text in a fork of the session, so the context of the session keeps nothing of that turn |
 | `/compact` | compacts the context at once |

@@ -3890,12 +3890,8 @@ async def handle_mode(rs: Responder, msg: Message):
     await rs.reply_cached(f'AI mode is {"on" if on else "off"}.')
 
 
-def _directory(msg: Message, arg: str) -> str:
-    '''The directory of `arg`, absolute or relative to `CWD`, where a session of
-    the private chat of `USER_ID` may run. A session of another chat keeps to
-    its own directory, which bounds the files that its members can reach.'''
-    if msg.chat_id != USER_ID:
-        raise ValueError('Only the private chat moves a session to another directory.')
+def _directory(arg: str) -> str:
+    '''The directory of `arg`, absolute or relative to `CWD`.'''
     assert CWD is not None
     if not os.path.isdir(path := os.path.abspath(os.path.join(CWD, os.path.expanduser(arg)))):
         raise ValueError(f'No directory: {path}')
@@ -3905,10 +3901,12 @@ def _directory(msg: Message, arg: str) -> str:
 @command
 async def handle_clear(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Clears the session'''
+    if channel_of(msg) is not None:
+        return await rs.reply_cached('This topic is a channel, which has no session.')
     k = key(msg)
     if arg:
         try:
-            cwd = _directory(msg, arg)
+            cwd = _directory(arg)
         except ValueError as e:
             return await rs.reply_cached(str(e))
     elif (row := db.get_ai_session(*k)) is not None:
@@ -3932,7 +3930,7 @@ async def handle_fork(rs: Responder, msg: Message, arg: MessageArg):
     if (s := _session(msg, create=False)) is None:
         return await rs.reply_cached('No session to fork.')
     try:
-        cwd = _directory(msg, arg) if arg else None
+        cwd = _directory(arg) if arg else None
     except ValueError as e:
         return await rs.reply_cached(str(e))
     topic = await bot.create_forum_topic(USER_ID, 'Fork')
@@ -4112,8 +4110,6 @@ async def _listing() -> str:
 @command
 async def handle_agents(rs: Responder, msg: Message):
     '''Agent: Lists the agents and the open sessions'''
-    if msg.chat_id != USER_ID:
-        return await rs.reply_cached('Only the private chat lists the agents.')
     await rs.reply_rich(await _listing(), html=True)
 
 
@@ -4152,8 +4148,6 @@ async def handle_wake(rs: Responder, query: CallbackQuery, agent: int):
 @command
 async def handle_cancel(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Cancels a task of an agent'''
-    if msg.chat_id != USER_ID:
-        return await rs.reply_cached('Only the private chat cancels a task.')
     try:
         id = int(arg)
     except ValueError:
@@ -4171,8 +4165,6 @@ async def handle_cancel(rs: Responder, msg: Message, arg: MessageArg):
 @command
 async def handle_btw(rs: Responder, msg: Message, arg: MessageArg):
     '''Agent: Asks a copy of the session that is discarded after the turn'''
-    if not has_agents(msg.chat_id):
-        return await rs.reply_cached('This chat has no agent.')
     if not arg:
         return await rs.reply_cached('Give the message after /btw.')
     if (s := _session(msg, create=False)) is None:

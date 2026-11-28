@@ -2251,11 +2251,14 @@ async def test_agents_shows_the_time_of_the_list(monkeypatch: pytest.MonkeyPatch
     assert text == EMPTY.replace('<hr/>', '<hr/><p>Refreshed at 11-12 14:03:27</p>')
 
 
-async def test_agents_list_only_in_the_private_chat():
-    rs, msg = guest('/agents')
-    await handle_agents(rs, msg)
-    assert rs.replies == [('Only the private chat lists the agents.', None, None)]
-    assert await listing() == EMPTY
+async def test_agents_lists_the_agents_in_any_chat(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(time, 'time', lambda: 0)
+    shown = []
+    for rs, msg in (owner_chat('/agents'), guest('/agents')):
+        await handle_agents(rs, msg)
+        [(text, _)] = rs.handle.rich
+        shown.append(text)
+    assert shown[0] == shown[1]
 
 
 async def test_agents_lists_the_state_of_each_open_agent(
@@ -2775,7 +2778,7 @@ async def test_clear_drops_the_grants_of_only_its_own_agent(clients: list[FakeCl
     assert [db.has_ai_grant(agent_at(t), 5, 0) for t in (3, 4)] == [False, True]
 
 
-async def test_clear_takes_only_an_existing_directory_of_the_private_chat(
+async def test_clear_takes_only_an_existing_directory_in_any_chat(
     clients: list[FakeClient],
 ):
     rs, msg = owner_chat('/clear nowhere')
@@ -2784,9 +2787,10 @@ async def test_clear_takes_only_an_existing_directory_of_the_private_chat(
     await handle_clear(rs2, msg, '/')
     assert rs.replies + rs2.replies == [
         (f'No directory: {ai.CWD}/nowhere', None, None),
-        ('Only the private chat moves a session to another directory.', None, None),
+        ('No session to clear. The next one runs in /.', None, None),
     ]
-    assert db.get_ai_session(USER_ID, 0) is db.get_ai_session(CHAT_ID, 0) is None
+    assert db.get_ai_session(USER_ID, 0) is None
+    assert db.get_ai_session(CHAT_ID, 0) == (None, '/', None)
 
 
 @pytest.fixture
@@ -3931,19 +3935,25 @@ async def test_btw_waits_for_the_running_turn(clients: list[FakeClient]):
     assert [c.texts for c in clients] == [['a', 'b'], ['c']]
 
 
-async def test_btw_takes_a_text_and_a_session_in_the_private_chat(clients: list[FakeClient]):
-    rs, msg = guest('/btw b')
-    await handle_btw(rs, msg, 'b')
-    rs2, msg = btw('', 1)
-    await handle_btw(rs2, msg, '')
-    rs3, msg = btw('b', 1)
-    await handle_btw(rs3, msg, 'b')
-    assert rs.replies + rs2.replies + rs3.replies == [
-        ('This chat has no agent.', None, None),
+async def test_btw_takes_a_text_and_a_session(clients: list[FakeClient]):
+    rs, msg = btw('', 1)
+    await handle_btw(rs, msg, '')
+    rs2, msg = btw('b', 1)
+    await handle_btw(rs2, msg, 'b')
+    assert rs.replies + rs2.replies == [
         ('Give the message after /btw.', None, None),
         ('No session to ask.', None, None),
     ]
     assert not clients
+
+
+async def test_btw_answers_in_a_copy_in_any_chat(clients: list[FakeClient]):
+    await ask('a')
+    rs, msg = guest('/btw b')
+    await handle_btw(rs, msg, 'b')
+    client, copy = clients
+    assert copy.options.resume == client.options.session_id
+    assert answer(rs) == 'answer to b'
 
 
 async def restart(monkeypatch: pytest.MonkeyPatch, *, ahead: int):
@@ -4380,7 +4390,7 @@ async def test_cancel_cancels_a_task_of_any_agent_whose_turn_has_not_started(
     assert ai._timers.keys() == {runs}
     rs, msg = guest(f'/cancel {runs}')
     await handle_cancel(rs, msg, str(runs))
-    assert rs.replies[0][0] == 'Only the private chat cancels a task.'
+    assert rs.replies[0][0] == f'Task {runs} has started its turn.'
 
 
 async def test_the_schedule_tool_lists_the_tasks_of_its_agent_alone(
@@ -6753,6 +6763,16 @@ def in_group(text: str, thread: int) -> tuple[FakeResponder, MagicMock]:
     msg.chat_id = msg.chat.id = GROUP
     msg.chat.type = ChatType.SUPERGROUP
     return rs, msg
+
+
+async def test_clear_gives_a_channel_no_session(clients: list[FakeClient]):
+    db.add_ai_session(USER_ID, 3, 'three', cast('str', ai.CWD))
+    rs, msg = in_group('/join@the_bot topic-3', CHANNEL)
+    await channels.handle_join(rs, msg, 'topic-3')
+    rs, msg = in_group('/clear /', CHANNEL)
+    await handle_clear(rs, msg, '/')
+    assert answer(rs) == 'This topic is a channel, which has no session.'
+    assert db.get_ai_session(GROUP, CHANNEL) is None
 
 
 async def test_join_and_leave_change_the_members_of_the_channel_of_a_topic(

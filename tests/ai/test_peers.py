@@ -623,11 +623,14 @@ async def test_the_revoke_button_of_grants_revokes_its_grant_and_shows_the_rest(
     query.answer.assert_awaited_once_with()
 
 
-async def test_grants_lists_only_in_the_private_chat(lookups: MagicMock):
+async def test_grants_lists_the_grants_in_any_chat(lookups: MagicMock):
     db.add_ai_grant(agent_at(3), 9, 0)
-    rs = chat(0)
-    await peers.handle_grants(rs, rs.get_message())
-    assert rs.replies == [('Only the private chat lists the grants.', None, None)]
+    shown = []
+    for rs in (chat(USER_ID), chat(0)):
+        await peers.handle_grants(rs, rs.get_message())
+        shown.append(rs.replies)
+    assert shown[0] == shown[1]
+    assert shown[0][0][0] != 'No grant.'
     with db.conn:
         db.conn.execute('DELETE FROM AiGrant;')
     rs = chat()

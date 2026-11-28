@@ -13,7 +13,7 @@ in a topic of the private chat, needs the feature.
 
 | | Private chat of `USER_ID` | Another chat | Cause |
 | --- | --- | --- | --- |
-| Directory | `AI_CWD`, or the directory that `/clear` gives | `assets/ai_chats/<chat id>` | others write |
+| Directory, until `/clear` gives another | `AI_CWD` | `assets/ai_chats/<chat id>` | others write |
 | Shell, written files and files outside the directory | every turn | a turn whose text starts with `!` or `！` | others write |
 | Tools that read and post in other chats as `USER_ID`, and the edit and request tools | yes | no | others read |
 | Pages of the Mini App | yes | no | choice |
@@ -21,7 +21,7 @@ in a topic of the private chat, needs the feature.
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
 | `/since` | no | yes | it bounds what a session reads from Telegram |
-| Schedule, name and agents tools, the `to` of the send tool, wakes, `/fork`, `/name`, `/isolate`, `/agents`, `/cancel` and `/btw` | yes | no | choice |
+| Schedule, name and agents tools, the `to` of the send tool, wakes, `/fork`, `/name` and `/isolate` | yes | no | choice |
 | Idle session | wakes for a turn each time, until `/agents` stops it | compacts a large context and closes | choice |
 
 ## Agents
