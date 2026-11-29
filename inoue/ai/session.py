@@ -2098,17 +2098,19 @@ class Session:
         }
         return frozenset(id for e in events for id in e.shown) | self._owed() | statuses
 
-    async def _turn_of(self, client: ClaudeSDKClient, events: list[_Event]):
-        '''Runs a turn about the first of `events`, which lists the others in
-        `joined`, as the events that join the turn later, and answers the first
-        that has a message of this chat or topic.'''
+    async def _turn_of(self, client: ClaudeSDKClient, events: list[_Event], *, missed: bool = True):
+        '''Runs a turn about the first of `events`, and answers the first that has
+        a message of this chat or topic. The prompt lists the other events in
+        `joined`, as the events that join the turn later, and when `missed`
+        holds, the messages that the session has not seen in `missed`.'''
         known = await self.known()
         main, *rest = ordered = sorted(events, key=_order)
         latest = self._latest_of(events)
         prompt = await main.fields(known)
         if rest:
             prompt['joined'] = await _read_in_order(known.seen(prompt), rest)
-        prompt |= await self._missed(known, self._seen(), Ref(latest + 1), self._shown(events))
+        if missed:
+            prompt |= await self._missed(known, self._seen(), Ref(latest + 1), self._shown(events))
         answered = next((e for e in ordered if _replies(e, self._key) is not None), main)
         reply = _replies(answered, self._key) or Reply(*self._key, None)
         attended = any(e.attended for e in events)
@@ -2329,7 +2331,10 @@ class Session:
             fields['instructions'] = text
         try:
             async with self._copy() as client:
-                await self._turn_of(client, [_live('pre-compact', fields, ephemeral=True)])
+                # The messages that the context has not seen reach it after the
+                # compaction.
+                event = _live('pre-compact', fields, ephemeral=True)
+                await self._turn_of(client, [event], missed=False)
         except Exception as e:
             log.warning('ai: %s: pre-compact: %r', self._id, e)
 

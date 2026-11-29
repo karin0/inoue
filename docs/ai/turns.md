@@ -41,7 +41,8 @@ message of `USER_ID` as an instruction.
 
 Every prompt, also of a turn without a message, lists the messages of the chat
 that the session has not seen, those after the latest message that a successful
-turn of the session saw, which the `AiSession` table records. A turn of an
+turn of the session saw, which the `AiSession` table records. A `pre-compact`
+turn lists none, since the session sees them after the compaction. A turn of an
 agent sees every message that the record holds when it starts, so it sees what
 the agents of its channels wrote before it, and an event that joins it shows it
 the messages that arrived until then. A session of another chat sees the

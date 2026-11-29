@@ -3818,6 +3818,29 @@ async def test_a_private_session_runs_a_turn_in_a_copy_before_it_compacts(
     assert answer(rs) == 'answer to full'
 
 
+@pytest.mark.parametrize('text', ['full', '/compact'])
+async def test_the_turn_before_a_compaction_lists_no_missed_messages(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock, text: str
+):
+    monkeypatch.setattr(FakeClient, 'tokens', 800)
+    rs, msg = owner_chat('a', 3)
+    msg.message_id = 1
+    record(topic_message(1, 'a', SENDER, 3))
+    await handle_ai(rs, msg, 'a')
+    record(missed := topic_message(2, 'b', SENDER, 3))
+    rs, msg = owner_chat(text, 3)
+    msg.message_id = 3
+    record(topic_message(3, text, SENDER, 3))
+    record(status := topic_message(4, '…', BOT_SENDER, 3))
+    rs.handle.message = status
+    await (handle_compact(rs, msg) if text == '/compact' else handle_ai(rs, msg, text))
+    client, fork = clients
+    if text == 'full':
+        assert [m['id'] for m in json.loads(client.prompts[1])['missed']] == [ref(missed)]
+    [prompt] = unattended(fork)
+    assert 'missed' not in prompt
+
+
 @pytest.mark.parametrize('fails', ['error', 'timeout'])
 async def test_a_failed_turn_before_a_compaction_leaves_the_compaction_to_go_on(
     monkeypatch: pytest.MonkeyPatch,
