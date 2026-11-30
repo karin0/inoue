@@ -76,7 +76,6 @@ class DataStore:
                     idle_at         INTEGER,
                     agent_id        TEXT,
                     agent_name      TEXT,
-                    isolated        INTEGER NOT NULL DEFAULT 0,
                     UNIQUE (chat_id, thread_id)
                 );
 
@@ -111,8 +110,8 @@ class DataStore:
                     name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE
                 );
 
-                -- `agent` is the agent that wrote the note, and a note of an
-                -- unknown author has none.
+                -- Only `agent`, the agent that wrote the note, reads it, and the
+                -- sessions without an agent share the notes without one.
                 CREATE TABLE IF NOT EXISTS AiStickerNote (
                     file_unique_id TEXT    NOT NULL,
                     pack           TEXT    NOT NULL,
@@ -528,29 +527,6 @@ class DataStore:
                 'UPDATE AiSession SET agent_name = ? WHERE id = ?;', (agent_name, agent)
             )
 
-    def ai_isolated(self, agent: int) -> bool:
-        '''Whether `/isolate` isolated the agent.'''
-        row = self.conn.execute('SELECT isolated FROM AiSession WHERE id = ?;', (agent,)).fetchone()
-        return row is not None and bool(row[0])
-
-    def toggle_ai_isolated(self, chat_id: int, thread_id: int, cwd: str) -> bool:
-        '''Whether the agent of the topic is isolated after the toggle, where a
-        topic without a session gets one that runs in `cwd`.'''
-        with self.conn:
-            return bool(
-                self.conn.execute(
-                    '''INSERT INTO AiSession (chat_id, thread_id, cwd, isolated)
-                       VALUES (?, ?, ?, 1)
-                       ON CONFLICT (chat_id, thread_id) DO UPDATE SET isolated = NOT isolated
-                       RETURNING isolated;''',
-                    (chat_id, thread_id, cwd),
-                ).fetchone()[0]
-            )
-
-    def set_ai_isolated(self, agent: int, isolated: bool):
-        with self.conn:
-            self.conn.execute('UPDATE AiSession SET isolated = ? WHERE id = ?;', (isolated, agent))
-
     def ai_agents_waiting(self) -> list[tuple[int, int, int, str | None, str]]:
         '''The agent, the chat, the topic, the session id and the directory of
         each session whose agent has a task, a message or a reaction that waits
@@ -621,6 +597,14 @@ class DataStore:
             self.conn.execute(
                 '''INSERT INTO AiGrant (agent, chat_id, topic_id)
                    SELECT ?, chat_id, topic_id FROM AiGrant WHERE agent = ?;''',
+                (target, source),
+            )
+
+    def copy_ai_sticker_notes(self, source: int, target: int):
+        with self.conn:
+            self.conn.execute(
+                '''INSERT INTO AiStickerNote (file_unique_id, pack, agent, at, note)
+                   SELECT file_unique_id, pack, ?, at, note FROM AiStickerNote WHERE agent = ?;''',
                 (target, source),
             )
 
@@ -725,28 +709,30 @@ class DataStore:
                 > 0
             )
 
-    def ai_sticker_notes(self, query: str) -> list[tuple[str, str, int | None, int | None, str]]:
-        '''The file unique id, the pack, the agent, the time and the text of each
-        note that holds `query`, in any case of ASCII letters.'''
+    def ai_sticker_notes(
+        self, query: str, agent: int | None
+    ) -> list[tuple[str, str, int | None, str]]:
+        '''The file unique id, the pack, the time and the text of each note of
+        `agent` that holds `query`, in any case of ASCII letters.'''
         return self.conn.execute(
-            'SELECT file_unique_id, pack, agent, at, note FROM AiStickerNote '
-            'WHERE instr(lower(note), lower(?)) ORDER BY rowid;',
-            (query,),
+            'SELECT file_unique_id, pack, at, note FROM AiStickerNote '
+            'WHERE agent IS ? AND instr(lower(note), lower(?)) ORDER BY rowid;',
+            (agent, query),
         ).fetchall()
 
     def ai_sticker_notes_of(
-        self, file_unique_ids: Iterable[str]
-    ) -> dict[str, list[tuple[int | None, int | None, str]]]:
-        '''The agent, the time and the text of each note on each sticker of
+        self, file_unique_ids: Iterable[str], agent: int | None
+    ) -> dict[str, tuple[int | None, str]]:
+        '''The time and the text of the note of `agent` on each sticker of
         `file_unique_ids` that has one.'''
-        notes: dict[str, list[tuple[int | None, int | None, str]]] = {}
-        for unique_id, agent, at, note in self.conn.execute(
-            'SELECT file_unique_id, agent, at, note FROM AiStickerNote '
-            'WHERE file_unique_id IN (SELECT value FROM json_each(?)) ORDER BY rowid;',
-            (json.dumps(list(file_unique_ids)),),
-        ):
-            notes.setdefault(unique_id, []).append((agent, at, note))
-        return notes
+        return {
+            unique_id: (at, note)
+            for unique_id, at, note in self.conn.execute(
+                'SELECT file_unique_id, at, note FROM AiStickerNote '
+                'WHERE agent IS ? AND file_unique_id IN (SELECT value FROM json_each(?));',
+                (agent, json.dumps(list(file_unique_ids))),
+            )
+        }
 
     def add_ai_task(
         self, agent: int, at: int, note: str, *, unattended: bool, ephemeral: bool

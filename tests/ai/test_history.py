@@ -1070,8 +1070,8 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
     assert await read({}, known=holding(described)) == [{'id': 1}]
 
 
-async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes():
-    db.set_ai_sticker_note('s', 'cats_by_bot', None, 1794199560, 'a cat')
+async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note():
+    db.set_ai_sticker_note('s', 'cats_by_bot', agent_at(0), 1794199560, 'a cat')
     receive(message(1, sticker=STICKER))
     (entry,) = await read({})
     assert entry['media'] == {
@@ -1079,12 +1079,12 @@ async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_notes
         'mime': 'image/webp',
         'emoji': '🥰',
         'sticker': 'cats_by_bot/1',
-        'notes': [{'agent': None, 'at': '2026-11-09 13:46 +0900', 'note': 'a cat'}],
+        'at': '2026-11-09 13:46 +0900',
+        'note': 'a cat',
     }
 
 
-async def test_an_entry_shows_an_isolated_agent_only_its_own_note_on_a_sticker():
-    assert db.toggle_ai_isolated(USER_ID, 3, '/ai')
+async def test_an_entry_shows_an_agent_only_its_own_note_on_a_sticker():
     db.set_ai_sticker_note('s', 'cats_by_bot', None, 1794199560, 'a cat')
     db.set_ai_sticker_note('s', 'cats_by_bot', agent_at(5), 1794199560, 'their cat')
     receive(message(1, sticker=STICKER) | {'message_thread_id': 3, 'is_topic_message': True})

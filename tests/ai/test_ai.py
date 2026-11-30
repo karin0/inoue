@@ -75,7 +75,6 @@ from inoue.ai.session import (
     handle_compact,
     handle_forget,
     handle_fork,
-    handle_isolate,
     handle_mode,
     handle_name,
     handle_reaction,
@@ -2430,7 +2429,6 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
     assert db.set_ai_agent(USER_ID, 5, '/ai/unused', 'claw', 'C&W')
     assert db.set_ai_agent(USER_ID, 15, '/ai/idle', 'idle', None)
     assert not db.set_ai_agent(USER_ID, 3, '/ai/unused', 'claw', None)
-    assert db.toggle_ai_isolated(USER_ID, 5, '/ai/unused')
 
     due = int(time.time()) + 3600
 
@@ -2494,7 +2492,7 @@ async def test_agents_list_each_open_session_and_each_agent_with_a_task(
             block(
                 '<code>claw</code> C&amp;W',
                 (
-                    f'running · isolated · {left} turns left',
+                    f'running · {left} turns left',
                     f'<code>{busy_id}</code>',
                     f'<code>{busy}</code>',
                 ),
@@ -2933,6 +2931,7 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
     assert source is not None
     sid = source[0]
     db.add_ai_grant(agent_at(3), 5, 0)
+    db.set_ai_sticker_note('u', 'cats_by_bot', agent_at(3), 1, 'a cat')
     rs, msg = owner_chat('/fork', 3)
     await handle_fork(rs, msg, '')
     rs2, msg = owner_chat('b', 9)
@@ -2951,21 +2950,10 @@ async def test_fork_copies_a_session_into_a_new_topic_at_once(
         ('answer to wake', 9)
     ]
     assert db.has_ai_grant(agent_at(9), 5, 7)
+    # The copy holds the notes that its context read.
+    assert db.ai_sticker_notes_of(['u'], agent_at(9)) == {'u': (1, 'a cat')}
     assert db.is_ai_chat(USER_ID, 9)
-    assert not db.ai_isolated(agent_at(9))
     assert db.get_ai_session(USER_ID, 3) == source
-
-
-@pytest.mark.usefixtures('posts')
-async def test_a_fork_of_an_isolated_agent_is_isolated(
-    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], topics: AsyncMock
-):
-    monkeypatch.setattr(ai, '_options', lambda cwd, **_: ClaudeAgentOptions(cwd=cwd))
-    await handle_ai(*owner_chat('a', 3), 'a')
-    assert db.toggle_ai_isolated(USER_ID, 3, '/ai')
-    rs, msg = owner_chat('/fork', 3)
-    await handle_fork(rs, msg, '')
-    assert db.ai_isolated(agent_at(9))
 
 
 @pytest.mark.usefixtures('posts')
@@ -2991,7 +2979,7 @@ async def test_a_failed_fork_leaves_no_session_in_its_topic(
     posts: AsyncMock,
 ):
     await owner('a')
-    assert db.toggle_ai_isolated(USER_ID, 0, cast('str', ai.CWD))
+    db.set_ai_sticker_note('u', 'cats_by_bot', agent_at(0), 1, 'a cat')
     os.mkdir(Path(cast('str', ai.CWD), 'sub'))
 
     async def fail(text: str):
@@ -3006,9 +2994,9 @@ async def test_a_failed_fork_leaves_no_session_in_its_topic(
     assert posted.args == (USER_ID, 'The turn (wake) failed: RuntimeError: boom')
     assert posted.kwargs['message_thread_id'] == 9
     # The topic keeps its agent as `/clear` to the directory of the chat leaves
-    # it, without the isolation that the fork copied.
+    # it.
     assert db.get_ai_session(USER_ID, 9) == (None, ai.CWD, None)
-    assert not ai.isolated(agent_at(9))
+    assert db.ai_sticker_notes_of(['u'], agent_at(9)) == {}
     assert not db.is_ai_chat(USER_ID, 9)
     assert (USER_ID, 9) not in ai.sessions
     assert len([r for r in caplog.records if 'turn failed' in r.getMessage()]) == 1
@@ -5032,37 +5020,6 @@ def rewind_to(
 def recorded(thread: int) -> list[int]:
     '''The ids from Telegram of the recorded messages of the topic.'''
     return sorted(json.loads(d)['message_id'] for _, d in db.messages_from(USER_ID, thread, 0))
-
-
-async def isolate(id: int, thread: int = 3) -> str:
-    '''The answer to a recorded `/isolate` with the id `id` in `thread`.'''
-    rs, msg = owner_chat('/isolate', thread)
-    msg.message_id = id
-    record(topic_message(id, '/isolate', SENDER, thread))
-    await handle_isolate(rs, msg)
-    [(text, _, _)] = rs.replies
-    return str(text)
-
-
-async def test_isolate_toggles_the_isolation_of_its_agent_and_leaves_the_record(
-    clients: list[FakeClient],
-):
-    record(topic_message(1, 'a', SENDER, 3))
-    assert await isolate(2) == 'This agent is isolated.'
-    assert (db.ai_isolated(agent_at(3)), db.ai_isolated(agent_at(5))) == (True, False)
-    assert db.get_ai_session(USER_ID, 3) == (None, ai.CWD, None)
-    assert await isolate(3) == 'This agent is not isolated.'
-    assert not db.ai_isolated(agent_at(3))
-    assert recorded(3) == [1]
-    await handle_ai(*owner_chat('a', 3), 'a')
-    assert await isolate(4) == 'This agent is isolated.'
-    # `/clear` leaves the agent isolated.
-    rs, msg = owner_chat('/clear', 3)
-    await handle_clear(rs, msg, '')
-    assert db.ai_isolated(agent_at(3))
-    rs, msg = guest('/isolate')
-    await handle_isolate(rs, msg)
-    assert rs.replies == [('This chat has no agent.', None, None)]
 
 
 @pytest.fixture

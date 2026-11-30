@@ -176,15 +176,14 @@ else keeps a later turn of a visitor from showing what a turn after `!` read.
 | Command | |
 | --- | --- |
 | `/ai` | turns the answering on or off for the chat or topic |
-| `/clear [directory]` | starts a new session in the directory of the session it ends, or in the directory that follows the command, absolute or relative to `AI_CWD`, which the topic keeps. The tasks and the isolation of the topic stay, and its grants end |
-| `/fork [directory]` | copies the session into a new topic with its grants and its isolation, in that directory or in the session's own, where the copy goes on with the work of the session at once |
+| `/clear [directory]` | starts a new session in the directory of the session it ends, or in the directory that follows the command, absolute or relative to `AI_CWD`, which the topic keeps. The tasks of the topic stay, and its grants end |
+| `/fork [directory]` | copies the session into a new topic with its grants and its sticker notes, in that directory or in the session's own, where the copy goes on with the work of the session at once |
 | `/btw <text>` | answers the text in a fork of the session, so the context of the session keeps nothing of that turn |
 | `/compact` | compacts the context at once |
 | `/usage` | shows the size of the context and the subscription's quota |
 | `/session` | prints the command that opens a fork of the session in the CLI, and the id of its agent when it has one |
 | `/agents` | lists each open session and each agent that has a task, a message or a reaction waiting for its turn, with buttons that stop an open session, which interrupts its turn, and wake an agent at once |
 | `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>`. In a guest message, `/name <id> @<bot>` makes the guest messages of the chat an agent, whose every turn allows what `!` allows below, also the turn of a visitor, as [docs/ai-guide.md](docs/ai-guide.md#agents-of-guest-messages) describes. In a channel, `/name <id>` gives the channel an id on each bot, or on one bot with `/name@<bot>` |
-| `/isolate` | toggles the isolation of the agent of the topic. An isolated agent reads only its own note on a sticker, without the notes of the other agents. The record keeps neither the command nor its answer, so the agent reads neither, and `/agents` marks an isolated agent. The context of a session keeps the notes that it has read until `/clear` |
 | `/join@<bot> <id>` | adds the agent with that id to the channel of the topic, a topic of a supergroup without a session or AI mode, or the supergroup itself without topics |
 | `/leave@<bot> <id>` | removes the agent from the channel of the topic, which stays a channel without members |
 | `/discuss` | toggles on each bot whether a message of an agent in the channel starts a turn of each other agent of that bot in it, and `/discuss@<bot>` toggles it on one bot |

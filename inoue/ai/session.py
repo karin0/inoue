@@ -87,7 +87,6 @@ from .agents import (
     guest,
     is_id,
     is_name,
-    isolated,
     listed,
     name_tool,
     place_of,
@@ -2752,7 +2751,6 @@ class Session:
                 return Stopping()
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
             s = Session(k)
-            db.set_ai_isolated(s._as_agent(), isolated(self._as_agent()))
             # A session without a transcript leaves nothing to copy.
             s._forked_from = self._id if self._transcribed() else self._forked_from
             wake: Fields = {'event': 'wake'}
@@ -2772,14 +2770,13 @@ class Session:
             if error is not None:
                 # `/clear` in the topic may have replaced the copy meanwhile. The
                 # topic keeps its agent as `/clear` to the directory of the chat
-                # leaves it, without the isolation that the fork copied, so the
-                # messages that wait for it keep their agent.
+                # leaves it, so the messages that wait for it keep their agent.
                 if sessions.get(k) is s:
                     del sessions[k]
                     db.clear_ai_session(*k, workdir(k[0]))
-                    db.set_ai_isolated(s._as_agent(), False)
                 return error
         db.copy_ai_grants(self._as_agent(), s._as_agent())
+        db.copy_ai_sticker_notes(self._as_agent(), s._as_agent())
         db.add_ai_chat(*k)
         return None
 
@@ -4038,17 +4035,6 @@ async def handle_name(rs: Responder, msg: Message):
     await rs.reply_cached(f'This agent is {agent_id(agent)}, with the name {agent_name(agent)}.')
 
 
-@command
-@unrecorded
-async def handle_isolate(rs: Responder, msg: Message):
-    '''Agent: Toggles whether the agent reads only its own sticker notes'''
-    if not alone((k := key(msg))[0]) and agent_of(*k) is None:
-        return await rs.reply_cached('This chat has no agent.')
-    on = db.toggle_ai_isolated(*k, workdir(k[0]))
-    log.info('ai: agent %s: isolated: %s', agent_of(*k), on)
-    await rs.reply_cached(f'This agent is {"" if on else "not "}isolated.')
-
-
 def _clock(t: float) -> str:
     return f'{datetime.fromtimestamp(t):%m-%d %H:%M}'
 
@@ -4138,8 +4124,6 @@ async def _listing() -> str:
             elif thread_id:
                 head += f' topic {_code(thread_id)}'
         facts = [state or 'closed']
-        if agent is not None and isolated(agent):
-            facts.append('isolated')
         if s is not None and agent is not None and reached(agent):
             facts.append(f'{s.left} turns left')
         tokens, fixed = context.get(k, (None, None))

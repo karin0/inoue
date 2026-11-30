@@ -22,7 +22,7 @@ in a topic of the private chat, needs the feature.
 | Turn about a reaction of `USER_ID` | yes | no | the bot gets no reaction of a guest chat, and a choice elsewhere |
 | `/rewind` and `/forget` | yes | no | they act on the `Message` table |
 | `/since` | no | yes | it bounds what a session reads from Telegram |
-| Schedule, name and agents tools, the `to` of the send tool, wakes, `/fork`, `/name` and `/isolate` | yes | no | choice |
+| Schedule, name and agents tools, the `to` of the send tool, wakes, `/fork` and `/name` | yes | no | choice |
 | Idle session | wakes for a turn each time, until `/agents` stops it | compacts a large context and closes | choice |
 
 ## Agents

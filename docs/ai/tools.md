@@ -117,8 +117,7 @@ its context, where n requests would cost n copies of that state.
 
 The `AiStickerPack` table keeps the packs that Claude saves for every chat, and
 `AiStickerNote` keeps the notes that Claude writes about a sticker. Each agent of
-the private chat writes only its own note on a sticker and reads the notes of
-every agent, so the agents share what a sticker shows while each note shows
-its author. Every other session writes the note of an unknown
-author. An isolated agent reads only its own note, as
-[agents.md](agents.md) describes.
+the private chat writes and reads only its own note on a sticker, since a note
+comes with its sticker in every prompt and tool result, where a shared note
+would reach the context of another agent without an act of either agent. The
+sessions of the other chats share the notes without an agent.

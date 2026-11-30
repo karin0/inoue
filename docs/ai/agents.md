@@ -12,7 +12,7 @@ refers to the agent by the `id` of the row of its session in `AiSession`, which
 the session keeps through `/clear`, and inoue shows the id that the agent has
 when Claude reads the record. A topic of the private chat has its agent once its
 session has a row,
-which its first message, `/name`, `/isolate` or `/clear` with a directory adds,
+which its first message, `/name` or `/clear` with a directory adds,
 and keeps it, since the row stays even when a fork into the topic fails.
 Telegram shows one name for the bot, so the name of an agent appears in what
 Claude reads, as the name of the bot in the turns of that agent and as the
@@ -227,21 +227,3 @@ the group cannot be told from it.
 
 A group takes no `/name`, since the inbox of an agent keeps the ids of the
 record, which the bot keeps only for the private chat and the channels.
-
-## Isolation
-
-`/isolate` toggles the isolation of the agent of its topic. Of what the agents
-write, only the notes on stickers reach the context of another agent without an
-act of either agent, since a note comes with its sticker in every prompt and
-tool result. An isolated agent therefore reads only its own note on a sticker,
-as a note without an author, while the other agents keep reading its notes. The
-record keeps neither `/isolate` nor its answer, since the agent would read them
-there. Be aware that a context keeps the notes that it read before the isolation
-until `/clear`.
-
-An isolated agent still knows of the other agents, since its system prompt
-describes them, the agents tool lists them and their texts reach it. The agents
-tool and the `to` of the send tool stay, since an agent without them could not
-answer a text of another agent, and its system prompt would describe the agents
-all the same. An agent that knows of no other agent would need a system prompt
-of its own.

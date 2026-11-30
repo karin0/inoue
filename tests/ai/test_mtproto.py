@@ -865,11 +865,7 @@ async def test_a_history_entry_shows_a_sticker_by_its_number_in_its_pack_with_it
     sticker = {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰'}
     assert [m['media'] for m in missed] == [
         sticker | {'sticker': 'cats_by_bot/0'},
-        sticker
-        | {
-            'sticker': 'cats_by_bot/1',
-            'notes': [{'agent': None, 'at': '2026-11-09 13:46 +0900', 'note': 'a cat'}],
-        },
+        sticker | {'sticker': 'cats_by_bot/1', 'at': '2026-11-09 13:46 +0900', 'note': 'a cat'},
     ]
     (call,) = cast('MagicMock', reader.client).call_args_list
     assert call.args[0].stickerset == CATS

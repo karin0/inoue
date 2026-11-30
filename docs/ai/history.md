@@ -78,7 +78,7 @@ of the first turn. A `/btw` and its answers are messages that `/forget` takes,
 since the context of the session keeps nothing of that turn. Both work in the
 private chat alone.
 
-The record keeps nothing of either command or of `/isolate`, so that the agent
+The record keeps nothing of either command, so that the agent
 reads there nothing of what `USER_ID` did to its session. `unrecorded` of
 `inoue/ai/history.py` removes the command when its handler starts, and keeps
 out of the record each message that the task of the handler sends or edits

@@ -97,12 +97,6 @@ def agent_name(agent: AgentKey | None) -> str:
     return (agent is not None and given_name(agent)) or bot.bot.first_name
 
 
-def isolated(agent: AgentKey) -> bool:
-    '''Whether `/isolate` isolated the agent, which reads then only what it
-    wrote itself of what the agents share.'''
-    return db.ai_isolated(agent)
-
-
 def agent_with_id(id: str) -> AgentKey | None:
     '''The agent with the agent id `id` that the texts of other agents
     reach.'''
