@@ -257,7 +257,9 @@ for `/rg`, `gifski` for animated stickers, `bash` for `/run`, `sh` for the
 `system` and `communicate` builtins, a `run.sh` in `UPDATE_CWD` for
 `/update`, `claude` and `systemd-run` with a running systemd user instance
 for Claude, and the headless Chromium of Playwright with a color emoji font
-for the screenshots of widgets. A command of `/run` or `/update` that prints a line
+for the screenshots of widgets. yt-dlp runs `deno` to extract YouTube, and
+without it a download from YouTube may miss some formats. A command of `/run`
+or `/update` that prints a line
 `INOUE_SEND_FILE=<path>` has the bot send that file.
 
 ## Running
