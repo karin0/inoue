@@ -5053,8 +5053,7 @@ async def test_isolate_toggles_the_isolation_of_its_agent_and_leaves_the_record(
     assert not db.ai_isolated(agent_at(3))
     assert recorded(3) == [1]
     await handle_ai(*owner_chat('a', 3), 'a')
-    kept = 'This agent is isolated. Its context keeps the notes that it has read until /clear.'
-    assert await isolate(4) == kept
+    assert await isolate(4) == 'This agent is isolated.'
     # `/clear` leaves the agent isolated.
     rs, msg = owner_chat('/clear', 3)
     await handle_clear(rs, msg, '')

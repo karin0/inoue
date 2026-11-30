@@ -4055,10 +4055,7 @@ async def handle_isolate(rs: Responder, msg: Message):
         return await rs.reply_cached('This chat has no agent.')
     on = db.toggle_ai_isolated(*k, workdir(k[0]))
     log.info('ai: agent %s: isolated: %s', agent_of(*k), on)
-    text = f'This agent is {"" if on else "not "}isolated.'
-    if on and (row := db.get_ai_session(*k)) is not None and row[0] is not None:
-        text += ' Its context keeps the notes that it has read until /clear.'
-    await rs.reply_cached(text)
+    await rs.reply_cached(f'This agent is {"" if on else "not "}isolated.')
 
 
 def _clock(t: float) -> str:
