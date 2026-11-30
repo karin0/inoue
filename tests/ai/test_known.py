@@ -256,7 +256,7 @@ def sticker(address: str, note: str | bool | None = None) -> dict[str, object]:
         case True:
             return media | {'note': True}
         case _:
-            return media | {'at': 'T', 'note': note}
+            return media | {'noted_at': 'T', 'note': note}
 
 
 @pytest.fixture
@@ -267,7 +267,7 @@ def noted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
         'title': 'Cats',
         'stickers': [
             {'number': 1, 'emoji': '🥰', 'note': True},
-            {'number': 2, 'emoji': '😭', 'at': 'T', 'note': 'crying'},
+            {'number': 2, 'emoji': '😭', 'noted_at': 'T', 'note': 'crying'},
             {'number': 3, 'emoji': None},
         ],
     }
@@ -295,7 +295,7 @@ def test_a_note_that_the_context_holds_last_at_its_sticker_appears_as_true(noted
     assert noted.trim({'message': message}) == {
         'message': message | {'media': sticker('cats/1', True)}
     }
-    entry = {'number': 2, 'emoji': '😭', 'at': 'T', 'note': 'crying'}
+    entry = {'number': 2, 'emoji': '😭', 'noted_at': 'T', 'note': 'crying'}
     assert noted.unnoted(entry, 'cats/2') == {'number': 2, 'emoji': '😭', 'note': True}
 
 

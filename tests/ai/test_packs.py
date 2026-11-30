@@ -227,13 +227,13 @@ async def test_a_note_finds_its_sticker_at_its_number_in_its_pack():
     assert text(await run(tool, {'note': 'crying hug', 'message_id': 1})) == 'Noted.'
     await run(tool, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
     assert json.loads(text(await run(tool, {'query': 'HUG'}))) == [
-        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'at': AT, 'note': 'Hugs'},
-        {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'at': AT, 'note': 'crying hug'},
+        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'noted_at': AT, 'note': 'Hugs'},
+        {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'noted_at': AT, 'note': 'crying hug'},
     ]
     # A note replaces the earlier note of its author on its sticker.
     await run(tool, {'note': 'sobbing', 'message_id': 1})
     assert json.loads(text(await run(tool, {'query': 'hug'}))) == [
-        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'at': AT, 'note': 'Hugs'}
+        {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'noted_at': AT, 'note': 'Hugs'}
     ]
 
 
@@ -259,15 +259,17 @@ async def test_each_session_writes_and_reads_only_the_notes_of_its_agent(telegra
         'stickers': [
             {'number': 0, 'emoji': '🥰', 'note': 'old'},
             {'number': 1, 'emoji': None},
-            {'number': 2, 'emoji': '😭', 'at': AT, 'note': 'weeping'},
+            {'number': 2, 'emoji': '😭', 'noted_at': AT, 'note': 'weeping'},
         ],
     }
     telegram.assert_not_called()
     assert not packs.GRID_DIR.exists()
-    assert placed(agent_at(5)) == {'sticker': 'cats_by_bot/2', 'at': AT, 'note': 'sobbing'}
-    assert placed(None) == {'sticker': 'cats_by_bot/2', 'at': AT, 'note': 'tears'}
+    assert placed(agent_at(5)) == {'sticker': 'cats_by_bot/2', 'noted_at': AT, 'note': 'sobbing'}
+    # The time follows the note, which it belongs to rather than to the sticker.
+    assert list(placed(agent_at(5))) == ['sticker', 'note', 'noted_at']
+    assert placed(None) == {'sticker': 'cats_by_bot/2', 'noted_at': AT, 'note': 'tears'}
     assert json.loads(text(await run(claw, {'query': 'i'}))) == [
-        {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'at': AT, 'note': 'sobbing'}
+        {'sticker': 'cats_by_bot/2', 'emoji': '😭', 'noted_at': AT, 'note': 'sobbing'}
     ]
     assert json.loads(text(await run(guest, {'query': 'o'}))) == []
 
@@ -287,13 +289,13 @@ async def test_a_sticker_alone_reads_its_note():
     assert json.loads(text(await run(tool, {'sticker': 'cats_by_bot/2'}))) == {
         'sticker': 'cats_by_bot/2',
         'emoji': '😭',
-        'at': AT,
+        'noted_at': AT,
         'note': 'crying',
     }
 
 
 async def test_a_pack_gives_the_notes_that_the_context_holds_as_true():
-    known = Known({}, {}, {}, None, notes={'cats_by_bot/0': {'at': AT, 'note': 'hug'}})
+    known = Known({}, {}, {}, None, notes={'cats_by_bot/0': {'noted_at': AT, 'note': 'hug'}})
     tool = stickers_tool(None, None, known)
     await run(tool, {'note': 'hug', 'sticker': 'cats_by_bot/0'})
     await run(tool, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
@@ -301,7 +303,7 @@ async def test_a_pack_gives_the_notes_that_the_context_holds_as_true():
     assert listing['stickers'] == [
         {'number': 0, 'emoji': '🥰', 'note': True},
         {'number': 1, 'emoji': None},
-        {'number': 2, 'emoji': '😭', 'at': AT, 'note': 'crying'},
+        {'number': 2, 'emoji': '😭', 'noted_at': AT, 'note': 'crying'},
     ]
 
 
@@ -319,13 +321,13 @@ async def test_a_note_of_a_sticker_that_left_its_pack_says_so(monkeypatch: pytes
     assert json.loads(text(await run(tool, {'query': 'hug'}))) == [
         {
             'pack': 'cats_by_bot',
-            'at': AT,
+            'noted_at': AT,
             'note': 'hug',
             'error': 'gone from its pack',
         },
         {
             'pack': 'dogs_by_bot',
-            'at': AT,
+            'noted_at': AT,
             'note': 'dog hug',
             'error': 'Stickerset_invalid',
         },

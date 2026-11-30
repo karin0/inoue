@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 _CONTEXT = ('chat', 'bot')
 # The fields of a note beside the `sticker` of a media or of an entry of the
 # stickers tool.
-_NOTE = ('at', 'note')
+_NOTE = ('note', 'noted_at')
 # The formatting that Claude means a text to have. Italics, lists, `__`, `==`
 # and a `$` pair without LaTeX stay out, since plain texts write the same
 # characters as factors, names, amounts and operators, and Telegram's parser

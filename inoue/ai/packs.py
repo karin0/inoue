@@ -76,10 +76,9 @@ async def fetch(names: Iterable[str]) -> dict[str, StickerSet | None]:
 
 
 def _note(at: int | None, text: str) -> Fields:
-    note: Fields = {}
+    note: Fields = {'note': text}
     if at is not None:
-        note['at'] = stamp(datetime.fromtimestamp(at))
-    note['note'] = text
+        note['noted_at'] = stamp(datetime.fromtimestamp(at))
     return note
 
 

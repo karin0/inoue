@@ -1079,7 +1079,7 @@ async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note(
         'mime': 'image/webp',
         'emoji': '🥰',
         'sticker': 'cats_by_bot/1',
-        'at': '2026-11-09 13:46 +0900',
+        'noted_at': '2026-11-09 13:46 +0900',
         'note': 'a cat',
     }
 
@@ -1096,7 +1096,7 @@ async def test_an_entry_shows_an_agent_only_its_own_note_on_a_sticker():
 
     assert await media() == sticker
     db.set_ai_sticker_note('s', 'cats_by_bot', agent_at(3), 1794199560, 'my cat')
-    assert await media() == {**sticker, 'at': '2026-11-09 13:46 +0900', 'note': 'my cat'}
+    assert await media() == {**sticker, 'noted_at': '2026-11-09 13:46 +0900', 'note': 'my cat'}
 
 
 @pytest.mark.parametrize(
