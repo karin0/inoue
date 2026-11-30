@@ -10,6 +10,7 @@ from inoue.ai import session as ai
 from inoue.ctx import use_context
 from inoue.db import db
 from inoue.env import USER_ID
+from inoue.gather import Gathering
 from inoue.handlers import SKIP_MARK, handle_msg
 from inoue.request import classify_link
 from inoue.sticker import StickerRequest
@@ -484,12 +485,17 @@ async def test_host_service_message_in_ai_mode_stays_out_of_claude(claude: Async
     assert rs.replies == []
 
 
+class _Joined(Gathering):
+    def __contains__(self, key: object) -> bool:
+        return True
+
+
 @pytest.mark.usefixtures('ai_mode')
 @pytest.mark.parametrize('joined', [False, True])
 async def test_a_group_message_joins_claude_without_a_mention_only_with_its_album(
     monkeypatch: pytest.MonkeyPatch, claude: AsyncMock, joined: bool
 ):
-    monkeypatch.setattr(ai, '_albums', {'album': []} if joined else {})
+    monkeypatch.setattr(ai, '_albums', _Joined() if joined else Gathering())
     rs = _private('')
     msg = rs.get_message()
     msg.chat.type = ChatType.SUPERGROUP

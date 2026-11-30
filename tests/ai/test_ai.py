@@ -59,6 +59,7 @@ from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
 from bot import MediaPayload, PhotoPayload, StickerPayload, disabled_button, env, tasks
+from inoue import gather
 from inoue.ai import channels, chat_tools, floor, packs, pages, remote, tool_socket
 from inoue.ai import notify as requests
 from inoue.ai import session as ai
@@ -990,7 +991,7 @@ class EveryMtproto(FakeMtproto):
 async def test_an_album_comes_to_one_turn_about_its_first_message(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
 ):
-    monkeypatch.setattr(ai, 'ALBUM_SECS', 0.05)
+    monkeypatch.setattr(gather, 'GATHER_SECS', 0.05)
     monkeypatch.setattr(ai, 'mtproto', mtproto := EveryMtproto())
     a = await ask_message('a')
     items = [guest(text) for text in ('look', '', '')]

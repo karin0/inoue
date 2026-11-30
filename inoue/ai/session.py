@@ -67,6 +67,7 @@ from bot import (
 from inoue.ctx import without_responder
 from inoue.db import db
 from inoue.env import AI_ENV, MAX_TEXT_LENGTH, USER_ID
+from inoue.gather import Gathering
 from inoue.log import log
 from inoue.text import pre_block, tilde, visible
 
@@ -232,9 +233,6 @@ _MARKS = (_QUOTE_HEAD, MARKDOWN)
 # A text that stays out of the chat, since Claude Code asks a turn that ends
 # without a text for one.
 SILENT = '[[silent]]'
-# Telegram sends each message of an album as its own update, so a turn answers
-# an album once this time passes without another of its messages.
-ALBUM_SECS = 1
 # Telegram keeps about this many bytes of the markdown of a rich message.
 RICH_BYTES = 35000
 # The reaction to a message that the turn running at its arrival did not take.
@@ -1922,7 +1920,7 @@ class Session:
         shows Claude on its own.'''
         owed = {id for e in _pushed.get(self._key, ()) for id in e.shown}
         # An album that `_gathered` waits for lands in the inbox only then.
-        owed.update(id for items in _albums.values() for _, m, _ in items if (id := ref(m)))
+        owed.update(id for m in _albums.messages() if (id := ref(m)))
         owed.update(self._inbox.owed())
         return frozenset(owed)
 
@@ -3636,9 +3634,7 @@ def _session(msg: Message, *, create: bool) -> Session | None:
     return _load(k)
 
 
-type Album = list[tuple[Responder, Message, str]]
-
-_albums: dict[str, Album] = {}
+_albums = Gathering()
 
 
 def joins_album(msg: Message) -> bool:
@@ -3655,13 +3651,9 @@ async def _gathered(
     of an album other than the last to arrive gets None.'''
     if (group := msg.media_group_id) is None:
         return rs, msg, text, []
-    items = _albums.setdefault(group, [])
-    items.append((rs, msg, text))
-    await asyncio.sleep(ALBUM_SECS)
-    if items[-1][1] is not msg:
+    if (arrivals := await _albums.add(group, rs, msg, text)) is None:
         return None
-    del _albums[group]
-    (rs, msg, text), *rest = sorted(items, key=lambda i: i[1].message_id)
+    (rs, msg, text), *rest = arrivals
     return rs, msg, text, [m for _, m, _ in rest]
 
 
