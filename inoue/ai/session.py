@@ -51,6 +51,7 @@ from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telethon.errors import RPCError
 
 from bot import (
+    RICH_BYTES,
     EditHandle,
     MediaPayload,
     MessageArg,
@@ -233,8 +234,6 @@ _MARKS = (_QUOTE_HEAD, MARKDOWN)
 # A text that stays out of the chat, since Claude Code asks a turn that ends
 # without a text for one.
 SILENT = '[[silent]]'
-# Telegram keeps about this many bytes of the markdown of a rich message.
-RICH_BYTES = 35000
 # The reaction to a message that the turn running at its arrival did not take.
 UNJOINED = ReactionEmoji.ALIEN_MONSTER
 

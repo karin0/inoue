@@ -24,7 +24,7 @@ from render_core import Value
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from bot import MediaPayload
+    from bot import MediaPayload, RichBlocks
     from inoue.render_ctx import MessageSpec, UpdateCallback
 
 type Sent = tuple[str | None, str | None, Any]
@@ -117,6 +117,7 @@ class FakeResponder(Responder):
         its media in `output`, and answers each one with `handle`, a handle on the
         message this responder wraps. A reply takes media while `takes` holds, and
     records each rich message in `rich`, which is None when replies cannot be rich,
+    each rich message of blocks in `blocks`, which is None when replies cannot take blocks,
     and each widget in `widgets` as its html, its data and whether it allows
     queries, which is None when replies cannot be widgets.'''
 
@@ -128,6 +129,7 @@ class FakeResponder(Responder):
         'handle',
         'takes',
         'rich',
+        'blocks',
         'dice',
         'widgets',
     )
@@ -140,6 +142,7 @@ class FakeResponder(Responder):
         msg.message_id = next(_message_ids) if message_id is None else message_id
         msg.message_thread_id = None
         msg.text = text
+        msg.edit_date = None
         msg.reply_to_message = None
         msg.forum_topic_created = None
         msg.sender_chat = None
@@ -151,6 +154,7 @@ class FakeResponder(Responder):
         self.handle = FakeEditHandle(self.get_message_key(), self)
         self.takes = True
         self.rich: list[str] | None = []
+        self.blocks: list[RichBlocks] | None = []
         self.dice: list[str] | None = []
         self.widgets: list[tuple[str, str | None, str | None, bool]] | None = None
 
@@ -183,6 +187,15 @@ class FakeResponder(Responder):
         self.rich.append(text)
         self.quotes.append(quote)
         self.handle.rich.append((text, html))
+        return self.handle
+
+    def takes_rich_blocks(self) -> bool:
+        return self.blocks is not None
+
+    async def reply_rich_blocks(self, blocks: RichBlocks, *, quote=None) -> FakeEditHandle:
+        assert self.blocks is not None
+        self.blocks.append(blocks)
+        self.quotes.append(quote)
         return self.handle
 
     def takes_dice(self) -> bool:

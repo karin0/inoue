@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
     from telegram.constants import ChatAction
 
+    from .rich import RichBlocks
+
 
 class BotEditHandle[R: Message | bool](EditHandle):
     '''The Bot API returns the edited `Message` for a chat message and `True` for
@@ -339,13 +341,26 @@ class MessageResponder(Responder):
     def takes_rich(self) -> bool:
         return True
 
-    async def reply_rich(
+    def reply_rich(
         self, text: str, *, html: bool = False, quote: int | None = None
+    ) -> Awaitable[MessageEditHandle]:
+        return self._send_rich(text, html, quote)
+
+    def takes_rich_blocks(self) -> bool:
+        return True
+
+    def reply_rich_blocks(
+        self, blocks: RichBlocks, *, quote: int | None = None
+    ) -> Awaitable[MessageEditHandle]:
+        return self._send_rich(blocks, False, quote)
+
+    async def _send_rich(
+        self, content: str | RichBlocks, html: bool, quote: int | None
     ) -> MessageEditHandle:
         m = self.msg
         sent = await send_rich(
             m.chat_id,
-            text,
+            content,
             html=html,
             message_thread_id=m.message_thread_id if m.is_topic_message else None,
             reply_to=m.message_id if quote is None else quote,

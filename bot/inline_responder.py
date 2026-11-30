@@ -23,11 +23,13 @@ from .payload import (
     payload_has_input,
 )
 from .responder import EditHandle, ReplyMarkup, Responder
-from .rich import edit_rich, rich_content
+from .rich import edit_rich, rich_content, rich_text
 from .text import escape, html_escape, rich_escape, shorten, truncate_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
+
+    from .rich import RichBlocks
 
 
 # The mode of a fragment that is the markdown of a rich message, and of the
@@ -59,6 +61,7 @@ class InlineResponder(Responder):
         '_disable_web_page_preview',
         '_cached_idx',
         '_media',
+        '_blocks',
         '_emitter',
     )
 
@@ -70,6 +73,7 @@ class InlineResponder(Responder):
         self._disable_web_page_preview: bool | None = None
         self._cached_idx: int | None = None
         self._media: MediaPayload | None = None
+        self._blocks: RichBlocks | None = None
         if isinstance(source, str):
             self._msg = None
             self._emitter: Emitter = InlineEmitter(source)
@@ -186,6 +190,8 @@ class InlineResponder(Responder):
         return any(m == RICH for _, m in self._fragments)
 
     def _check(self, text: str | None, parse_mode: str | None, media: MediaPayload | None):
+        if self._blocks is not None:
+            raise TypeError(f'A rich message of blocks takes nothing more: {self}')
         if self._is_rich() and (media is not None or text and parse_mode is not None):
             raise TypeError(f'A rich message takes neither a media nor a parse mode: {self}')
         # Telegram takes the text of such an edit, and the chat shows the sticker alone.
@@ -193,7 +199,46 @@ class InlineResponder(Responder):
             raise TypeError(f'A sticker takes no text: {self}')
 
     def takes_rich(self) -> bool:
-        return self._media is None and all(m in (None, RICH) for _, m in self._fragments)
+        return (
+            self._media is None
+            and self._blocks is None
+            and all(m in (None, RICH) for _, m in self._fragments)
+        )
+
+    def takes_rich_blocks(self) -> bool:
+        # The message is the blocks alone, which a deferred answer would lose
+        # the handle of.
+        return (
+            not self._fragments
+            and self._media is None
+            and self._blocks is None
+            and not (isinstance(em := self._emitter, GuestEmitter) and em._deferred)
+        )
+
+    async def reply_rich_blocks(
+        self, blocks: RichBlocks, *, quote: int | None = None
+    ) -> InlineMessageEditHandle:
+        if quote is not None:
+            log.debug('InlineResponder: ignored quote: %d', quote)
+        if not self.takes_rich_blocks():
+            raise TypeError(f'Cannot reply with rich blocks: {self}')
+        self._blocks = blocks
+        try:
+            await self.emit()
+        except TelegramError:
+            self._blocks = None
+            raise
+        # An answer that is not deferred leaves an inline message to edit.
+        if not isinstance(em := self._emitter, InlineEmitter):
+            raise TypeError(f'No inline message after the answer: {self}')
+        return em.as_edit_handle()
+
+    def _rich(self) -> str | RichBlocks | None:
+        '''The content of the message when it is a rich message.'''
+        if self._blocks is not None:
+            return self._blocks
+        text, parse_mode = self._collapse()
+        return text if parse_mode == RICH else None
 
     async def reply_rich(
         self, text: str, *, html: bool = False, quote: int | None = None
@@ -209,7 +254,7 @@ class InlineResponder(Responder):
         return _collapse_fragments(self._fragments, self._media is None)
 
     async def emit(self, *, allow_not_modified: bool = False) -> bool:
-        if not self._fragments and self._media is None:
+        if not self._fragments and self._media is None and self._blocks is None:
             log.info('InlineResponder: nothing to emit')
             return True
 
@@ -308,10 +353,10 @@ class InlineEmitter(Emitter):
         mid = self._inline_message_id
         log.info('InlineEmitter: editing inline message: %s', mid)
         handle = InlineMessageEditHandle(mid)
-        text, parse_mode = rs._collapse()
-        if parse_mode == RICH:
-            await edit_rich(None, None, mid, text, html=False, reply_markup=rs._reply_markup)
+        if (rich := rs._rich()) is not None:
+            await edit_rich(None, None, mid, rich, html=False, reply_markup=rs._reply_markup)
             return True
+        text, parse_mode = rs._collapse()
         if (media := rs._media) is not None and not payload_has_input(media):
             # The first answer to a guest message carried this media, which no
             # edit can carry again.
@@ -357,18 +402,19 @@ class GuestEmitter(Emitter):
         if (media := rs._media) is not None and (media := await media.as_cached()) is not None:
             result = media.as_inline_result(text or None, parse_mode, rs._reply_markup)
         else:
+            rich = rs._rich()
             content: InputMessageContent = (
-                rich_content(text)
-                if parse_mode == RICH
-                else InputTextMessageContent(
+                InputTextMessageContent(
                     text,
                     parse_mode=parse_mode,
                     disable_web_page_preview=rs._disable_web_page_preview,
                 )
+                if rich is None
+                else rich_content(rich)
             )
             result = InlineQueryResultArticle(
                 id='noop',
-                title=shorten(text) or 'Text',
+                title=shorten(text if rich is None else rich_text(rich)) or 'Text',
                 input_message_content=content,
                 reply_markup=rs._reply_markup,
             )

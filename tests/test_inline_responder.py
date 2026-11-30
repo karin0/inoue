@@ -214,6 +214,33 @@ async def test_a_rich_reply_answers_a_guest_message_with_a_rich_result(answer: A
     assert result['input_message_content'] == {'rich_message': {'markdown': '# a'}}
 
 
+QUOTE = ({'type': 'expandable_blockquote', 'blocks': [{'type': 'paragraph', 'text': 'a'}]},)
+
+
+async def test_rich_blocks_answer_a_guest_message_and_take_nothing_more(
+    answer: AsyncMock, edit_rich: AsyncMock
+):
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    assert rs.takes_rich_blocks()
+    handle = await rs.reply_rich_blocks(QUOTE)
+    assert handle.get_message_key() == 'inline'
+    result = answer.call_args.args[1].to_dict()
+    assert result['input_message_content'] == {'rich_message': {'blocks': QUOTE}}
+    assert result['title'] == 'a'
+    assert not rs.takes_rich()
+    assert not rs.takes_rich_blocks()
+    with pytest.raises(TypeError, match='blocks'):
+        await rs.reply('b')
+
+    # Blocks replace an inline message whole, and follow no other reply.
+    rs = InlineResponder('inline')
+    await rs.reply_rich_blocks(QUOTE)
+    edit_rich.assert_awaited_once_with(None, None, 'inline', QUOTE, html=False, reply_markup=None)
+    rs = InlineResponder(MagicMock(guest_query_id='guest'))
+    await rs.reply('…')
+    assert not rs.takes_rich_blocks()
+
+
 async def test_a_rich_message_and_a_media_exclude_each_other(
     monkeypatch: pytest.MonkeyPatch, answer: AsyncMock, edit_rich: AsyncMock
 ):

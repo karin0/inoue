@@ -39,6 +39,7 @@ from .db import db
 from .env import CHAN_ID, GROUP_ID, USER_ID
 from .inoue import render_receipt
 from .log import log
+from .md import take as take_md
 from .merge import check_merge
 from .render import handle_render_doc, handle_render_group, handle_render_inline_query
 from .request import QUIET, classify, classify_link, remarks_on_media
@@ -92,6 +93,11 @@ async def handle_msg(rs: Responder, direct: bool = True):
         and origin.chat.id == CHAN_ID
     ):
         return await handle_render_group(rs, msg, origin.message_id)
+
+    # A part of a long text that a client cut goes to /md, even when it reads
+    # as a command.
+    if (coro := take_md(rs, msg)) is not None:
+        return await coro
 
     # Reroute if the text starts with a command.
     # This allows commands to be sent as any styled text (pre/quote), rather than

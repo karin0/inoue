@@ -73,6 +73,7 @@ async def test_a_rich_reply_quotes_the_wrapped_message_in_its_topic(
         {
             'chat_id': 1,
             'message_thread_id': thread,
+            'disable_notification': None,
             'rich_message': {'markdown': '# a'},
             'reply_parameters': ReplyParameters(10, allow_sending_without_reply=True),
         },
@@ -116,6 +117,18 @@ def test_only_an_uncaptured_reply_in_a_private_chat_takes_a_widget():
         assert not rs.takes_widget()
     m.chat.type = ChatType.SUPERGROUP
     assert not rs.takes_widget()
+
+
+async def test_a_rich_reply_takes_blocks(monkeypatch: pytest.MonkeyPatch):
+    sent = MagicMock(spec=Message, chat_id=1, message_id=11)
+    request = AsyncMock(return_value=sent)
+    monkeypatch.setattr(rich.bot, 'do_api_request', request)
+    rs = MessageResponder(message())
+    assert rs.takes_rich_blocks()
+    handle = await rs.reply_rich_blocks([{'type': 'paragraph', 'text': 'a'}])
+    assert handle.get_message() is sent
+    [call] = request.await_args_list
+    assert call.args[1]['rich_message'] == {'blocks': [{'type': 'paragraph', 'text': 'a'}]}
 
 
 async def test_a_rich_reply_and_its_edit_take_html(monkeypatch: pytest.MonkeyPatch):

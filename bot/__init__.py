@@ -27,7 +27,7 @@ from .payload import (
 from .progress import Progress
 from .request import RICH_SOURCES
 from .responder import EditHandle, Responder
-from .rich import rich_text, send_rich
+from .rich import RICH_BYTES, RichBlocks, rich_text, send_rich, sent_blocks
 from .tasks import create_task
 from .text import escape, html_escape, shorten, truncate_text
 from .widget import answer_widget_query, edit_widget_data, effective_sender, send_widget
@@ -44,6 +44,9 @@ __all__ = [
     'Responder',
     'Progress',
     'send_rich',
+    'sent_blocks',
+    'RichBlocks',
+    'RICH_BYTES',
     'rich_text',
     'RICH_SOURCES',
     'send_widget',

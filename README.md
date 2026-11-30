@@ -101,7 +101,7 @@ marks.
 | `/rg`, `/rg0`, `/rg2`, `/rg4` | search the files of the directory `RG_CWD` with that suffix, where `/rg` equals `/rg4` | |
 | `/run`, `/update` | run a shell command, and the update script of `UPDATE_CWD`, on the host | |
 | `/fetch` | sends a file of the host | |
-| `/md` | sends the text after the command as a rich message of markdown | yes |
+| `/md` | sends the text after the command as a rich message of markdown, joined with the parts that a client cuts a long text into, and folds a text longer than a phone screen into a quotation that opens on a tap | yes |
 | `/sort` | sorts a list of numbers | yes |
 | `/greet` | shows a greeting and the statistics of the database | |
 | `/whoami` | shows the Telegram user of the sender | yes |
@@ -222,12 +222,12 @@ reaches inoue some other way than its starting environment.
 | `USER_ID` | the one user this bot serves |
 | `CHAN_ID` | channel where documents are authored and saved |
 | `GROUP_ID` | group that receives the channel's automatic forwards and the quiet notifications |
-| `MEDIA_STAGING_CHAT_ID` | chat where media is uploaded to obtain a file id |
+| `MEDIA_STAGING_CHAT_ID` | chat where media is uploaded to obtain a file id, and where `/md` sends a long text to obtain the blocks that it folds |
 
 | Optional | |
 | --- | --- |
 | `DB_FILE` | SQLite path, `<me>.db` in the working directory by default |
-| `LOG_THREAD_ID`, `MEDIA_STAGING_MESSAGE_THREAD_ID` | forum topic ids for the notifications sent to `USER_ID` and for media staging |
+| `LOG_THREAD_ID`, `MEDIA_STAGING_MESSAGE_THREAD_ID` | forum topic ids for the notifications sent to `USER_ID` and for the staging chat |
 | `VISITOR_USER_IDS`, `IGNORE_CHAT_IDS` | comma-separated id lists of visitors and of chats to ignore |
 | `REMOTE_AGENT_BOTS` | comma-separated usernames of the bots whose agents exchange texts with the agents of this one and share its channels. Every bot must list the same bots besides itself, since the bot with the smallest id among them lets the members of every bot answer in a channel one at a time |
 | `REMOTE_AGENT_KEY` | the secret that these bots share with this one to sign those texts, required with `REMOTE_AGENT_BOTS` |

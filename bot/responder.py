@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
     from .message_responder import InlineMessageEditHandle, MessageEditHandle
     from .payload import MediaPayload, MediaPayloadWithInput
+    from .rich import RichBlocks
 
 type ReplyMarkup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
@@ -122,6 +123,17 @@ class Responder(Protocol):
         `html` holds, where `quote` is as in `reply`. Only a responder that
         `takes_rich` does.'''
         raise TypeError(f'Cannot reply with a rich message: {self}')
+
+    def takes_rich_blocks(self) -> bool:
+        '''Whether a reply can be a rich message of blocks.'''
+        return False
+
+    def reply_rich_blocks(
+        self, blocks: RichBlocks, *, quote: int | None = None
+    ) -> Awaitable[EditHandle]:
+        '''Replies with a rich message of `blocks`, where `quote` is as in
+        `reply`. Only a responder that `takes_rich_blocks` does.'''
+        raise TypeError(f'Cannot reply with rich blocks: {self}')
 
     def takes_dice(self) -> bool:
         '''Whether a reply can be a dice.'''

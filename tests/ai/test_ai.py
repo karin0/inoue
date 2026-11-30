@@ -1585,6 +1585,7 @@ async def test_a_rich_message_of_a_turn_without_a_message_goes_to_its_topic(
         {
             'chat_id': CHAT_ID,
             'message_thread_id': 5,
+            'disable_notification': None,
             'rich_message': {'markdown': '# a'},
             'reply_parameters': None,
         },

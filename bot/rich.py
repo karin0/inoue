@@ -1,9 +1,18 @@
 import warnings
 
+from typing import TYPE_CHECKING
+
 from telegram import InlineKeyboardMarkup, InputMessageContent, Message, ReplyParameters
 from telegram.warnings import PTBUserWarning
 
 from .app import bot
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+# Telegram keeps about this many bytes of the markdown of a rich message, and
+# drops the rest without an error.
+RICH_BYTES = 35000
 
 _TEXTS = ('summary', 'text', 'expression', 'alternative_text', 'button', 'credit', 'caption')
 _BLOCKS = ('blocks', 'items', 'buttons')
@@ -15,7 +24,7 @@ def rich_text(rich: object) -> str:
     match rich:
         case str():
             return rich
-        case list():
+        case list() | tuple():
             return ''.join(map(rich_text, rich))
         case dict():
             text = ''.join(rich_text(rich[k]) for k in _TEXTS if k in rich)
@@ -26,34 +35,48 @@ def rich_text(rich: object) -> str:
             return ''
 
 
-def _body(text: str, html: bool) -> dict[str, str]:
-    return {'html' if html else 'markdown': text}
+# The blocks of a rich message, as the Bot API takes and returns them.
+type RichBlocks = Sequence[Mapping[str, object]]
 
 
-def rich_content(text: str) -> InputMessageContent:
-    '''The content of an inline result that is a rich message of the markdown
-    `text`.'''
+def _body(content: str | RichBlocks, html: bool) -> dict[str, object]:
+    if isinstance(content, str):
+        return {'html' if html else 'markdown': content}
+    return {'blocks': content}
+
+
+def sent_blocks(message: Message) -> RichBlocks:
+    '''The blocks of `message`, a rich message that the bot sent.'''
+    # python-telegram-bot lacks `rich_message` of Bot API 10.1.
+    return message.api_kwargs['rich_message']['blocks']
+
+
+def rich_content(content: str | RichBlocks) -> InputMessageContent:
+    '''The content of an inline result that is a rich message of `content`,
+    which is markdown or blocks.'''
     # python-telegram-bot lacks `InputRichMessageContent` of Bot API 10.1.
-    return InputMessageContent(api_kwargs={'rich_message': _body(text, html=False)})
+    return InputMessageContent(api_kwargs={'rich_message': _body(content, html=False)})
 
 
 async def send_rich(
     chat_id: int,
-    text: str,
+    content: str | RichBlocks,
     *,
     html: bool = False,
     message_thread_id: int | None,
     reply_to: int | None,
+    disable_notification: bool | None = None,
 ) -> Message:
-    '''Sends a rich message of `text`, which is markdown, or HTML when `html`
-    holds, in reply to the message `reply_to`.'''
+    '''Sends a rich message of `content`, which is markdown, or HTML when `html`
+    holds, or blocks, in reply to the message `reply_to`.'''
     # python-telegram-bot lacks `sendRichMessage` of Bot API 10.1.
     return await bot.do_api_request(
         'sendRichMessage',
         {
             'chat_id': chat_id,
             'message_thread_id': message_thread_id,
-            'rich_message': _body(text, html),
+            'disable_notification': disable_notification,
+            'rich_message': _body(content, html),
             'reply_parameters': None
             if reply_to is None
             else ReplyParameters(reply_to, allow_sending_without_reply=True),
@@ -71,13 +94,14 @@ async def edit_rich(
     chat_id: int | None,
     message_id: int | None,
     inline_message_id: str | None,
-    text: str,
+    content: str | RichBlocks,
     *,
     html: bool,
     reply_markup: InlineKeyboardMarkup | None = None,
 ):
-    '''Replaces the content of a message with a rich message of `text`, and its
-    buttons with those of `reply_markup`.'''
+    '''Replaces the content of a message with a rich message of `content`,
+    which is markdown, or HTML when `html` holds, or blocks, and its buttons
+    with those of `reply_markup`.'''
     # python-telegram-bot lacks `rich_message` of Bot API 10.1.
     await bot.do_api_request(
         'editMessageText',
@@ -85,7 +109,7 @@ async def edit_rich(
             'chat_id': chat_id,
             'message_id': message_id,
             'inline_message_id': inline_message_id,
-            'rich_message': _body(text, html),
+            'rich_message': _body(content, html),
             'reply_markup': reply_markup,
         },
     )
