@@ -59,8 +59,10 @@ without learning the ids of its messages, so the next prompt lists them in
 
 A message that the session's context already holds appears again as only its
 id, while a message whose text, media or widget has changed since appears in full.
-A prompt likewise leaves out its chat, the bot and the sender of its message
-while they equal the latest ones that the context holds. inoue finds what the
+A prompt likewise leaves out its chat, the bot and the sender `USER_ID` of its
+message while they equal the latest ones that the context holds. Every other
+sender appears in each prompt, so the `role` of a visitor stays in front of
+Claude in every turn about a message of the visitor. inoue finds what the
 context holds in every turn by reading the session's transcript through claude-agent-sdk, since
 the CLI decides what a compaction keeps. The `AiAnswer` table records each
 message that an answer went out as with the id that the API gave the message of

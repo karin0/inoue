@@ -218,11 +218,14 @@ class Known:
         return cls(answers, messages, context, sender, recent)
 
     def trim(self, prompt: Fields) -> Fields:
-        '''`prompt` without the `chat`, `bot` and sender that the context holds.'''
+        '''`prompt` without the `chat`, `bot` and sender that the context holds,
+        where only the sender `USER_ID` is left out, so that every other sender,
+        such as a visitor, shows its `role` in each prompt.'''
         fields = {k: v for k, v in prompt.items() if k not in self.context or self.context[k] != v}
         message = cast('Fields', prompt['message'])
         # A message that the record lost has no sender.
-        if 'from' in message and message['from'] == self.sender:
+        sender = message.get('from')
+        if isinstance(sender, dict) and sender == self.sender and sender.get('role') == 'owner':
             fields['message'] = {k: v for k, v in message.items() if k != 'from'}
         return fields
 

@@ -280,6 +280,12 @@ def test_a_prompt_leaves_out_the_chat_bot_and_sender_that_the_context_holds(cont
     }
 
 
+def test_a_prompt_gives_every_sender_but_the_owner_again(context: Known):
+    known = context.seen({'message': {'id': 22, 'from': ALICE, 'text': 'z'}})
+    message = {'id': 23, 'from': ALICE, 'text': 'w'}
+    assert known.trim({'message': message}) == {'message': message}
+
+
 def test_a_prompt_gives_the_chat_bot_and_sender_that_changed(context: Known):
     renamed = {**ME, 'name': 'Renamed'}
     message = {'id': 22, 'from': ALICE, 'text': 'z'}
