@@ -89,24 +89,6 @@ def test_audio_prefers_streams_that_fit():
     assert _select(True, formats) == ['a_small']
 
 
-@pytest.mark.parametrize(
-    ('word', 'url'),
-    [
-        ('dQw4w9WgXcQ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
-        ('av12345', 'https://www.bilibili.com/video/av12345'),
-        ('AV12345', 'https://www.bilibili.com/video/av12345'),
-        ('BV1GJ411x7h7', 'https://www.bilibili.com/video/BV1GJ411x7h7'),
-        ('bv1GJ411x7h7', 'https://www.bilibili.com/video/BV1GJ411x7h7'),
-        ('information', None),
-        ('PROGRAMMING', None),
-        ('av1', None),
-        ('av1234', None),
-    ],
-)
-def test_a_bare_id_is_told_apart_from_a_word(word: str, url: str | None):
-    assert ytdlp.restore_url(word) == url
-
-
 def test_a_download_of_the_bot_ends_once_the_bot_stops(monkeypatch: pytest.MonkeyPatch):
     stops = []
 

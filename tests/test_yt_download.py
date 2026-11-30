@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -35,7 +36,37 @@ def test_the_command_tells_its_usage_from_another_directory_without_the_bot(tmp_
         timeout=60,
     )
     assert run.returncode == 0, run.stderr
-    assert run.stdout.startswith('usage: python -m inoue.yt_download [-h] url\n')
+    assert run.stdout.startswith('usage: python -m inoue.yt_download [-h] text [text ...]\n')
+
+
+@pytest.mark.parametrize(
+    ('args', 'url'),
+    [
+        (['BV1GJ411x7h7'], 'https://www.bilibili.com/video/BV1GJ411x7h7'),
+        (
+            ['see', 'www.bilibili.com/video/BV1GJ411x7h7?spm_id_from=333.1007'],
+            'https://www.bilibili.com/video/BV1GJ411x7h7',
+        ),
+    ],
+)
+def test_the_command_downloads_the_link_that_yt_finds(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], url: str
+):
+    downloads: list[str] = []
+    monkeypatch.setattr(
+        yt_download, 'create_ytdlp', lambda _: SimpleNamespace(download=downloads.extend)
+    )
+    monkeypatch.setattr(sys, 'argv', ['yt_download', *args])
+    yt_download.main()
+    assert downloads == [url]
+
+
+def test_the_command_refuses_a_text_without_a_link(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(yt_download, 'create_ytdlp', lambda _: pytest.fail('downloaded'))
+    monkeypatch.setattr(sys, 'argv', ['yt_download', 'nothing', 'here'])
+    with pytest.raises(SystemExit) as exited:
+        yt_download.main()
+    assert exited.value.code == 2
 
 
 def test_the_options_of_a_caller_override_the_shared_ones():

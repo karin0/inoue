@@ -10,6 +10,8 @@ import time
 
 from typing import TYPE_CHECKING, Any, cast
 
+from .links import extract_url
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
@@ -176,9 +178,10 @@ def main() -> None:
         description='Download a video at its best quality into the working directory.',
         epilog='YT_DLP_COOKIE_FILE and BILIBILI_CDN_HOST in the environment work as for /yt.',
     )
-    parser.add_argument('url', help='the link of the video')
-    url = parser.parse_args().url
-    create_ytdlp({'quiet': False, 'noprogress': False}).download([url])
+    parser.add_argument('text', nargs='+', help='a link or an ID of the video, as /yt takes')
+    if (parsed := extract_url(' '.join(parser.parse_args().text))) is None:
+        parser.error('no link or ID of a video in the text')
+    create_ytdlp({'quiet': False, 'noprogress': False}).download([parsed[0]])
 
 
 if __name__ == '__main__':

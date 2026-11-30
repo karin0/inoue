@@ -1,9 +1,10 @@
 from typing import TYPE_CHECKING
 
+from .links import extract_url
 from .sticker import STICKER_WORDS, StickerRequest, sticker_media
 from .voice import VoiceRequest, voice_media
 from .voice_args import VoiceArgs, parse_voice_args
-from .ytdlp import SILENT, VideoRequest, extract_url
+from .ytdlp import SILENT, VideoRequest
 
 if TYPE_CHECKING:
     from telegram import Message
