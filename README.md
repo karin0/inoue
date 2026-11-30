@@ -225,7 +225,7 @@ reaches inoue some other way than its starting environment.
 
 | Optional | |
 | --- | --- |
-| `DB_FILE` | SQLite path, `<me>.db` in the working directory by default |
+| `DB_FILE` | SQLite path, `<me>.db` in the working directory by default. inoue keeps it in the WAL mode, where the latest commits may still lie in `<path>-wal`, so back it up with `sqlite3 <path> '.backup <copy>'` rather than by copying the file |
 | `LOG_THREAD_ID`, `MEDIA_STAGING_MESSAGE_THREAD_ID` | forum topic ids for the notifications sent to `USER_ID` and for the staging chat |
 | `VISITOR_USER_IDS`, `IGNORE_CHAT_IDS` | comma-separated id lists of visitors and of chats to ignore |
 | `REMOTE_AGENT_BOTS` | comma-separated usernames of the bots whose agents exchange texts with the agents of this one and share its channels. Every bot must list the same bots besides itself, since the bot with the smallest id among them lets the members of every bot answer in a channel one at a time |

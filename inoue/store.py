@@ -23,7 +23,17 @@ class DataStore:
     __slots__ = ('conn',)
 
     def __init__(self):
-        self.conn = connect(DB_FILE, autocommit=False)
+        self.conn = connect(DB_FILE, autocommit=True)
+        # `autocommit=False` keeps a transaction open, which after a read would
+        # lock every other writer out of a database in the rollback journal
+        # mode, such as the sqlite3 shell that runs a migration. The mode stays
+        # in the file, and a connection can change it only outside a
+        # transaction.
+        self.conn.execute('PRAGMA journal_mode = WAL;')
+        # The default of a build of SQLite may be NORMAL, which can lose the
+        # latest commits to a power loss in the WAL mode.
+        self.conn.execute('PRAGMA synchronous = FULL;')
+        self.conn.autocommit = False
         atexit.register(self.conn.close)
         self.conn.create_function('rich_text', 1, _rich_text, deterministic=True)
 
