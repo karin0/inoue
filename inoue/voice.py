@@ -22,7 +22,7 @@ from .ctx import get_context
 from .ffmpeg import encode_voice
 from .log import log
 from .voice_args import VoiceArgs, parse_voice_args
-from .ytdlp import Output, extract_url, run_ytdlp
+from .ytdlp import Output, command_link, run_ytdlp
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -187,11 +187,11 @@ async def _convert(rs: Responder, req: VoiceRequest, *, finish: bool):
 async def handle_voice(rs: Responder, arg: MessageArg):
     '''Converts media or a link to a voice message'''
     source: Source | str | None = rs.extract(voice_media)
-    if source is None and (parsed := extract_url(arg)) is not None:
-        source, arg = parsed
+    if source is None and (link := command_link(rs)) is not None:
+        source, arg = link
     if source is None or (args := parse_voice_args(arg)) is None:
         return await rs.reply_cached(
-            r'Send or reply to a media message with `/voice [q]`, or use `/voice <url>`\.',
+            r'Send or reply to media or a link with `/voice [q]`, or use `/voice <url>`\.',
             'MarkdownV2',
         )
     await convert(rs, VoiceRequest(source, args))

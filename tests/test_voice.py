@@ -90,3 +90,23 @@ async def test_the_status_of_a_link_follows_the_download_and_then_the_encoding(
     assert isinstance(rs.output[2], VoicePayload)
     assert texts[0] == info + '\nPass 1'
     assert texts[-1] == info + '\nEncoded into 5 bytes at 32 kbps in 1 iters'
+
+
+@pytest.mark.parametrize(
+    ('text', 'replied'),
+    [
+        ('/voice nc', 'watch https://youtu.be/dQw4w9WgXcQ 1:00-'),
+        ('/voice https://youtu.be/dQw4w9WgXcQ nc', 'https://example.com'),
+    ],
+)
+async def test_voice_converts_the_link_of_its_argument_or_else_of_the_replied_message(
+    monkeypatch: pytest.MonkeyPatch, text: str, replied: str
+):
+    convert = AsyncMock()
+    monkeypatch.setattr(voice, 'convert', convert)
+    rs = FakeResponder(text)
+    rs.get_message().reply_to_message = FakeResponder(replied).get_message()
+    await voice.handle_voice(rs, rs.get_arg())
+    # The words of the replied message are free text, so only the command's own
+    # words set the parameters.
+    convert.assert_awaited_once_with(rs, VoiceRequest(REQUEST.source, VoiceArgs(speed=1.5)))

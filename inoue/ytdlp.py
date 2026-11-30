@@ -143,9 +143,13 @@ def extract_url(text: str) -> tuple[str, str] | None:
         return url, left.strip()
 
 
-def find_url(text: str) -> str | None:
-    if (r := extract_url(text)) is not None:
-        return r[0]
+def command_link(rs: Responder) -> tuple[str, str] | None:
+    '''The URL of the command's argument, or else of the replied message, with the
+    words of the command beside it, since a replied message is free text.'''
+    if (parsed := extract_url(rs.get_effective_arg())) is None:
+        return None
+    own = rs.get_arg()
+    return parsed[0], own if (parsed := extract_url(own)) is None else parsed[1]
 
 
 MAX_FILE_SIZE = min(UPLOAD_LIMIT, 100 << 20)
@@ -584,13 +588,10 @@ async def _handle_yt(
     audio_only: bool = False,
     video_note_to: Message | None = None,
 ):
-    arg = rs.get_effective_arg()
-    if not arg or (url := find_url(arg)) is None:
+    if (link := command_link(rs)) is None:
         await rs.reply_cached(f'Usage: {cmd} <url> [{SILENT}]')
         return
-    # The words of the command alone, since a replied message is free text.
-    own = rs.get_arg()
-    words = own if (parsed := extract_url(own)) is None else parsed[1]
+    url, words = link
     await download(
         rs,
         url,
