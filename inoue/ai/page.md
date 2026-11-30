@@ -17,8 +17,8 @@ by its anchor in a link such as `themeparams`:
   returns the same link and replaces the `on_request` of the page.
 - The bot reads the file each time the page opens, so an edit of the file shows
   at the next opening.
-- Only the owner can open a page. Anyone else who follows the link gets an
-  error.
+- Only the owner, or a visitor in your chat, can open a page. Anyone else who
+  follows the link gets an error.
 - The bot serves only the file of the page, so the page holds its styles,
   scripts and images inline or loads them from the network.
 - The bot writes the file with `document.write` into the document that Telegram
@@ -54,4 +54,4 @@ that the page sends like this:
   or gives `notify` a bad agent id, the response has the status 500. Without
   `on_request`, the response has the status 404.
 - The bot accepts the requests of a page for 3 hours after it opens. A later
-  request gets the status 401 until the owner opens the page again.
+  request gets the status 401 until the page opens again.

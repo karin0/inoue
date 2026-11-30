@@ -4,7 +4,7 @@ of agents, and the requests that agents send to the `on_request`.'''
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .agents import agent_id, agent_with_id
+from .agents import agent_id, agent_with_id, reached
 from .chat_tools import named
 from .remote import Remote, remote_of
 
@@ -56,11 +56,15 @@ _left: dict[int | str, int] = {}
 
 
 def texts(notify: object, owner: AgentKey) -> dict[Agent, str]:
-    '''The texts of the `notify` of an `on_request` by the agents whose turns
-    they start, where a string is for the agent `owner`.'''
+    '''The texts of the `notify` of an `on_request` of the agent `owner` by
+    the agents whose turns they start, where a string is for `owner`. An agent
+    that no `notify` reaches sends none either, since the people of its chat
+    would steer the turns of other agents through its pages.'''
     match notify:
         case None:
             return {}
+        case _ if not reached(owner):
+            raise ValueError(f'Notify of an agent of guest messages: {notify}')
         case str():
             return {owner: notify}
         case dict():

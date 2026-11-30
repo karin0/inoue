@@ -18,11 +18,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from bot import bot, create_task
 from inoue.db import db
-from inoue.env import USER_ID
+from inoue.env import USER_ID, VISITOR_USER_IDS
 from inoue.log import log
 from inoue.text import tilde
 
 from . import notify, shell
+from .agents import place_of
 from .chat_tools import AgentKey
 from .tool_socket import COMMAND, DOCS
 
@@ -124,9 +125,8 @@ def source(url: str, agent: AgentKey) -> Source | None:
 
 
 def opened(init_data: str) -> tuple[str, notify.Person]:
-    '''The `start_param` of `init_data`, which Telegram signed for `USER_ID` and
-    this bot at most `AUTH_SECS` ago, with `USER_ID` as the person who opened
-    the page.'''
+    '''The `start_param` of `init_data`, which Telegram signed for this bot at
+    most `AUTH_SECS` ago, and the person who opened the page.'''
     try:
         fields = dict(parse_qsl(init_data, keep_blank_values=True))
         signature = fields.pop('signature')
@@ -142,9 +142,14 @@ def opened(init_data: str) -> tuple[str, notify.Person]:
         raise PermissionError(f'Invalid init data: {type(e).__name__}') from e
     if age > AUTH_SECS:
         raise PermissionError(f'Init data of {age:.0f} seconds ago')
-    if person.id != USER_ID:
-        raise PermissionError(f'Init data of user {person.id}')
     return fields.get('start_param', ''), person
+
+
+def admitted(user: int, page: Page) -> bool:
+    '''Whether the page opens for `user`: `USER_ID`, or the visitor whose
+    private chat with `USER_ID` holds the agent of the page, since the id of
+    a private chat is that of its peer.'''
+    return user == USER_ID or user in VISITOR_USER_IDS and user == place_of(page[0])[0]
 
 
 def _page(request: web.Request) -> tuple[str, Page, notify.Person]:
@@ -158,6 +163,9 @@ def _page(request: web.Request) -> tuple[str, Page, notify.Person]:
         raise web.HTTPUnauthorized(text='Open this page from its link in Telegram.') from e
     if (page := page_of(id)) is None:
         raise web.HTTPNotFound(text='No such page.')
+    if not admitted(person.id, page):
+        log.info('page: refused: %s to user %d', id, person.id)
+        raise web.HTTPUnauthorized(text='Open this page from its link in Telegram.')
     return id, page, person
 
 

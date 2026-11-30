@@ -59,7 +59,8 @@ from telethon.errors import RPCError
 from telethon.tl.types import WebPage
 
 from bot import MediaPayload, PhotoPayload, StickerPayload, disabled_button, env, tasks
-from inoue.ai import channels, floor, history, packs, pages, remote, tool_socket
+from inoue.ai import channels, chat_tools, floor, packs, pages, remote, tool_socket
+from inoue.ai import notify as requests
 from inoue.ai import session as ai
 from inoue.ai.chat_tools import AgentKey, Ref
 from inoue.ai.history import agent_markup, record, ref
@@ -109,7 +110,7 @@ if TYPE_CHECKING:
     from claude_agent_sdk.types import HookEvent
     from mcp.types import TextContent
 
-    from inoue.ai.chat_tools import History
+    from inoue.ai.chat_tools import History, Tool
     from inoue.ai.send import Deliver, DiceSender
 
 CHAT_ID = 42
@@ -473,6 +474,98 @@ async def test_the_guest_messages_of_a_chat_have_a_session_apart_from_the_chat(
     assert 'one inline message' not in cast('str', chat.options.system_prompt)
     assert stored_session() == chat.options.session_id
     assert db.get_ai_session(CHAT_ID, ai.GUEST_TOPIC) is not None
+
+
+async def test_name_makes_the_guest_messages_of_a_chat_an_agent_whose_every_turn_allows_the_shell(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    made: list[tuple[str, list[str], bool, bool]] = []
+    allowed: list[bool] = []
+
+    def options(
+        *,
+        prompt: str,
+        own: Sequence[Tool],
+        react: object,
+        sends: object,
+        shell_allowed: Callable[[], bool],
+        **_: object,
+    ) -> ClaudeAgentOptions:
+        made.append((prompt, [t.name for t in own], react is None, sends is None))
+
+        async def see(self: FakeClient) -> AsyncIterator[ResultMessage]:
+            allowed.append(shell_allowed())
+            yield ResultMessage('success', 0, 0, False, 1, 'id', result='ok')
+
+        monkeypatch.setattr(FakeClient, 'receive_response', see)
+        return ClaudeAgentOptions()
+
+    monkeypatch.setattr(ai, '_options', options)
+    await ask_as('a', as_guest=True)
+    rs, msg = guest('/name helper')
+    msg.guest_query_id = 'guest'
+    await handle_name(rs, msg)
+    [(reply, _, _)] = rs.replies
+    assert reply == 'This agent is helper, with the name Bo\u200bt.'
+    await ask_as('b', as_guest=True)
+    await ask_as('c', as_guest=True)
+    assert allowed == [False, True, True]
+    [before, after] = made
+    assert before == (ai._PUBLIC[True, False], [], True, True)
+    # The widgets, the texts of other agents, the tasks and the wakes need
+    # the bot to post in the chat.
+    assert after == (ai._PUBLIC[True, True], ['name'], True, True)
+    assert [json.loads(p).get('shell') for c in clients for p in c.prompts] == [False, None, None]
+    assert 'visitor' in after[0]
+    assert 'your pages cannot use `notify`' in after[0]
+    assert 'only when the owner asks' not in after[0]
+    rs, msg = guest('/name')
+    msg.guest_query_id = 'guest'
+    await handle_name(rs, msg)
+    assert rs.replies[0][0] == 'This agent is helper, with the name Bo\u200bt.'
+
+
+async def test_name_tells_how_to_make_an_agent_of_guest_messages():
+    rs, msg = guest('/name')
+    msg.guest_query_id = 'guest'
+    await handle_name(rs, msg)
+    assert rs.replies[0][0] == 'This chat has no agent. /name <id> makes one.'
+    assert db.get_ai_session(CHAT_ID, ai.GUEST_TOPIC) is None
+
+
+async def test_an_agent_of_guest_messages_takes_no_text_notify_or_wake(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=Known({}, {}, {}, None)))
+    assert db.set_ai_agent(CHAT_ID, ai.GUEST_TOPIC, ai.workdir(CHAT_ID), 'guest', None)
+    await ask_as('a', as_guest=True)
+    agent = ai.agent_of(CHAT_ID, ai.GUEST_TOPIC)
+    assert agent is not None
+    assert ai.agent_with_id('guest') is None
+    assert ai._reachable() == []
+    # Nor does its page start the turns of other agents.
+    for value in ('a', {'topic-3': 'a'}):
+        with pytest.raises(ValueError, match='Notify of an agent of guest messages'):
+            requests.texts(value, agent)
+    [(_, _, at)] = db.ai_idle_sessions()
+    text = await listing()
+    assert f'<h4><code>guest</code></h4><p>closes at {clock(at)} · 89k tokens' in text
+    assert 'wake_' not in text
+    rs, msg = guest('/fork')
+    msg.guest_query_id = 'guest'
+    await handle_fork(rs, msg, '')
+    assert rs.replies[0][0] == 'The bot is no member of this chat, so it cannot open a topic here.'
+
+
+async def test_a_turn_about_no_message_posts_nothing_in_the_chat_of_guest_messages(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(ai.bot, 'send_message', send := AsyncMock())
+    reply = ai.Reply(CHAT_ID, ai.GUEST_TOPIC, None)
+    await reply.see(AssistantMessage([TextBlock('kept')], 'model', message_id='a'))
+    send.assert_not_awaited()
+    with pytest.raises(ValueError, match='cannot send to this chat'):
+        await reply.out.send_dice('🎲')
 
 
 async def test_an_idle_session_compacts_a_large_context_and_resumes_later(
@@ -1635,7 +1728,7 @@ def visitor_guest(text: str, chat: dict[str, object] | None = None) -> TgMessage
 
 @pytest.fixture
 def visitor(monkeypatch: pytest.MonkeyPatch) -> VisitorMtproto:
-    monkeypatch.setattr(history, 'VISITOR_USER_IDS', {VISITOR_ID})
+    monkeypatch.setattr(chat_tools, 'VISITOR_USER_IDS', {VISITOR_ID})
     monkeypatch.setattr(ai.bot.bot, 'id', 7)
     monkeypatch.setattr(ai, 'mtproto', mtproto := VisitorMtproto())
     return mtproto
@@ -1659,18 +1752,29 @@ async def test_a_visitor_reply_to_an_answer_joins_the_session_of_the_owner_witho
     assert allowed == [False]
     [client] = clients
     prompt = json.loads(client.prompts[0])
-    assert prompt['chat'] == {'type': 'private', 'peer': {'name': 'Vis', 'username': 'vis'}}
+    vis = {'name': 'Vis', 'username': 'vis', 'role': 'visitor'}
+    assert prompt['chat'] == {'type': 'private', 'peer': vis}
     assert prompt['shell'] is False
     # A visitor instructs no one.
-    assert prompt['message'] == {
-        'id': 510,
-        'from': {'name': 'Vis', 'username': 'vis'},
-        'note': text,
-    }
+    assert prompt['message'] == {'id': 510, 'from': vis, 'note': text}
     assert prompt['reply_to']['id'] == 500
     assert db.get_ai_session(USER_ID, 0) is None
     assert db.get_ai_session(VISITOR_ID, ai.GUEST_TOPIC) is not None
     assert ai.sessions.keys() == {(VISITOR_ID, ai.GUEST_TOPIC)}
+
+
+async def test_a_visitor_reply_to_an_agent_allows_the_shell(
+    clients: list[FakeClient], allowed: list[bool], visitor: VisitorMtproto
+):
+    assert db.set_ai_agent(VISITOR_ID, ai.GUEST_TOPIC, ai.workdir(VISITOR_ID), 'pal', None)
+    db.add_ai_answer(VISITOR_ID, 500, 'earlier')
+    rs = FakeResponder('why?')
+    rs.handle.message = sent(95)
+    assert await ai.handle_visitor(rs, visitor_guest('why?'), 'why?')
+    assert allowed == [True]
+    prompt = json.loads(clients[0].prompts[0])
+    assert 'shell' not in prompt
+    assert prompt['message']['from']['role'] == 'visitor'
 
 
 async def test_a_visitor_answer_is_known_by_the_id_that_the_owner_sees(
@@ -1919,7 +2023,9 @@ async def test_a_session_appends_the_agents_file_of_its_own_directory_to_its_sys
         (directory := Path(ai.workdir(id))).mkdir(parents=True)
         (directory / ai.AGENTS_FILE).write_text(rules)
     await (owner('a') if chat_id == USER_ID else ask('a'))
-    base, rules = (ai._PRIVATE, 'owner') if chat_id == USER_ID else (ai._PUBLIC, 'chat')
+    base, rules = (
+        (ai._PRIVATE, 'owner') if chat_id == USER_ID else (ai._PUBLIC[False, False], 'chat')
+    )
     assert prompts == [f'{base}\n\n{rules} rules']
 
 
@@ -1959,6 +2065,8 @@ def test_only_answers_outside_the_private_chat_hide_private_details_and_a_guest_
     prompt = ai.system_prompt(k, ai.workdir(chat_id))
     assert ('everyone in the chat' in prompt) == public
     assert ('Leave out secret values' in prompt) == public
+    # A visitor never writes in the private chat.
+    assert ('visitor' in prompt) == public
     assert ('one inline message' in prompt) == inline
     assert ('a message of their own' in prompt) != inline
 
@@ -2604,7 +2712,7 @@ async def test_name_gives_the_agent_of_its_topic_an_id_that_no_other_agent_has_a
     ]
     rs, msg = guest('/name claw')
     await handle_name(rs, msg)
-    assert rs.replies[0][0] == 'Only the private chat names its agents.'
+    assert rs.replies[0][0] == 'Only the private chat and the guest messages of a chat have agents.'
 
 
 async def test_only_the_private_chat_runs_in_the_directory_of_every_chat(
@@ -2652,7 +2760,7 @@ async def test_only_the_private_chat_publishes_pages_while_the_bot_serves_them(
     await ask('a')
     rs, msg = owner_chat('b')
     await handle_ai(rs, msg, 'b')
-    assert own == [[], ['name', 'edit', 'request', 'page', 'schedule', 'agents']]
+    assert own == [[], ['name', 'page', 'edit', 'request', 'schedule', 'agents']]
 
 
 async def test_only_the_private_chat_sends_widgets_and_to_other_agents(
@@ -6873,7 +6981,10 @@ async def test_name_gives_a_channel_the_id_that_its_agents_see(
     assert db.join_ai_channel(GROUP, 9, agent_at(3)) == (2, True)
     assert await name('dev', 9) == 'Another channel is #dev.'
     assert await name('', 9) == 'This channel is #2.'
-    assert await name('dev', 7) == 'Only the private chat names its agents.'
+    assert (
+        await name('dev', 7)
+        == 'Only the private chat and the guest messages of a chat have agents.'
+    )
 
     results: list[dict] = []
 

@@ -60,8 +60,8 @@ lists each answered message with its id, so a later turn can read the message
 again through the chat tools.
 
 The summary comes from an inference that runs no tool, and no session can resume
-the messages before a compaction, so in the private chat the hook first runs the
-`pre-compact` turn in a fork of the session, which resumes the context before
+the messages before a compaction, so in the session of an agent the hook first
+runs the `pre-compact` turn in a fork of the session, which resumes the context before
 the compaction and never compacts.
 
 ## Stops

@@ -22,7 +22,10 @@ since the visitor takes part in that conversation, which a session of the
 visitor's own would leave out. Only a reply to an answer starts a turn, since
 the answer shows that `USER_ID` has a session in the chat and reads the chat
 over MTProto, while a chat where a visitor mentions the bot may lack both. The
-turn of a visitor never allows the shell, even after `!`.
+turn of a visitor allows the shell only in the session of an agent, which allows
+it in every turn, so a `!` of a visitor allows nothing. The system prompt of an
+agent asks Claude to keep the turn about a message of a visitor off the secrets
+and the system, since only there a visitor runs the shell.
 
 ## Prompts
 
@@ -32,8 +35,8 @@ takes several events describes the first at its top level and lists the
 others in `joined`, as the events that join a running turn, so that every turn
 has one form, and the usual turn, which takes one event, stays as small as it
 can. Every name and text that
-people wrote stays inside a JSON string, and a `role` field marks the bot and
-`USER_ID` by their sender ids, so no text or display name can forge a message or
+people wrote stays inside a JSON string, and a `role` field marks the bot,
+`USER_ID` and the visitors by their sender ids, so no text or display name can forge a message or
 a role. A forwarded message gives the text of its original author as
 `forwarded_text`, and a message of a visitor gives its text as `note`, like a
 message of another agent, since the system prompt takes only the `text` of a

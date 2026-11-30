@@ -6,7 +6,7 @@ import sys
 import time
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlencode
 
@@ -18,6 +18,8 @@ from playwright.async_api import async_playwright
 
 from bot import env
 from inoue.ai import notify, pages, shell
+from inoue.ai.agents import GUEST_TOPIC
+from inoue.ai.chat_tools import AgentKey
 from inoue.db import db
 from inoue.env import USER_ID
 
@@ -183,12 +185,30 @@ def test_the_signature_check_accepts_what_telegram_signed_in_production(
         (init_data('abc').replace('abc', 'abd'), 'InvalidSignature'),
         (init_data('abc', bot=8), 'InvalidSignature'),
         (init_data('abc', age=pages.AUTH_SECS + 60), 'seconds ago'),
-        (init_data('abc', user=USER_ID + 1), f'user {USER_ID + 1}'),
     ],
 )
 def test_other_init_data_are_refused(data: str, reason: str):
     with pytest.raises(PermissionError, match=reason):
         pages.opened(data)
+
+
+async def test_a_page_opens_for_the_owner_and_for_the_visitor_of_the_chat_of_its_agent(
+    page: tuple[str, Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    visitor, stranger = USER_ID + 1, USER_ID + 2
+    monkeypatch.setattr(pages, 'VISITOR_USER_IDS', frozenset({visitor, stranger}))
+    db.set_ai_agent(visitor, GUEST_TOPIC, '/unused', 'guest', None)
+    guest = AgentKey(cast('int', db.ai_session_key(visitor, GUEST_TOPIC)))
+    own, _, handler = page
+    (html := tmp_path / 'theirs.html').write_text(PAGE)
+    theirs = db.set_ai_page('theirs', guest, str(html), str(handler))
+    async with serving() as (url, _):
+        assert await post(f'{url}page', init_data(theirs)) == (200, PAGE)
+        assert await post(f'{url}page', init_data(theirs, user=visitor)) == (200, PAGE)
+        assert (await post(f'{url}page', init_data(theirs, user=stranger)))[0] == 401
+        # A page of the private chat opens for the owner alone.
+        assert (await post(f'{url}page', init_data(own, user=visitor)))[0] == 401
+        assert (await post(f'{url}page', init_data('none', user=visitor)))[0] == 404
 
 
 async def test_the_page_tool_keeps_the_link_of_a_file_and_replaces_its_on_request(

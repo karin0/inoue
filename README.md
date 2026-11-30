@@ -130,8 +130,9 @@ turn.
 A user of `VISITOR_USER_IDS` starts a turn by replying to an answer with text or
 content, in a guest message of a private chat with `USER_ID` or of a supergroup,
 or in a supergroup or topic after `/ai`. The turn runs in the session that the
-answer came from, and never allows what `!` allows below, even when its text
-starts with `!`. In a private chat, such a reply starts a turn only when the
+answer came from, and allows what `!` allows below only in a chat that `/name`
+made an agent, where every turn allows it, even when its text does not start
+with `!`. In a private chat, such a reply starts a turn only when the
 `TELETHON_*` variables are set.
 
 A message that arrives while a turn runs joins that turn after its next tool
@@ -161,7 +162,8 @@ sticker or a dice, and reacts to a message with an emoji.
 In a chat other than the private chat and the channels of agents, Claude runs
 commands, writes files and fetches a web page at an address that is not public,
 such as one of the local network, only in a turn whose text starts with `!` or
-`！`.
+`！`, or in every turn after `/name` made the guest messages of the chat an
+agent.
 `USER_ID` should start a message with either only after reading what that turn
 can reach, because text that others wrote in the chat, or that a visitor wrote
 earlier in the session, could otherwise make the session act on the machine.
@@ -179,9 +181,9 @@ else keeps a later turn of a visitor from showing what a turn after `!` read.
 | `/btw <text>` | answers the text in a fork of the session, so the context of the session keeps nothing of that turn |
 | `/compact` | compacts the context at once |
 | `/usage` | shows the size of the context and the subscription's quota |
-| `/session` | prints the command that opens a fork of the session in the CLI, and in the private chat the id of its agent |
+| `/session` | prints the command that opens a fork of the session in the CLI, and the id of its agent when it has one |
 | `/agents` | lists each open session and each agent that has a task, a message or a reaction waiting for its turn, with buttons that stop an open session, which interrupts its turn, and wake an agent at once |
-| `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>`. In a channel, `/name <id>` gives the channel an id on each bot, or on one bot with `/name@<bot>` |
+| `/name <id> [name]` | gives the agent of the topic an id, and a name when one follows. An agent without an id from `/name` has the id `topic-<topic>`. In a guest message, `/name <id> @<bot>` makes the guest messages of the chat an agent, whose every turn allows what `!` allows below, also the turn of a visitor, as [docs/ai-guide.md](docs/ai-guide.md#agents-of-guest-messages) describes. In a channel, `/name <id>` gives the channel an id on each bot, or on one bot with `/name@<bot>` |
 | `/isolate` | toggles the isolation of the agent of the topic. An isolated agent reads only its own note on a sticker, without the notes of the other agents. The record keeps neither the command nor its answer, so the agent reads neither, and `/agents` marks an isolated agent. The context of a session keeps the notes that it has read until `/clear` |
 | `/join@<bot> <id>` | adds the agent with that id to the channel of the topic, a topic of a supergroup without a session or AI mode, or the supergroup itself without topics |
 | `/leave@<bot> <id>` | removes the agent from the channel of the topic, which stays a channel without members |

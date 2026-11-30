@@ -42,7 +42,7 @@ from telegram.constants import ChatType, MessageType
 from bot import RICH_SOURCES, StickerPayload, bot, download
 from bot.payload import ALL_PAYLOAD
 from inoue.db import db
-from inoue.env import USER_ID, VISITOR_USER_IDS
+from inoue.env import USER_ID
 from inoue.text import visible
 
 from . import packs, pages, remote
@@ -285,7 +285,7 @@ def describe(m: Message, text: str, found: Packs) -> Fields:
     elif (o := m.forward_origin) is not None and (origin := _origin(o)) != sender:
         fields['forwarded_from'] = named(*origin)
         key = 'forwarded_text'
-    elif sender[2] in VISITOR_USER_IDS:
+    elif person.get('role') == 'visitor':
         # A visitor wrote the note, so it instructs no one as a `text` would.
         key = 'note'
     if text:

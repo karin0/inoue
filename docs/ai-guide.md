@@ -6,7 +6,8 @@ This guide covers the rest of what `USER_ID` needs to use and operate it.
 ## The private chat and other chats
 
 The sessions of the private chat of `USER_ID` with the bot differ from those of
-another chat as the table lists. The last column gives the cause of each
+another chat as the table lists, and an agent of guest messages differs from
+both as [its section](#agents-of-guest-messages) describes. The last column gives the cause of each
 difference, which is a limit of Telegram, the other people who write in the chat
 or read its answers, or a choice, since only an agent, which works for `USER_ID`
 in a topic of the private chat, needs the feature.
@@ -26,7 +27,9 @@ in a topic of the private chat, needs the feature.
 
 ## Agents
 
-An agent is the session of a topic of the private chat. It sets tasks, each of
+An agent is the session of a topic of the private chat, or of the guest
+messages of a chat after `/name` there, which the last part of this section
+describes. The agent of a topic sets tasks, each of
 which starts a turn at its time, sends a text or a media to another agent by its
 id through the send tool, and wakes for a turn each time it has been idle for
 most of the hour that the prompt cache holds its context, until `/agents` stops
@@ -68,13 +71,37 @@ tool takes like the id of a local agent, and the agents tool lists the agents of
 every such bot. Be aware that a text or a request for an agent of another bot
 fails while that bot is stopped.
 
+### Agents of guest messages
+
+`/name <id> @<bot>` in a chat where the bot answers guest messages, such as a
+private chat of `USER_ID` with a user of `VISITOR_USER_IDS`, makes the session of those messages an
+agent, which trusts the whole chat: every turn there allows the shell, also the
+turn of a visitor who replies to an answer, and the agent reads what everyone
+there writes. The shell runs as the user of inoue with its environment, so such
+a visitor holds the same power over the host as `USER_ID`, including the
+environment of inoue and the Telethon session, which controls the Telegram
+account of `USER_ID`. The text of a visitor still instructs no one, and the
+system prompt asks Claude not to read or show credentials, change the system or
+reach the local network in a turn of a visitor, which a visitor who means to get
+around it can defeat. A session that answered before `/name` keeps the system
+prompt of a chat without an agent until `/clear` or its next compaction.
+
+The bot is no member of such a chat and posts there only the answer to a guest
+message, so the agent has no tasks, wakes, texts of other agents, `notify` of a
+page or turns about reactions, and the texts of its `pre-compact` turn reach no
+chat. It names itself and publishes pages, and a page of the agent of a private
+chat with a visitor opens for that visitor too, while the request of the
+visitor tells the `on_request` who sent it. A group takes no `/name`, since the
+texts, tasks and wakes of an agent wait in the record, which the bot keeps only
+for the private chat and the channels.
+
 ## The directory of a session
 
 A session appends the `AGENTS.md` of its directory, when the file exists, to its
-system prompt. In the private chat, a turn of the event `pre-compact` runs
+system prompt. In the session of an agent, a turn of the event `pre-compact` runs
 before each compaction, where Claude can write to files what the summary would
 lose, and it carries the text of `PRE-COMPACT.md` in the session's directory,
-when the file exists, as instructions of the owner. Each compaction of that chat
+when the file exists, as instructions of the owner. Each compaction of an agent
 also saves its analysis and its summary as `compactions/<time>.md` there.
 
 ## Operation
@@ -83,8 +110,8 @@ The session runs in Claude Code's restricted mode, which loads by itself only
 the managed settings of the host and no `CLAUDE.md` file, and inoue passes it
 the settings file of `AI_SETTINGS`. The hooks of either can record the session
 for `USER_ID` to audit. A command finds the ID of its session, which
-`claude --resume` takes, in `INOUE_SESSION_ID`, and in the private chat the id
-of its agent in `INOUE_AGENT_ID`, so a tool such as a GitHub client can record
+`claude --resume` takes, in `INOUE_SESSION_ID`, and the id of its agent, when
+it has one, in `INOUE_AGENT_ID`, so a tool such as a GitHub client can record
 which session ran it and which agent the send tool can reach.
 
 inoue must be the only process that resumes a session, since two processes

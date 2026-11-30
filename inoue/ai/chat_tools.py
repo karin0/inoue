@@ -20,7 +20,7 @@ from typing import (
 from PIL import Image, UnidentifiedImageError
 
 from bot import bot
-from inoue.env import USER_ID
+from inoue.env import USER_ID, VISITOR_USER_IDS
 from inoue.text import tilde, visible
 
 from . import tool_socket
@@ -278,6 +278,8 @@ def named(name: str | None, username: str | None, id: int | None) -> Fields:
         fields['role'] = 'bot'
     elif id == USER_ID:
         fields['role'] = 'owner'
+    elif id in VISITOR_USER_IDS:
+        fields['role'] = 'visitor'
     return fields
 
 

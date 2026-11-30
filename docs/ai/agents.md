@@ -1,7 +1,7 @@
 # Agents
 
 An agent is the session of a topic of the private chat of `USER_ID` with the
-bot. This document covers what only an agent does, in
+bot, or of the guest messages of a chat after `/name` there. This document covers what only an agent does, in
 `inoue/ai/agents.py`, `schedule.py`, `channels.py`, `floor.py`, `peers.py` and
 `remote.py`.
 
@@ -10,7 +10,8 @@ bot. This document covers what only an agent does, in
 The id of an agent may change, so every record, such as a task or a button,
 refers to the agent by the `id` of the row of its session in `AiSession`, which
 the session keeps through `/clear`, and inoue shows the id that the agent has
-when Claude reads the record. A topic has its agent once its session has a row,
+when Claude reads the record. A topic of the private chat has its agent once its
+session has a row,
 which its first message, `/name`, `/isolate` or `/clear` with a directory adds,
 and keeps it, since the row stays even when a fork into the topic fails.
 Telegram shows one name for the bot, so the name of an agent appears in what
@@ -192,6 +193,40 @@ so the agent reaches a chat only while the `AiGrant` table holds a grant of
 `USER_ID` for it. Only the buttons of the request show the answer, and the text
 stays the request, since Claude reads the request in the record of the chat and
 could take an answer there for the state of its grant.
+
+## Agents of guest messages
+
+`/name` in the chat of a guest message makes the session of the guest messages
+of that chat an agent, which declares the chat trusted: every turn of the agent
+allows the shell, as in the private chat, also the turn of a visitor who replies
+to an answer. An agent publishes pages, whose `on_request` runs outside the
+sandbox as the bot, so an agent with a page already reaches what the shell
+reaches, and one switch covers both. The text of a visitor stays data, since
+the visitors of `VISITOR_USER_IDS` would otherwise steer the shell, and the
+system prompt asks Claude to keep the turn of a visitor off the secrets, the
+system and the local network, which holds only while Claude obeys it.
+
+Everything that waits for an agent in its inbox, its tasks and its wakes ends in
+a post of the bot in the topic of the agent, and the bot is no member of the
+chat of a guest message, where it answers only a guest message. So
+`agents.reached` keeps these agents out of the texts of other agents, the
+`notify` texts, the agents tool and the Wake of `/agents`, and the session gets
+no schedule or agents tool. The pages of such an agent start no turn of another
+agent either, since the people of the chat would steer them. Its session also
+gets no edit or request tool, since the widgets and the messages that link the
+pages lie in the record. A turn of such an agent about no message,
+which only its `pre-compact` turn is, keeps its texts out of the chat. Its
+session still reads the chat over MTProto like any session of another chat.
+
+A page of the agent of a private chat of `USER_ID` with a visitor opens for
+that visitor, since the id of a private chat is the id of its peer, and the
+stdin of each request gives its sender, so that a page may let only `USER_ID`
+act. The page of the agent of a supergroup opens only for `USER_ID`, since the
+init data of a Mini App carry only an opaque `chat_instance`, and a member of
+the group cannot be told from it.
+
+A group takes no `/name`, since the inbox of an agent keeps the ids of the
+record, which the bot keeps only for the private chat and the channels.
 
 ## Isolation
 

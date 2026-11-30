@@ -65,7 +65,10 @@ The page tool publishes an HTML file as a page of the main Mini App of the bot,
 and points Claude to `inoue/ai/page.md` for how to write one. A link to the Mini
 App carries the id of a page in its `startapp`, which reaches inoue in the init
 data that Telegram signs. `inoue/ai/page.html` fetches the file of the page
-with that data, so that inoue gives a page only to `USER_ID`. The `AiPage` table
+with that data, so that inoue gives a page only to `USER_ID`, and a page of the
+agent of a private chat of `USER_ID` with a visitor also to that visitor, whose
+id is the id of that chat. The executable of a page reads from the same data who
+sent a request, since a page that a visitor opens may let only `USER_ID` act. The `AiPage` table
 keeps the file of each page, the topic whose agent published it and the executable that answers its requests
 like those of a widget, and a page keeps its state in the files of that
 executable.

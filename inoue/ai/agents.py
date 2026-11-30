@@ -1,7 +1,8 @@
 '''The ids and the names of the agents, each of which runs the session of one
-topic of the private chat of `USER_ID`. `/name` gives an agent its id and its
-name, and the agent may give itself a name or remove it. An agent without an id
-has the id `topic-<topic>`, and one without a name has the name of the bot.'''
+topic of the private chat of `USER_ID`, or of the guest messages of a chat that
+`/name` made an agent. `/name` gives an agent its id and its name, and the agent
+may give itself a name or remove it. An agent without an id has the id
+`topic-<topic>`, and one without a name has the name of the bot.'''
 
 import asyncio
 import json
@@ -61,17 +62,28 @@ def alone(chat_id: int) -> bool:
 
 def guest(thread_id: int) -> bool:
     '''Whether the session of the topic `thread_id` answers the guest messages
-    of its chat, where the bot is no member and answers each with one inline
-    message.'''
+    of its chat, where the bot answers each with one inline message and cannot
+    post otherwise. The bot is no member of the chat, so a post fails, except
+    in a private chat, whose id is that of its peer, where it would go to the
+    bot's own chat with the peer.'''
     return thread_id == GUEST_TOPIC
 
 
 def agent_of(chat_id: int, thread_id: int) -> AgentKey | None:
     '''The agent that runs the session of the topic, which needs a row of the
-    session.'''
-    if not alone(chat_id) or (key := db.ai_session_key(chat_id, thread_id)) is None:
+    session. Every topic where only `USER_ID` writes has an agent, and another
+    has one once `/name` gives it an id.'''
+    if (key := db.ai_session_key(chat_id, thread_id)) is None:
         return None
-    return AgentKey(key)
+    agent = AgentKey(key)
+    return agent if alone(chat_id) or _row(agent)[2] is not None else None
+
+
+def reached(agent: AgentKey) -> bool:
+    '''Whether the texts of other agents, the `notify` texts, the tasks and the
+    wakes reach the agent, which needs the bot to post in its topic without a
+    message to answer, as it cannot in the chat of guest messages.'''
+    return not guest(place_of(agent)[1])
 
 
 def place_of(agent: AgentKey) -> tuple[int, int]:
@@ -92,9 +104,11 @@ def isolated(agent: AgentKey) -> bool:
 
 
 def agent_with_id(id: str) -> AgentKey | None:
-    '''The agent with the agent id `id`.'''
+    '''The agent with the agent id `id` that the texts of other agents
+    reach.'''
     if (m := _TOPIC.fullmatch(id)) is None:
-        return None if (key := db.ai_agent_with_id(id)) is None else AgentKey(key)
+        key = db.ai_agent_with_id(id)
+        return None if key is None or not reached(agent := AgentKey(key)) else agent
     agent = agent_of(USER_ID, int(m[1]))
     return agent if agent is not None and _row(agent)[2] is None else None
 
