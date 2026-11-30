@@ -72,6 +72,12 @@ inline message. Ruff's banned-api rule keeps the concrete responders out of
 
 ## Prompts and tool descriptions
 
+A prompt exists to make Claude act as we expect, so it is judged by the actions
+that it leads to rather than by how exactly it describes the code. A statement
+that leads Claude to the expected action is right even when it glosses over a
+case that the code treats otherwise, and a detail that only makes the prompt
+match the code changes no action and stays out.
+
 The prompts give Claude the facts that it cannot learn otherwise, such as what
 each field of a turn means and where each text goes. A prompt may also caution
 about a fact that Claude could work out but is likely to overlook while acting.
