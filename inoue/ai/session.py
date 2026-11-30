@@ -72,6 +72,7 @@ from inoue.text import pre_block, tilde, visible
 
 from . import floor, pages, remote, shell, tool_socket
 from .agents import (
+    GUEST_TOPIC,
     NAME_CHARS,
     agent_id,
     agent_name,
@@ -81,6 +82,7 @@ from .agents import (
     alone,
     channel_id,
     given_name,
+    guest,
     is_id,
     is_name,
     isolated,
@@ -446,12 +448,13 @@ def _summary_hook(keep: Callable[[str], None]) -> HookMatcher:
     return HookMatcher(hooks=[record])
 
 
-def system_prompt(chat_id: int, cwd: str, *, guest: bool) -> str:
-    '''The system prompt of the session of a chat that runs in `cwd`, which
-    answers guest messages when `guest` holds. Only the private chat of `USER_ID`
-    with the bot keeps the answers between the two, and only the bot that is no
-    member of a chat answers a guest message there, as one inline message.'''
-    prompt = _PRIVATE if alone(chat_id) else _INLINE if guest else _PUBLIC
+def system_prompt(k: Key, cwd: str) -> str:
+    '''The system prompt of the session of `k` that runs in `cwd`. Only the
+    private chat of `USER_ID` with the bot keeps the answers between the two,
+    and the session of the guest messages of a chat answers each as one inline
+    message.'''
+    chat_id, thread_id = k
+    prompt = _PRIVATE if alone(chat_id) else _INLINE if guest(thread_id) else _PUBLIC
     extra = _read(cwd, AGENTS_FILE)
     return f'{prompt}\n\n{extra}' if extra else prompt
 
@@ -1050,7 +1053,7 @@ type Key = tuple[int, int]
 def key(msg: Message) -> Key:
     '''The chat and the topic of the session that answers `msg`, where every
     guest message of a chat shares one session.'''
-    return msg.chat_id, 0 if msg.guest_query_id is not None else thread(msg)
+    return msg.chat_id, GUEST_TOPIC if msg.guest_query_id is not None else thread(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1537,7 +1540,6 @@ class Session:
         '_lock',
         '_client',
         '_idle',
-        '_guest',
         '_turns',
         '_deadline',
         '_left',
@@ -1550,7 +1552,7 @@ class Session:
         '_joining',
     )
 
-    def __init__(self, key: Key, *, guest: bool):
+    def __init__(self, key: Key):
         sid, cwd, _ = db.get_ai_session(*key) or (None, workdir(key[0]), None)
         # The tokens of the context that the latest API call after the last
         # compaction read.
@@ -1611,7 +1613,7 @@ class Session:
         if mtproto is not None and alone(key[0]):
             assert agent is not None
             own += Peers(mtproto, cwd, agent).tools()
-        prompt = system_prompt(key[0], cwd, guest=guest)
+        prompt = system_prompt(key, cwd)
 
         def options(sid: str) -> ClaudeAgentOptions:
             return _options(
@@ -1625,7 +1627,7 @@ class Session:
                 dice=self._send_dice,
                 sends=sends,
                 # The bot is no member of the chat of a guest message.
-                react=None if guest else self._react,
+                react=None if guest(key[1]) else self._react,
                 known=self.known,
                 latest=self._answered,
                 own=own,
@@ -1641,7 +1643,6 @@ class Session:
         self._options = options(sid)
         # Whether the context was compacted since the client connected.
         self._compacted = False
-        self._guest = guest
         self._lock = _locks.setdefault(key, asyncio.Lock())
         # Lets the hooks of parallel tool calls join events one at a time.
         self._joining = asyncio.Lock()
@@ -1694,7 +1695,7 @@ class Session:
 
     def _successor(self) -> Session:
         '''The session of the key of this one, which `/clear` replaces.'''
-        return _load(self._key, guest=self._guest)
+        return _load(self._key)
 
     async def _wait(self, waiter: _Waiter):
         '''Runs turns until a turn took the event of `waiter` and ended.'''
@@ -2680,7 +2681,7 @@ class Session:
         return now + IDLE_SECS
 
     def _arm_idle(self, at: float):
-        db.set_ai_idle(*self._key, (int(at), self._guest))
+        db.set_ai_idle(*self._key, int(at))
         # The bot waits for every task of `create_task` before it exits, and
         # this one sleeps for most of an hour. A timer answers no update that
         # was handled when it was set, whose responder would otherwise receive
@@ -2688,12 +2689,11 @@ class Session:
         self._idle = asyncio.create_task(self._expire(at), context=contextvars.Context())
 
     @classmethod
-    def restore(cls, key: Key, at: int, *, guest: bool) -> Session | None:
+    def restore(cls, key: Key, at: int) -> Session | None:
         '''The session whose stored idle timer falls due at `at`, with the timer
         armed again while the prompt cache holds its context, so a timer that
-        passed while inoue was stopped falls due at once. `guest` is whether a
-        guest message loaded the session.'''
-        s = cls(key, guest=guest)
+        passed while inoue was stopped falls due at once.'''
+        s = cls(key)
         if at + CACHE_SECS - IDLE_SECS <= time.time():
             log.warning('ai: %s: idle timer dropped: cache expired while stopped', s.id)
             return None
@@ -2712,7 +2712,7 @@ class Session:
             if _stopping:
                 return Stopping()
             db.add_ai_session(*k, str(uuid.uuid4()), self._cwd if cwd is None else cwd)
-            s = Session(k, guest=False)
+            s = Session(k)
             db.set_ai_isolated(s._as_agent(), isolated(self._as_agent()))
             # A session without a transcript leaves nothing to copy.
             s._forked_from = self._id if self._transcribed() else self._forked_from
@@ -2807,7 +2807,7 @@ class Session:
         async with self._held():
             # A turn that waited for the lock has armed the idle timer again.
             if interrupted and self._idle is None:
-                db.set_ai_idle(*self._key, (int(time.time()), self._guest))
+                db.set_ai_idle(*self._key, int(time.time()))
             self._cancel_idle()
             await self._disconnect()
 
@@ -2828,7 +2828,7 @@ class Session:
             # A copy of the session shares the system prompt of this client.
             self._options = dataclasses.replace(
                 self._options,
-                system_prompt=system_prompt(self._key[0], self._cwd, guest=self._guest),
+                system_prompt=system_prompt(self._key, self._cwd),
             )
             client = ClaudeSDKClient(
                 dataclasses.replace(
@@ -2859,7 +2859,7 @@ class Session:
             # The first request of the compaction or the wake renews the cache,
             # so the timer of a session that dies in it falls due before the
             # cache expires.
-            db.set_ai_idle(*self._key, (int(time.time()) + IDLE_SECS, self._guest))
+            db.set_ai_idle(*self._key, int(time.time()) + IDLE_SECS)
             try:
                 if not self._inbox.wakes:
                     return await self._close(compact=True)
@@ -3035,7 +3035,7 @@ async def _serve_agent(agent: AgentKey):
 
 
 def _session_of(agent: AgentKey) -> Session:
-    return _load(place_of(agent), guest=False)
+    return _load(place_of(agent))
 
 
 def _ref(m: Message) -> Ref:
@@ -3580,19 +3580,18 @@ def _stored(k: Key) -> str | None:
     return None if (row := db.get_ai_session(*k)) is None else row[0]
 
 
-def _load(k: Key, *, guest: bool) -> Session:
+def _load(k: Key) -> Session:
     if (s := sessions.get(k)) is None:
-        s = sessions[k] = Session(k, guest=guest)
+        s = sessions[k] = Session(k)
     return s
 
 
 def _session(msg: Message, *, create: bool) -> Session | None:
-    '''The session that answers `msg`, whose system prompt and tools the message
-    that loads it decides.'''
+    '''The session that answers `msg`.'''
     k = key(msg)
     if not (k in sessions or create or _stored(k) is not None):
         return None
-    return _load(k, guest=msg.guest_query_id is not None)
+    return _load(k)
 
 
 type Album = list[tuple[Responder, Message, str]]
@@ -3814,7 +3813,7 @@ async def _shows_error(status: EditHandle) -> AsyncGenerator[None]:
 
 def _open() -> dict[AgentKey, str]:
     '''The state of each open agent.'''
-    idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
+    idle = {(chat_id, thread_id): at for chat_id, thread_id, at in db.ai_idle_sessions()}
     return {
         agent: state
         for k, s in sessions.items()
@@ -3835,9 +3834,9 @@ async def start():
         _arm(task)
     for agent, *_ in db.ai_agents_waiting():
         _poke(AgentKey(agent))
-    for chat_id, thread_id, at, guest in db.ai_idle_sessions():
+    for chat_id, thread_id, at in db.ai_idle_sessions():
         k = (chat_id, thread_id)
-        if (s := Session.restore(k, at, guest=guest)) is None:
+        if (s := Session.restore(k, at)) is None:
             db.set_ai_idle(*k, None)
         else:
             sessions[k] = s
@@ -4064,7 +4063,7 @@ async def _listing() -> str:
     loaded = dict(sessions)
     sizes = await asyncio.gather(*(asyncio.gather(s.context(), s.fixed()) for s in loaded.values()))
     context = dict(zip(loaded, sizes, strict=True))
-    idle = {(chat_id, thread_id): at for chat_id, thread_id, at, _ in db.ai_idle_sessions()}
+    idle = {(chat_id, thread_id): at for chat_id, thread_id, at in db.ai_idle_sessions()}
     waiting = {(c, t): (sid, cwd) for _, c, t, sid, cwd in db.ai_agents_waiting()}
     blocks: list[str] = []
     for k in dict.fromkeys((*sessions, *waiting)):
@@ -4080,7 +4079,11 @@ async def _listing() -> str:
             if (given := given_name(agent)) is not None:
                 head += f' {html.escape(given)}'
         else:
-            head = f'Chat {_code(chat_id)}' + (f' topic {_code(thread_id)}' if thread_id else '')
+            head = f'Chat {_code(chat_id)}'
+            if guest(thread_id):
+                head += ' guest messages'
+            elif thread_id:
+                head += f' topic {_code(thread_id)}'
         facts = [state or 'closed']
         if agent is not None and isolated(agent):
             facts.append('isolated')

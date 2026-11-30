@@ -4,7 +4,8 @@ This document covers the life of a session in `inoue/ai/session.py`: its
 directory, its forks, its idle period, its compactions and the stop of inoue.
 
 Each chat or topic has one session, recorded in the `AiSession` table, and the
-guest messages of a chat share one. The sessions of a chat other than the
+guest messages of a chat share one of their own, since a guest answer takes a
+system prompt and tools of its own. The sessions of a chat other than the
 private chat of `USER_ID` with the bot run in `assets/ai_chats/<chat id>` until
 `/clear` gives another directory, so that a turn without the shell reaches only
 the files of its own chat.

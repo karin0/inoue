@@ -26,6 +26,9 @@ if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
 
 NAME_CHARS = 64
+# The topic of the session of the guest messages of a chat, which no topic of
+# Telegram has, so that it differs from the session of the chat itself.
+GUEST_TOPIC = -1
 
 _ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,31}')
 _TOPIC = re.compile(r'topic-(\d+)')
@@ -54,6 +57,13 @@ def alone(chat_id: int) -> bool:
     trusted with what only `USER_ID` may see or steer. Each topic of such a
     chat runs an agent.'''
     return chat_id == USER_ID
+
+
+def guest(thread_id: int) -> bool:
+    '''Whether the session of the topic `thread_id` answers the guest messages
+    of its chat, where the bot is no member and answers each with one inline
+    message.'''
+    return thread_id == GUEST_TOPIC
 
 
 def agent_of(chat_id: int, thread_id: int) -> AgentKey | None:
