@@ -138,8 +138,9 @@ def _get_logger(name):
     root.addHandler(h)
 
     logger = logging.getLogger(name)
-    logger.addHandler(notify)
-    bot_log.addHandler(notify)
+    # `inoue` holds the modules that log under their own names.
+    for notified in (logger, logging.getLogger('inoue'), bot_log):
+        notified.addHandler(notify)
     # claude-agent-sdk reports each message of Claude Code that it drops at DEBUG.
     for followed in (name, 'inoue', 'bot', 'render_core', 'claude_agent_sdk'):
         logging.getLogger(followed).setLevel(level)
