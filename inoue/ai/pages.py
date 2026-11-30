@@ -123,9 +123,10 @@ def source(url: str, agent: AgentKey) -> Source | None:
     return Source(url.removeprefix(_link()), page[1])
 
 
-def opened(init_data: str) -> str:
+def opened(init_data: str) -> tuple[str, notify.Person]:
     '''The `start_param` of `init_data`, which Telegram signed for `USER_ID` and
-    this bot at most `AUTH_SECS` ago.'''
+    this bot at most `AUTH_SECS` ago, with `USER_ID` as the person who opened
+    the page.'''
     try:
         fields = dict(parse_qsl(init_data, keep_blank_values=True))
         signature = fields.pop('signature')
@@ -136,27 +137,28 @@ def opened(init_data: str) -> str:
             f'{bot.bot.id}:WebAppData\n{lines}'.encode(),
         )
         age = time.time() - int(fields['auth_date'])
-        user = json.loads(fields['user'])['id']
+        person = notify.Person.of(json.loads(fields['user']))
     except (KeyError, ValueError, TypeError, InvalidSignature) as e:
         raise PermissionError(f'Invalid init data: {type(e).__name__}') from e
     if age > AUTH_SECS:
         raise PermissionError(f'Init data of {age:.0f} seconds ago')
-    if user != USER_ID:
-        raise PermissionError(f'Init data of user {user}')
-    return fields.get('start_param', '')
+    if person.id != USER_ID:
+        raise PermissionError(f'Init data of user {person.id}')
+    return fields.get('start_param', ''), person
 
 
-def _page(request: web.Request) -> tuple[str, Page]:
-    '''The id and the row of the page that `request` opened.'''
+def _page(request: web.Request) -> tuple[str, Page, notify.Person]:
+    '''The id and the row of the page that `request` opened, and the person
+    who opened it.'''
     try:
-        id = opened(request.headers.get('Authorization', '').removeprefix('tma '))
+        id, person = opened(request.headers.get('Authorization', '').removeprefix('tma '))
     except PermissionError as e:
         # Every host of the network reaches this address.
         log.info('page: refused: %s', e)
         raise web.HTTPUnauthorized(text='Open this page from its link in Telegram.') from e
     if (page := page_of(id)) is None:
         raise web.HTTPNotFound(text='No such page.')
-    return id, page
+    return id, page, person
 
 
 async def _loader(_: web.Request) -> web.Response:
@@ -164,7 +166,7 @@ async def _loader(_: web.Request) -> web.Response:
 
 
 async def _html(request: web.Request) -> web.Response:
-    _, (_, path, _) = _page(request)
+    _, (_, path, _), _ = _page(request)
     try:
         html = Path(path).read_bytes()
     except OSError as e:
@@ -190,9 +192,10 @@ async def _answer(
 
 
 async def _respond(
-    page: Page, body: str, tools: notify.Tools, *, preview: bool
+    page: Page, body: str, tools: notify.Tools, by: notify.Person | None
 ) -> tuple[object, dict[notify.Agent, str], bool]:
-    '''`_answer` for the request with `body` that `USER_ID` sends from `page`.'''
+    '''`_answer` for the request with `body` that the person `by` sends from
+    `page`, or a screenshot without `by`.'''
     owner, path, on_request = page
     if on_request is None:
         raise web.HTTPNotFound(text='This page takes no requests.')
@@ -202,7 +205,9 @@ async def _respond(
         raise web.HTTPBadRequest(text='The body is no JSON.') from e
     async with _lock:
         try:
-            stdin = {'request': query, 'preview': preview}
+            stdin = {'request': query, 'preview': by is None}
+            if by is not None:
+                stdin |= notify.requester(by)
             return await _answer(on_request, stdin, owner, tools)
         except ValueError as e:
             log.warning('page: %s: %s', tilde(path), e)
@@ -213,7 +218,7 @@ async def screenshot_request(page: Page, tools: notify.Tools, body: str) -> web.
     '''The response to the request with `body` that `page` sends in a
     screenshot, which starts no turn.'''
     try:
-        result, _, _ = await _respond(page, body, tools, preview=True)
+        result, _, _ = await _respond(page, body, tools, None)
     except web.HTTPException as e:
         return e
     return web.json_response({'result': result})
@@ -249,9 +254,9 @@ class Source:
 
 
 async def _request(turn: Turn, tools: notify.Tools, request: web.Request) -> web.Response:
-    id, page = _page(request)
-    notify.admit(id, None)
-    result, woken, wait = await _respond(page, await request.text(), tools, preview=False)
+    id, page, person = _page(request)
+    notify.admit(id, person)
+    result, woken, wait = await _respond(page, await request.text(), tools, person)
     tasks = [
         create_task(turn(agent, text, Source(id, page[1], wait))) for agent, text in woken.items()
     ]

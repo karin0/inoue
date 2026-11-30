@@ -8,6 +8,7 @@ from inoue.ai import notify, remote
 from inoue.ai.agents import agents_tool
 from inoue.ai.chat_tools import strict
 from inoue.db import db
+from inoue.env import USER_ID
 
 from .conftest import EAST, SOUTH, agent_at
 
@@ -92,8 +93,11 @@ async def test_the_agents_tool_takes_no_arguments():
         await strict(agents_tool(agent_at(OWNER), list)).handler({'a': 1})
 
 
-def test_a_request_of_an_agent_tells_its_id():
-    assert notify.requester(None) == {}
+def test_a_request_tells_its_agent_by_its_id_or_its_person_by_the_account():
+    owner = notify.Person.of({'id': USER_ID, 'first_name': 'Ann', 'last_name': 'Lee'})
+    assert notify.requester(owner) == {'from': {'id': USER_ID, 'name': 'Ann Lee', 'role': 'owner'}}
+    visitor = notify.Person.of({'id': 77, 'first_name': 'Vis', 'username': 'vis'})
+    assert notify.requester(visitor) == {'from': {'id': 77, 'name': 'Vis', 'username': 'vis'}}
     assert notify.requester(agent_at(EAST)) == {'agent': 'east'}
     assert notify.requester(agent_at(SOUTH)) == {'agent': 'topic-32'}
     assert notify.requester(FAR) == {'agent': 'far@Other_Bot'}
@@ -118,7 +122,7 @@ def test_the_requests_of_agents_start_a_limited_number_of_turns_of_other_agents(
     with pytest.raises(ValueError, match='the 3 turns'):
         notify.admit('page', agent_at(SOUTH))
 
-    notify.admit(50, None)
+    notify.admit(50, notify.Person(USER_ID, None, None))
     notify.admit(50, agent_at(EAST))
     # A request of an agent of another bot counts like the others.
     assert notify.started(50, {FAR: 'a', agent_at(EAST): 'b'}, FAR) == {agent_at(EAST): 'b'}

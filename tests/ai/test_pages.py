@@ -155,8 +155,9 @@ def test_the_guide_states_the_limits_of_a_request():
 
 
 def test_init_data_that_telegram_signed_for_the_owner_give_their_start_param():
-    assert pages.opened(init_data('abc')) == 'abc'
-    assert pages.opened(init_data()) == ''
+    owner = notify.Person(USER_ID, None, None)
+    assert pages.opened(init_data('abc')) == ('abc', owner)
+    assert pages.opened(init_data()) == ('', owner)
 
 
 def test_the_signature_check_accepts_what_telegram_signed_in_production(
@@ -166,7 +167,10 @@ def test_the_signature_check_accepts_what_telegram_signed_in_production(
     monkeypatch.setattr(pages.bot.bot, 'id', 7342037359)
     monkeypatch.setattr(pages, 'USER_ID', 279058397)
     monkeypatch.setattr(pages.time, 'time', lambda: 1733584787)
-    assert pages.opened(SAMPLE) == ''
+    assert pages.opened(SAMPLE) == (
+        '',
+        notify.Person(279058397, 'Vladislav + - ? / Kibenko', 'vdkfrost'),
+    )
     with pytest.raises(PermissionError, match='InvalidSignature'):
         pages.opened(SAMPLE.replace('chat_type=private', 'chat_type=group'))
 
@@ -455,7 +459,8 @@ async def test_a_failed_request_answers_500_and_warns_the_owner(
 TABLE = '''
 import json, sys
 q = json.load(sys.stdin)
-print(json.dumps({'result': q.get('agent'), 'notify': {'east': 'yours', 'topic-32': 'wait'}}))
+by = q['agent'] if 'agent' in q else q['from']
+print(json.dumps({'result': by, 'notify': {'east': 'yours', 'topic-32': 'wait'}}))
 '''
 
 
@@ -467,7 +472,11 @@ async def test_a_notify_object_starts_a_turn_of_each_agent_of_its_ids(
     handler.write_text(f'#!{sys.executable}\n{TABLE}')
     source = pages.Source(id, str(html))
     async with serving() as (url, started):
-        assert await post(f'{url}request', init_data(id), 1) == (200, '{"result": null}')
+        owner = {'id': USER_ID, 'name': '?', 'role': 'owner'}
+        assert await post(f'{url}request', init_data(id), 1) == (
+            200,
+            json.dumps({'result': owner}),
+        )
         assert started == [(agent_at(EAST), 'yours', source), (agent_at(SOUTH), 'wait', source)]
 
 

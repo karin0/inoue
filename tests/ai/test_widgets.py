@@ -220,7 +220,8 @@ async def test_the_edit_tool_replaces_the_chat_data_after_a_running_request(requ
 TABLE = '''
 import json, sys
 q = json.load(sys.stdin)
-data = f"{q.get('agent')}:{q['request']}"
+by = q['agent'] if 'agent' in q else f"{q['from']['name']} {q['from']['role']}"
+data = f"{by}:{q['request']}"
 print(json.dumps({'data': data, 'notify': {'east': 'yours', 'topic-32': 'wait'}}))
 '''
 
@@ -232,7 +233,7 @@ async def test_a_notify_object_is_for_the_agents_of_its_ids(handler: Path, reque
         REF,
         {agent_at(EAST): 'yours', agent_at(SOUTH): 'wait'},
     )
-    assert calls(requests) == [edit('None:tap'), answered('tap', None)]
+    assert calls(requests) == [edit('Host owner:tap'), answered('tap', None)]
 
 
 @pytest.mark.usefixtures('players')

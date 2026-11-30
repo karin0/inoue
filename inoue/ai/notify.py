@@ -1,19 +1,47 @@
 '''The `notify` of the `on_request` of a page or a widget, which starts turns
 of agents, and the requests that agents send to the `on_request`.'''
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .agents import agent_id, agent_with_id
+from .chat_tools import named
 from .remote import Remote, remote_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from contextlib import AbstractAsyncContextManager
 
-    from .chat_tools import AgentKey
+    from .chat_tools import AgentKey, Fields
 
 # An agent of this bot, or an agent of another bot.
 type Agent = AgentKey | Remote
+
+
+@dataclass(frozen=True, slots=True)
+class Person:
+    '''The Telegram account that sent a request from a page or a widget.'''
+
+    id: int
+    name: str | None
+    username: str | None
+
+    @classmethod
+    def of(cls, user: Mapping[str, object]) -> Person:
+        '''The person of `user`, a Telegram `User` as JSON.'''
+        match user:
+            case {'id': int(id)}:
+                pass
+            case _:
+                raise TypeError(f'No user id: {user}')
+        names = [n for k in ('first_name', 'last_name') if isinstance(n := user.get(k), str) and n]
+        username = user.get('username')
+        return cls(id, ' '.join(names) or None, username if isinstance(username, str) else None)
+
+
+# Whoever sent a request to an `on_request`.
+type Requester = Agent | Person
+
 # Serves the tools of an agent to the `on_request` of its pages and widgets
 # while one of them runs, and yields the directory that `shell.ask` takes.
 type Tools = Callable[[AgentKey], AbstractAsyncContextManager[str]]
@@ -47,22 +75,23 @@ def texts(notify: object, owner: AgentKey) -> dict[Agent, str]:
     raise ValueError(f'Invalid notify: {notify}')
 
 
-def requester(by: Agent | None) -> dict[str, str]:
-    '''The fields that the stdin of an `on_request` has for a request of the
-    agent `by`, or of `USER_ID` for None.'''
+def requester(by: Requester) -> Fields:
+    '''The field that the stdin of an `on_request` has for a request of `by`:
+    the id of an agent as `agent`, or a person as `from`, whom Telegram gives
+    with the request.'''
     match by:
-        case None:
-            return {}
+        case Person(id=id, name=name, username=username):
+            return {'from': {'id': id, **named(name, username, id)}}
         case int():
             return {'agent': agent_id(by)}
         case Remote():
             return {'agent': by.id}
 
 
-def admit(target: int | str, by: Agent | None):
-    '''Takes a request to `target` like `requester`, which `USER_ID` sends at
-    any time and an agent only while turns are left.'''
-    if by is None:
+def admit(target: int | str, by: Requester):
+    '''Takes a request of `by` to `target`, which a person sends at any time
+    and an agent only while turns are left.'''
+    if isinstance(by, Person):
         _left.pop(target, None)
     elif not _left.get(target, WAKES):
         raise ValueError(

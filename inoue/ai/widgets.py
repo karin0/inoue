@@ -69,7 +69,7 @@ async def answer(query: object, tools: notify.Tools) -> tuple[Ref, dict[notify.A
     match query:
         case {
             'id': str(id),
-            'from': {'id': int(sender)},
+            'from': {'id': int(sender)} as user,
             'chat': {'id': int(chat_id)},
             'message_id': int(telegram_id),
             'data': str(request),
@@ -80,12 +80,13 @@ async def answer(query: object, tools: notify.Tools) -> tuple[Ref, dict[notify.A
             and (found := recorded_at(chat_id, telegram_id)) is not None
         ):
             message_id = found[0]
+            by = notify.Person.of(user)
         case _:
             raise ValueError(f'Unknown widget query: {query}')
-    notify.admit(message_id, None)
+    notify.admit(message_id, by)
     async with _lock:
         try:
-            result, woken = await _run(message_id, on_request, request, None, tools)
+            result, woken = await _run(message_id, on_request, request, by, tools)
             await answer_widget_query(id, result)
         except (ValueError, TelegramError) as e:
             log.warning('widget: %d: %s: %s', message_id, type(e).__name__, e)
@@ -112,7 +113,7 @@ async def request(
 
 
 async def _run(
-    message_id: Ref, on_request: str, request: str, by: notify.Agent | None, tools: notify.Tools
+    message_id: Ref, on_request: str, request: str, by: notify.Requester, tools: notify.Tools
 ) -> tuple[str | None, dict[notify.Agent, str]]:
     '''The `result` and the `notify` texts of `on_request` for `request` of
     `by`, whose `data` becomes the chat data.'''
