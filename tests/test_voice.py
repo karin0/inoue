@@ -19,7 +19,7 @@ from .fakes import HOST, FakeResponder, settle
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from inoue.ytdlp import Report
+    from inoue.yt_download import Report
 
 REQUEST = VoiceRequest('https://youtu.be/dQw4w9WgXcQ', VoiceArgs())
 

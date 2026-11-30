@@ -4,7 +4,6 @@ import math
 import os
 import re
 import string
-import time
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -55,12 +54,12 @@ from .ffmpeg import (
 from .log import is_debug, log
 from .render_context import LRUDict
 from .voice_args import VOICE, VoiceArgs
+from .yt_download import Report, create_ytdlp, extract, megabytes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Sequence
 
     from yt_dlp import YoutubeDL
-    from yt_dlp.postprocessor.common import PostProcessor
 
 REG_URL = re.compile(
     r'(?:(?:https?|voice)://|(www\.))([-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))'
@@ -157,14 +156,8 @@ MAX_FILE_SIZE = min(UPLOAD_LIMIT, 100 << 20)
 MAX_MERGE_SIZE = MAX_FILE_SIZE * 97 // 100
 ASSETS_DIR = 'assets/yt'
 OUTTMPL = os.path.join(ASSETS_DIR, '%(title).120B [%(id)s].%(ext)s')
-COOKIE_FILE = os.environ.get('YT_DLP_COOKIE_FILE')
 # The word after a URL that turns the status of its download off.
 SILENT = 's'
-
-# Bilibili assigns each stream to one of its hosts, some of which can be slow from
-# a given network, and every such host accepts the URL signed for another.
-BILIBILI_HOST = os.environ.get('BILIBILI_CDN_HOST')
-BILIBILI_HOSTS = re.compile(r'upos-[\w-]+\.(?:bilivideo\.com|akamaized\.net)')
 
 # The thumbnail should be in JPEG format and less than 200 kB in size.
 # A thumbnail's width and height should not exceed 320.
@@ -184,7 +177,6 @@ _media_cache: LRUDict[str, CachedPayload] = LRUDict()
 _voice_cache: LRUDict[tuple[str, VoiceArgs], tuple[CachedPayload, str]] = LRUDict()
 
 type Media = Video | Audio | Document
-type Report = Callable[[str], None]
 MEDIA_TYPES = (Video, Audio, Document)
 
 
@@ -364,93 +356,6 @@ class Output:
             )
 
 
-def _rehosting(host: str) -> PostProcessor:
-    from urllib.parse import urlsplit, urlunsplit
-
-    from yt_dlp.postprocessor.common import PostProcessor
-
-    class Rehost(PostProcessor):
-        def run(self, information):
-            for f in cast(list[dict[str, Any]], information.get('formats') or ()):
-                url = urlsplit(f['url'])
-                if BILIBILI_HOSTS.fullmatch(url.netloc):
-                    f['url'] = urlunsplit(url._replace(netloc=host))
-            return [], information
-
-    return Rehost()
-
-
-# yt-dlp calls this after every block of a download, and `_backoff` before every
-# retry, so a download ends within two socket timeouts of the bot stopping.
-def _stop_with_app(_: object = None) -> None:
-    from yt_dlp.utils import DownloadCancelled
-
-    if not app.running:
-        raise DownloadCancelled('the bot is stopping')
-
-
-def _backoff(n: int) -> float:
-    _stop_with_app()
-    return min(2**n, 30)
-
-
-def megabytes(size: float) -> str:
-    return f'{size / (1 << 20):.1f} MB'
-
-
-POSTPROCESSING = {'Merger': 'Merging', 'ExtractAudio': 'Converting', 'VideoConvertor': 'Converting'}
-
-
-class Steps:
-    '''Posts the step that one download is at, and the progress of a stream at
-    most once a second.'''
-
-    __slots__ = ('_post', '_streams', '_posted')
-
-    def __init__(self, post: Report):
-        self._post = post
-        self._streams = 0
-        self._posted = -math.inf
-
-    def extracting(self) -> None:
-        self._post('Extracting')
-
-    def downloading(self, d: Mapping[str, Any]) -> None:
-        if d['status'] == 'finished':
-            self._streams += 1
-            self._posted = -math.inf
-            return
-        if d['status'] != 'downloading' or (now := time.monotonic()) - self._posted < 1:
-            return
-        self._posted = now
-
-        done = d.get('downloaded_bytes') or 0
-        if total := d.get('total_bytes') or d.get('total_bytes_estimate'):
-            text = f'{done * 100 // total}% of {megabytes(total)}'
-        else:
-            text = megabytes(done)
-        if speed := d.get('speed'):
-            text += f' at {megabytes(speed)}/s'
-        self._post(f'Downloading stream {self._streams + 1}: {text}')
-
-    def postprocessing(self, d: Mapping[str, Any]) -> None:
-        if d['status'] == 'started' and (step := POSTPROCESSING.get(d['postprocessor'])):
-            self._post(step)
-
-
-# The steps of the running download, which the one thread of `_executor` sets.
-_steps = Steps(lambda _: None)
-
-
-def _on_progress(d: Mapping[str, Any]) -> None:
-    _stop_with_app()
-    _steps.downloading(d)
-
-
-def _on_postprocess(d: Mapping[str, Any]) -> None:
-    _steps.postprocessing(d)
-
-
 def _size(f: dict[str, Any]) -> int:
     return f.get('filesize') or f.get('filesize_approx') or 0
 
@@ -485,8 +390,6 @@ def _select_video(ctx: dict[str, Any]):
 
 
 def get_ytdlp(audio_only: bool) -> YoutubeDL:
-    from yt_dlp import YoutubeDL
-
     if (ydl := _instances[audio_only]) is not None:
         return ydl
 
@@ -500,54 +403,27 @@ def get_ytdlp(audio_only: bool) -> YoutubeDL:
         fmt = _select_video
         postprocessors = ({'key': 'FFmpegVideoConvertor', 'preferedformat': 'mp4'},)
 
-    # Do not pass 'logger' here, or progress bars will break.
-    opts = {
-        'quiet': not is_debug,
-        'noprogress': not is_debug,
-        'verbose': is_debug,
-        'noplaylist': True,
-        'keepvideo': True,
-        'restrictfilenames': False,
-        'format': fmt,
-        'postprocessors': postprocessors,
-        'outtmpl': OUTTMPL,
-        'writethumbnail': True,
-        'max_filesize': MAX_FILE_SIZE,
-        # The library defaults to no retries, unlike the CLI.
-        'retries': 10,
-        'fragment_retries': 10,
-        'retry_sleep_functions': {'http': _backoff, 'fragment': _backoff},
-        'progress_hooks': (_on_progress,),
-        'postprocessor_hooks': (_on_postprocess,),
-        # Bilibili's CDN answers a request without a Range header with HTTP 567.
-        'http_chunk_size': 10 << 20,
-        # Disable the extractors that accept any host to prevent SSRF.
-        'allowed_extractors': ('default', '-generic', '-mediasite.*'),
-    }
-
-    if COOKIE_FILE:
-        if os.path.exists(COOKIE_FILE):
-            log.info('Using cookie file for yt-dlp: %s', COOKIE_FILE)
-            opts['cookiefile'] = COOKIE_FILE
-        else:
-            log.error('Specified YT_DLP_COOKIE_FILE does not exist: %s', COOKIE_FILE)
-
-    _instances[audio_only] = ydl = YoutubeDL(cast(Any, opts))
-    if BILIBILI_HOST:
-        ydl.add_post_processor(_rehosting(BILIBILI_HOST), when='pre_process')
+    _instances[audio_only] = ydl = create_ytdlp(
+        {
+            'noplaylist': True,
+            'keepvideo': True,
+            'format': fmt,
+            'postprocessors': postprocessors,
+            'outtmpl': OUTTMPL,
+            'writethumbnail': True,
+            'max_filesize': MAX_FILE_SIZE,
+        }
+    )
     return ydl
 
 
 # Serialized to avoid conflicts inside ASSETS_DIR and races on _instances,
 # since _executor has max_workers=1.
 def ytdlp_task(url: str, audio_only: bool, post: Report) -> Output:
-    global _steps
     log.info('yt-dlp: invoking %s (audio_only=%s)', url, audio_only)
-    _steps = Steps(post)
-    _steps.extracting()
-    info = get_ytdlp(audio_only).extract_info(url)
+    info = extract(get_ytdlp(audio_only), url, post, lambda: not app.running)
 
-    if is_debug and info:
+    if is_debug:
 
         def default(o):
             return f'<default: {type(o).__name__}: {o!r}>'
@@ -555,10 +431,7 @@ def ytdlp_task(url: str, audio_only: bool, post: Report) -> Output:
         with open('last_ytdlp_info.json', 'w', encoding='utf-8') as fp:
             json.dump(info, fp, ensure_ascii=False, indent=2, default=default)
 
-    if not info:
-        raise RuntimeError('yt-dlp returned no info')
-
-    return Output(cast(dict[str, Any], info))
+    return Output(info)
 
 
 async def run_ytdlp(url: str, *, audio_only: bool = False, report: Report | None = None) -> Output:

@@ -276,3 +276,11 @@ Claude Code processes of those turns have to outlive it, as systemd does with
 
 `uv sync --all-extras` and `uv run playwright install --only-shell chromium`
 prepare the tree.
+
+`uv run python -m inoue.yt_download <url>` downloads a video into the working
+directory at its best quality. It shares the settings of yt-dlp with `/yt`,
+including `YT_DLP_COOKIE_FILE` and `BILIBILI_CDN_HOST` from its environment, but
+skips the size limit and the conversion to mp4 that Telegram needs, and reads no
+other variable. uv does not install inoue into its environment, so a download
+into another directory runs
+`PYTHONPATH=<tree> <tree>/.venv/bin/python -m inoue.yt_download <url>` there.
