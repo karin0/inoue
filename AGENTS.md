@@ -78,6 +78,10 @@ that leads Claude to the expected action is right even when it glosses over a
 case that the code treats otherwise, and a detail that only makes the prompt
 match the code changes no action and stays out.
 
+The agents of the private chat of `USER_ID` run nearly every turn, so a feature
+of another chat adds nothing to their prompts, such as a role that only
+appears elsewhere, and as little as it can to the code that their sessions run.
+
 The prompts give Claude the facts that it cannot learn otherwise, such as what
 each field of a turn means and where each text goes. A prompt may also caution
 about a fact that Claude could work out but is likely to overlook while acting.
