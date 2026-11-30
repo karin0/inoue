@@ -13,6 +13,7 @@ from telegram.error import BadRequest
 
 from bot import MediaPayload, PhotoPayload, StickerPayload
 from inoue.ai import chat_tools, packs
+from inoue.ai.known import Known
 from inoue.db import db
 
 from .conftest import agent_at
@@ -101,6 +102,18 @@ def text(result: dict[str, Any]) -> str:
     return result['content'][0]['text']
 
 
+NOTHING = Known({}, {}, {}, None)
+
+
+def stickers_tool(
+    history: ChatHistory | None, agent: AgentKey | None, known: Known = NOTHING
+) -> SdkMcpTool[StickersArgs]:
+    async def read() -> Known:
+        return known
+
+    return packs.stickers_tool(history, agent, read)
+
+
 async def run(tool: SdkMcpTool[StickersArgs], args: StickersArgs) -> dict[str, Any]:
     return await tool.handler(args)
 
@@ -115,7 +128,7 @@ def pixel(im: Image.Image, xy: tuple[int, int]) -> tuple[int, int, int]:
 
 
 async def test_the_tool_saves_and_removes_packs_by_their_names():
-    tool = packs.stickers_tool(None, None)
+    tool = stickers_tool(None, None)
     assert json.loads(text(await run(tool, {}))) == []
     assert text(await run(tool, {'name': 'Cats_by_bot', 'save': True})) == 'Saved Cats.'
     assert (await run(tool, {'name': 'cats_by_bot', 'save': True}))['is_error']
@@ -133,14 +146,14 @@ async def test_the_tool_saves_and_removes_packs_by_their_names():
 
 async def test_the_list_shows_the_error_of_a_pack_that_telegram_no_longer_has():
     db.add_ai_sticker_pack('gone_by_bot')
-    tool = packs.stickers_tool(None, None)
+    tool = stickers_tool(None, None)
     assert json.loads(text(await run(tool, {}))) == [
         {'name': 'gone_by_bot', 'error': 'Stickerset_invalid'}
     ]
 
 
 async def test_a_pack_shows_as_a_grid_that_is_drawn_once(telegram: AsyncMock):
-    tool = packs.stickers_tool(None, None)
+    tool = stickers_tool(None, None)
     result = await run(tool, {'name': 'cats_by_bot'})
     assert json.loads(text(result))['pack'] == 'cats_by_bot'
     shown = result['content'][1]
@@ -180,7 +193,7 @@ async def test_the_grid_of_a_large_pack_shrinks_its_cells_to_fill_the_side_that_
     monkeypatch.setitem(
         PACKS, 'big_by_bot', StickerSet('big_by_bot', 'Big', stickers, Sticker.REGULAR)
     )
-    result = await run(packs.stickers_tool(None, None), {'name': 'big_by_bot'})
+    result = await run(stickers_tool(None, None), {'name': 'big_by_bot'})
     grid = Image.open(io.BytesIO(base64.b64decode(result['content'][1]['data'])))
     rows = -(-count // packs.COLUMNS)
     cell = grid.width // packs.COLUMNS - packs.GAP
@@ -209,7 +222,7 @@ def placed(reader: AgentKey | None) -> dict[str, Any]:
 
 
 async def test_a_note_finds_its_sticker_at_its_number_in_its_pack():
-    tool = packs.stickers_tool(cast('ChatHistory', History()), None)
+    tool = stickers_tool(cast('ChatHistory', History()), None)
     assert text(await run(tool, {'note': 'Hugs', 'sticker': 'cats_by_bot/0'})) == 'Noted.'
     assert text(await run(tool, {'note': 'crying hug', 'message_id': 1})) == 'Noted.'
     await run(tool, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
@@ -225,7 +238,7 @@ async def test_a_note_finds_its_sticker_at_its_number_in_its_pack():
 
 
 async def test_each_session_writes_and_reads_only_the_notes_of_its_agent(telegram: AsyncMock):
-    main, claw, guest = (packs.stickers_tool(None, a) for a in (agent_at(3), agent_at(5), None))
+    main, claw, guest = (stickers_tool(None, a) for a in (agent_at(3), agent_at(5), None))
     # A note written before notes had times has none.
     with db.conn:
         db.conn.execute(
@@ -264,8 +277,36 @@ async def test_each_session_writes_and_reads_only_the_notes_of_its_agent(telegra
     assert placed(agent_at(3))['note'] == 'weeping'
 
 
+async def test_a_sticker_alone_reads_its_note():
+    tool = stickers_tool(None, None)
+    assert json.loads(text(await run(tool, {'sticker': 'cats_by_bot/2'}))) == {
+        'sticker': 'cats_by_bot/2',
+        'emoji': '😭',
+    }
+    await run(tool, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
+    assert json.loads(text(await run(tool, {'sticker': 'cats_by_bot/2'}))) == {
+        'sticker': 'cats_by_bot/2',
+        'emoji': '😭',
+        'at': AT,
+        'note': 'crying',
+    }
+
+
+async def test_a_pack_gives_the_notes_that_the_context_holds_as_true():
+    known = Known({}, {}, {}, None, notes={'cats_by_bot/0': {'at': AT, 'note': 'hug'}})
+    tool = stickers_tool(None, None, known)
+    await run(tool, {'note': 'hug', 'sticker': 'cats_by_bot/0'})
+    await run(tool, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
+    listing = json.loads(text(await run(tool, {'name': 'cats_by_bot', 'text_only': True})))
+    assert listing['stickers'] == [
+        {'number': 0, 'emoji': '🥰', 'note': True},
+        {'number': 1, 'emoji': None},
+        {'number': 2, 'emoji': '😭', 'at': AT, 'note': 'crying'},
+    ]
+
+
 async def test_a_note_of_a_sticker_that_left_its_pack_says_so(monkeypatch: pytest.MonkeyPatch):
-    tool = packs.stickers_tool(None, None)
+    tool = stickers_tool(None, None)
     await run(tool, {'note': 'hug', 'sticker': 'cats_by_bot/0'})
     await run(tool, {'note': 'dog hug', 'sticker': 'dogs_by_bot/0'})
     cats = PACKS['cats_by_bot']
@@ -299,7 +340,7 @@ async def test_a_note_of_a_sticker_that_left_its_pack_says_so(monkeypatch: pytes
     ],
 )
 async def test_a_note_needs_a_sticker(args: StickersArgs, message: str):
-    tool = packs.stickers_tool(cast('ChatHistory', History()), None)
+    tool = stickers_tool(cast('ChatHistory', History()), None)
     with pytest.raises(ValueError, match=message):
         await run(tool, args)
     assert db.ai_sticker_notes('', None) == []
@@ -307,7 +348,7 @@ async def test_a_note_needs_a_sticker(args: StickersArgs, message: str):
 
 async def test_a_note_by_a_message_needs_the_history_of_the_chat():
     with pytest.raises(ValueError, match='no history'):
-        await run(packs.stickers_tool(None, None), {'note': 'x', 'message_id': 1})
+        await run(stickers_tool(None, None), {'note': 'x', 'message_id': 1})
 
 
 @pytest.mark.parametrize(
@@ -320,6 +361,6 @@ async def test_a_note_by_a_message_needs_the_history_of_the_chat():
     ],
 )
 async def test_the_tool_takes_one_use_at_a_time(args: StickersArgs):
-    result = await run(packs.stickers_tool(None, None), args)
+    result = await run(stickers_tool(None, None), args)
     assert result['is_error']
     assert text(result).startswith('Give')

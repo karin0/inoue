@@ -20,15 +20,17 @@ from inoue.db import db
 from inoue.log import log
 from inoue.text import visible
 
+from . import tool_socket
 from .chat_tools import IMAGE_SIDE, AgentKey, Ref, ToolResult, error, image, stamp
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Awaitable, Callable, Iterable
 
     from claude_agent_sdk import SdkMcpTool
     from telegram import StickerSet
 
     from .chat_tools import Fields, History
+    from .known import Known
 
 GRID_DIR = Path('assets/ai_stickers')
 # The side of a cell, which shrinks so that the grid of a large pack fits
@@ -144,12 +146,21 @@ async def _grid_of(s: StickerSet) -> bytes:
     return data
 
 
-async def _show(s: StickerSet, reader: AgentKey | None, *, grid: bool) -> ToolResult:
+async def _show(
+    s: StickerSet,
+    reader: AgentKey | None,
+    known: Callable[[], Awaitable[Known]],
+    *,
+    grid: bool,
+) -> ToolResult:
     noted = notes((x.file_unique_id for x in s.stickers), reader)
     entries: list[Fields] = [
         {'number': i, 'emoji': x.emoji, **noted.get(x.file_unique_id, {})}
         for i, x in enumerate(s.stickers)
     ]
+    if not tool_socket.FROM_COMMAND.get():
+        held = await known()
+        entries = [held.unnoted(e, f'{s.name}/{i}') for i, e in enumerate(entries)]
     listing = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
     content = [{'type': 'text', 'text': json.dumps(listing, ensure_ascii=False)}]
     if grid:
@@ -194,9 +205,12 @@ async def _noted(query: str, reader: AgentKey | None) -> ToolResult:
     return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
 
-def stickers_tool(history: History | None, agent: AgentKey | None) -> SdkMcpTool[StickersArgs]:
+def stickers_tool(
+    history: History | None, agent: AgentKey | None, known: Callable[[], Awaitable[Known]]
+) -> SdkMcpTool[StickersArgs]:
     '''The stickers tool, whose notes `agent` writes and reads as `notes`
-    shows them, which is None for a session without an agent.'''
+    shows them, which is None for a session without an agent, and whose
+    listing of a pack leaves out the notes that the context `known` holds.'''
 
     async def of_message(message_id: int) -> Sticker:
         if history is None:
@@ -217,6 +231,12 @@ def stickers_tool(history: History | None, agent: AgentKey | None) -> SdkMcpTool
         db.set_ai_sticker_note(s.file_unique_id, s.set_name, agent, int(time.time()), text)
         return {'content': [{'type': 'text', 'text': 'Noted.'}]}
 
+    async def read(address: str) -> ToolResult:
+        s = (await sticker(address)).content
+        noted = notes((s.file_unique_id,), agent).get(s.file_unique_id, {})
+        entry = {'sticker': address, 'emoji': s.emoji, **noted}
+        return {'content': [{'type': 'text', 'text': json.dumps(entry, ensure_ascii=False)}]}
+
     @tool(
         'stickers',
         'Without arguments, list the sticker packs that you saved. With the `name` of a '
@@ -227,7 +247,8 @@ def stickers_tool(history: History | None, agent: AgentKey | None) -> SdkMcpTool
         '`note` and either a `sticker` as `<pack>/<number>` or the `message_id` of a '
         'message with a sticker, write your note that describes the sticker, which will '
         'appear wherever the sticker does, beside its emoji, and in place of your earlier one, '
-        'or delete it with an empty `note`, and with a `query`, find the notes that hold it.',
+        'or delete it with an empty `note`. With a `sticker` alone, read your note on it, '
+        'and with a `query`, find the notes that hold it.',
         StickersArgs,
     )
     async def stickers(args: StickersArgs) -> ToolResult:
@@ -236,11 +257,13 @@ def stickers_tool(history: History | None, agent: AgentKey | None) -> SdkMcpTool
                 return await note((await sticker(address)).content, text)
             case {'note': str(text), 'message_id': int(id)} if len(args) == 2:
                 return await note(await of_message(id), text)
+            case {'sticker': str(address)} if len(args) == 1:
+                return await read(address)
             case {'query': str(query)} if len(args) == 1:
                 return await _noted(query, agent)
             case {'name': str(name)} if args.keys() <= {'name', 'text_only'}:
                 s = await bot.get_sticker_set(name)
-                return await _show(s, agent, grid=not args.get('text_only'))
+                return await _show(s, agent, known, grid=not args.get('text_only'))
             case {'name': str(name), 'save': True} if len(args) == 2:
                 s = await bot.get_sticker_set(name)
                 if not db.add_ai_sticker_pack(s.name):
@@ -255,7 +278,7 @@ def stickers_tool(history: History | None, agent: AgentKey | None) -> SdkMcpTool
             case _:
                 return error(
                     'Give nothing, a `name` with an optional `text_only` or `save`, a `note` '
-                    'with a `sticker` or a `message_id`, or a `query`.'
+                    'with a `sticker` or a `message_id`, a `sticker` alone, or a `query`.'
                 )
 
     return stickers

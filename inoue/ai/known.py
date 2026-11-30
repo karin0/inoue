@@ -2,7 +2,7 @@ import json
 import os
 import re
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from .mtproto import Fields
 
 _CONTEXT = ('chat', 'bot')
+# The fields of a note beside the `sticker` of a media or of an entry of the
+# stickers tool.
+_NOTE = ('at', 'note')
 # The formatting that Claude means a text to have. Italics, lists, `__`, `==`
 # and a `$` pair without LaTeX stay out, since plain texts write the same
 # characters as factors, names, amounts and operators, and Telegram's parser
@@ -161,9 +164,10 @@ def read(session_id: str, cwd: str) -> list[SessionMessage]:
 
 @dataclass(frozen=True, slots=True)
 class Known:
-    '''The messages of a chat that the context of a session holds, which a
-    prompt or a tool result gives again by reference, and the fields of the
-    prompts that a prompt leaves out while they stay the same.'''
+    '''The messages of a chat and the notes on stickers that the context of a
+    session holds, which a prompt or a tool result gives again by reference,
+    and the fields of the prompts that a prompt leaves out while they stay the
+    same.'''
 
     # The id that the API gave each message of Claude with a text.
     answers: Collection[str]
@@ -179,6 +183,9 @@ class Known:
     sent: Collection[int] = ()
     # Those of `sent` whose answers follow the latest prompt, in their order.
     told: Sequence[int] = ()
+    # The fields of the latest note at each `<pack>/<number>` of a sticker,
+    # which are empty when the sticker appeared without one.
+    notes: Mapping[str, Fields] = field(default_factory=dict)
 
     @classmethod
     def read(cls, session_id: str, cwd: str) -> Known:
@@ -187,6 +194,7 @@ class Known:
         messages: dict[int, tuple[object, object, object]] = {}
         context: dict[str, object] = {}
         sender: object = None
+        notes: dict[str, Fields] = {}
 
         def hold(o: Mapping[str, object], prompt: Mapping[str, object]):
             '''Records the prompt `o` about the message `prompt`.'''
@@ -207,6 +215,7 @@ class Known:
                     recent.append(m.message['id'])
                 continue
             for o, prompted in _objects(content):
+                o = _resolved(o, notes)
                 if prompted and isinstance(o, dict):
                     recent.clear()
                     # Claude reads the events that joined a turn after its own.
@@ -215,18 +224,20 @@ class Known:
                             hold(p, prompt)
                 for id, text, media, widget in _messages(o):
                     messages[id] = (text, media, widget)
-        return cls(answers, messages, context, sender, recent)
+        return cls(answers, messages, context, sender, recent, notes=notes)
 
     def trim(self, prompt: Fields) -> Fields:
-        '''`prompt` without the `chat`, `bot` and sender that the context holds,
-        where only the sender `USER_ID` is left out, so that every other sender,
-        such as a visitor, shows its `role` in each prompt.'''
+        '''`prompt` without the `chat`, `bot`, sender and note of its sticker
+        that the context holds, where only the sender `USER_ID` is left out, so
+        that every other sender, such as a visitor, shows its `role` in each
+        prompt.'''
         fields = {k: v for k, v in prompt.items() if k not in self.context or self.context[k] != v}
-        message = cast('Fields', prompt['message'])
+        message = self._unnoted(cast('Fields', prompt['message']))
         # A message that the record lost has no sender.
         sender = message.get('from')
         if isinstance(sender, dict) and sender == self.sender and sender.get('role') == 'owner':
-            fields['message'] = {k: v for k, v in message.items() if k != 'from'}
+            message = {k: v for k, v in message.items() if k != 'from'}
+        fields['message'] = message
         return fields
 
     def seen(self, prompt: Fields) -> Known:
@@ -251,11 +262,29 @@ class Known:
         )
 
     def fold(self, m: Fields) -> Fields:
-        '''`m` by reference when the context holds it, or else `m` itself, such
-        as a message without an id, which the record lacks.'''
-        if (id := cast('int | None', m.get('id'))) is None:
-            return m
-        return {'id': id} if id in self.sent or self.messages.get(id) == _content(m) else m
+        '''`m` by reference when the context holds it, or else `m` without the
+        note of its sticker that the context holds, such as a message without
+        an id, which the record lacks.'''
+        if (id := m.get('id')) is not None and (
+            id in self.sent or self.messages.get(cast('int', id)) == _content(m)
+        ):
+            return {'id': id}
+        return self._unnoted(m)
+
+    def unnoted(self, fields: Fields, address: str) -> Fields:
+        '''`fields` of the sticker at `address` with its note as `true` when it
+        is the latest note at `address` that the context holds.'''
+        note = {k: fields[k] for k in _NOTE if k in fields}
+        if not note or self.notes.get(address) != note:
+            return fields
+        return {k: v for k, v in fields.items() if k not in _NOTE} | {'note': True}
+
+    def _unnoted(self, m: Fields) -> Fields:
+        match m:
+            case {'media': {'sticker': str(address)} as media}:
+                return m | {'media': self.unnoted(cast('Fields', media), address)}
+            case _:
+                return m
 
     def is_own(self, m: Fields, agent: str | None) -> bool:
         '''Whether `m` is an answer of the session or a message that it sent,
@@ -288,6 +317,37 @@ def _objects(content: str | list[dict]) -> Iterator[tuple[object, bool]]:
         except ValueError:
             continue
         yield o, prompted
+
+
+def _resolved(o: object, notes: dict[str, Fields]) -> object:
+    '''`o` with each note on a sticker that it gives as `true` in full from
+    `notes`, which then holds the latest note at each `<pack>/<number>`.'''
+    match o:
+        case {'pack': str(pack), 'stickers': [*stickers]}:
+            return cast('Fields', o) | {
+                'stickers': [
+                    _resolved_at(s, f'{pack}/{n}', notes)
+                    if isinstance(s, dict) and isinstance(n := s.get('number'), int)
+                    else s
+                    for s in stickers
+                ]
+            }
+        case {'sticker': str(address)}:
+            return _resolved_at(cast('Fields', o), address, notes)
+        case dict():
+            return {k: _resolved(v, notes) for k, v in o.items()}
+        case list():
+            return [_resolved(v, notes) for v in o]
+        case _:
+            return o
+
+
+def _resolved_at(fields: Fields, address: str, notes: dict[str, Fields]) -> Fields:
+    note = {k: fields[k] for k in _NOTE if k in fields}
+    if note.get('note') is True:
+        return {k: v for k, v in fields.items() if k not in _NOTE} | notes.get(address, {})
+    notes[address] = note
+    return fields
 
 
 def _joined(o: object) -> list[dict]:

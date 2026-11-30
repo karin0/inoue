@@ -263,6 +263,7 @@ the role `bot` may also include the replies of the bot's other features.
 `more_missed_after`.
 - `sent` lists the ids of the messages containing the texts of your previous answer.
 - A message that you have already seen appears again as only its `id`.
+- The `note` of a sticker appears as `true` when you have already seen it.
 - `chat`, `bot` and the `from` of `message` appear only when they differ from the latest \
 ones that you have seen.
 - The `emoji` of a sticker is chosen by its author, which may or may not match its \
@@ -530,7 +531,7 @@ def _options(
                     dice=dice,
                     agent=sends,
                 ),
-                stickers_tool(history, agent),
+                stickers_tool(history, agent, known),
                 transcript_tool(session_id, cwd),
             )
         ],

@@ -1038,7 +1038,7 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_none_of_its_ow
     first = clients[0].prompts[0]
     missed = {'id': a.message_id + 1, 'from': {'name': 'Alice'}, 'text': 'hi'}
     me = {'name': 'Bot', 'role': 'bot'}
-    sticker = {'id': a.message_id + 4, 'from': me, 'media': {'kind': 'sticker', 'notes': ['x']}}
+    sticker = {'id': a.message_id + 4, 'from': me, 'media': {'kind': 'sticker', 'note': 'x'}}
 
     def result(o: object) -> tuple[str, list[dict]]:
         text = {'type': 'text', 'text': json.dumps(o)}
@@ -1057,8 +1057,8 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_none_of_its_ow
     for id in (a.message_id + 2, a.message_id + 3):
         db.add_ai_answer(CHAT_ID, id, API_ID)
     answer = {'id': a.message_id + 3, 'from': me, 'text': 'answer to a'}
-    # The notes of a sticker may change after the send tool described it.
-    noted = sticker | {'media': {'kind': 'sticker', 'notes': ['x', 'y']}}
+    # The note of a sticker may change after the send tool described it.
+    noted = sticker | {'media': {'kind': 'sticker', 'note': 'y'}}
     monkeypatch.setattr(
         FakeMtproto, 'missed', AsyncMock(return_value=([missed, answer, noted], False))
     )

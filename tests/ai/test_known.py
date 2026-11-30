@@ -248,6 +248,85 @@ def test_a_session_without_a_transcript_knows_nothing(
     assert Known.read(SESSION, str(tmp_path)).fold(m) == m
 
 
+def sticker(address: str, note: str | bool | None = None) -> dict[str, object]:
+    media: dict[str, object] = {'kind': 'sticker', 'emoji': '🥰', 'sticker': address}
+    match note:
+        case None:
+            return media
+        case True:
+            return media | {'note': True}
+        case _:
+            return media | {'at': 'T', 'note': note}
+
+
+@pytest.fixture
+def noted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    listing = {
+        'pack': 'cats',
+        'title': 'Cats',
+        'stickers': [
+            {'number': 1, 'emoji': '🥰', 'note': True},
+            {'number': 2, 'emoji': '😭', 'at': 'T', 'note': 'crying'},
+            {'number': 3, 'emoji': None},
+        ],
+    }
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'media': sticker('cats/0', 'old')})),
+        COMPACT,
+        ('user', prompt(message={'id': 2, 'from': OWNER, 'media': sticker('cats/1', 'a cat')})),
+        ('user', tool_result([{'id': 3, 'from': ALICE, 'media': sticker('cats/2', 'a dog')}])),
+        # The pack has put another sticker at cats/2 since.
+        ('user', tool_result(listing)),
+        ('user', prompt(message={'id': 4, 'from': OWNER, 'media': sticker('cats/1', True)})),
+    )
+    return Known.read(SESSION, str(tmp_path))
+
+
+def test_a_note_that_the_context_holds_last_at_its_sticker_appears_as_true(noted: Known):
+    m = {'id': 5, 'from': ALICE, 'media': sticker('cats/1', 'a cat')}
+    assert noted.fold(m) == m | {'media': sticker('cats/1', True)}
+    m = {'id': 5, 'from': ALICE, 'media': sticker('cats/2', 'crying')}
+    assert noted.fold(m) == m | {'media': sticker('cats/2', True)}
+    message = {'id': 6, 'from': ALICE, 'media': sticker('cats/1', 'a cat')}
+    assert noted.trim({'message': message}) == {
+        'message': message | {'media': sticker('cats/1', True)}
+    }
+    entry = {'number': 2, 'emoji': '😭', 'at': 'T', 'note': 'crying'}
+    assert noted.unnoted(entry, 'cats/2') == {'number': 2, 'emoji': '😭', 'note': True}
+
+
+@pytest.mark.parametrize(
+    'media',
+    [
+        # The context holds a later note at cats/2.
+        sticker('cats/2', 'a dog'),
+        # The context held the note before its compaction.
+        sticker('cats/0', 'old'),
+        # The context held cats/3 without a note.
+        sticker('cats/3', 'a cow'),
+        sticker('cats/4', 'a pig'),
+        sticker('cats/3'),
+    ],
+)
+def test_a_note_that_the_context_lacks_at_its_sticker_appears_in_full(
+    noted: Known, media: dict[str, object]
+):
+    m = {'id': 5, 'from': ALICE, 'media': media}
+    assert noted.fold(m) == m
+
+
+def test_a_message_whose_note_a_prompt_gave_as_true_is_held_with_its_note(noted: Known):
+    assert noted.fold({'id': 4, 'from': OWNER, 'media': sticker('cats/1', 'a cat')}) == {'id': 4}
+    # A note that changed since the context held a message gives the message
+    # again.
+    m = {'id': 3, 'from': ALICE, 'media': sticker('cats/2', 'crying')}
+    assert noted.fold(m) == m | {'media': sticker('cats/2', True)}
+
+
 CHAT = {'type': 'private', 'peer': OWNER}
 ME = {'name': 'Bot', 'username': 'bot'}
 
