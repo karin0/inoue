@@ -267,7 +267,7 @@ def saved(path: object, shown: ToolResult) -> ToolResult:
 
 def stamp(t: datetime) -> str:
     # The local zone is the owner's, and the CLI states today's date in it too.
-    return f'{t.astimezone():%Y-%m-%d %H:%M %z}'
+    return f'{t.astimezone():%Y-%m-%d %H:%M}'
 
 
 def named(name: str | None, username: str | None, id: int | None) -> Fields:

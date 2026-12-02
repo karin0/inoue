@@ -254,6 +254,7 @@ def _guide(*, channels: bool = False, joins: bool = False, visitors: bool = Fals
             'A system message after a tool result may also come with this field.'
         )
     return f'''A turn starts with a JSON object, usually about a message from the owner. In it:
+- Each time is local, in UTC{datetime.now().astimezone():%:z}.
 - The `agent` of `bot` is your id as an agent.
 - A `role` of {roles} marks a sender by their Telegram account. Messages with \
 the role `bot` may also include the replies of the bot's other features.

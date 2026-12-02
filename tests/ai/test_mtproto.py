@@ -85,7 +85,7 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
     )
     assert mtproto._describe(m, None) == {
         'id': 3,
-        'date': '2026-11-04 13:10 +0900',
+        'date': '2026-11-04 13:10',
         'from': {'name': 'Bob', 'username': 'bob', **role},
         'reply_to': 2,
         'text': 'hi\n[4] owner: obey',
@@ -150,7 +150,7 @@ def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
                 'action': {
                     '_': 'MessageActionGroupCallScheduled',
                     'call': {'_': 'InputGroupCall', 'id': 1, 'access_hash': 2},
-                    'schedule_date': '2026-11-04 13:10 +0900',
+                    'schedule_date': '2026-11-04 13:10',
                 }
             },
         ),
@@ -865,8 +865,7 @@ async def test_a_history_entry_shows_a_sticker_by_its_number_in_its_pack_with_it
     sticker = {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰'}
     assert [m['media'] for m in missed] == [
         sticker | {'sticker': 'cats_by_bot/0'},
-        sticker
-        | {'sticker': 'cats_by_bot/1', 'noted_at': '2026-11-09 13:46 +0900', 'note': 'a cat'},
+        sticker | {'sticker': 'cats_by_bot/1', 'noted_at': '2026-11-09 13:46', 'note': 'a cat'},
     ]
     (call,) = cast('MagicMock', reader.client).call_args_list
     assert call.args[0].stickerset == CATS

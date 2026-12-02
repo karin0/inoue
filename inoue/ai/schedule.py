@@ -112,7 +112,7 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
                     t = int(time.time())
                 else:
                     try:
-                        t = int(datetime.strptime(at, '%Y-%m-%d %H:%M %z').timestamp())
+                        t = int(datetime.strptime(at, '%Y-%m-%d %H:%M').astimezone().timestamp())
                     except ValueError:
                         return error(f'`at` takes a time like {stamp(datetime.now())}.')
                     if t <= time.time():

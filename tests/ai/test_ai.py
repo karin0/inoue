@@ -120,7 +120,7 @@ CHAT = {'type': 'private', 'peer': {'name': 'Alice', 'username': 'alice'}}
 BOT = {'name': 'Bot', 'username': 'the_bot'}
 # The sender of a post of the agent of the general topic.
 SIGNED = {'name': 'Bot', 'role': 'bot', 'agent': 'topic-0'}
-DATE = '2026-11-04 13:10 +0900'
+DATE = '2026-11-04 13:10'
 SUMMARY = '<analysis>\nA\n</analysis>\n\n<summary>\nS\n</summary>'
 DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
 
@@ -4598,7 +4598,8 @@ async def test_a_text_sent_to_another_agent_goes_to_its_topic_and_runs_a_turn_th
     assert prompt['turns_left'] == ai.UNATTENDED_TURNS
     # The prompt describes the post as that of a message of the owner.
     assert prompt['bot'] == {'name': 'Bot', 'agent': 'claw'}
-    assert datetime.strptime(prompt['date'], '%Y-%m-%d %H:%M %z').timestamp() >= before - 60
+    posted = datetime.strptime(prompt['date'], '%Y-%m-%d %H:%M').astimezone()
+    assert posted.timestamp() >= before - 60
     assert prompt['message'] == {
         'id': 2,
         'from': {'name': 'Bot', 'role': 'bot', 'agent': 'topic-0'},

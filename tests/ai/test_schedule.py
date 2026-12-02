@@ -41,10 +41,10 @@ async def call(planner: FakePlanner, args: dict) -> tuple[bool, str]:
     return r.get('is_error', False), r['content'][0]['text']
 
 
-async def test_a_task_falls_due_at_the_instant_that_at_gives_in_any_zone():
+async def test_a_task_falls_due_at_the_local_time_that_at_gives():
     planner = FakePlanner()
     t = datetime(2099, 1, 2, 3, 4, tzinfo=UTC)
-    assert await call(planner, {'at': '2099-01-02 12:04 +0900', 'note': 'x'}) == (
+    assert await call(planner, {'at': '2099-01-02 12:04', 'note': 'x'}) == (
         False,
         'Set task 1.',
     )
@@ -56,12 +56,12 @@ async def test_a_task_falls_due_at_the_instant_that_at_gives_in_any_zone():
 @pytest.mark.parametrize(
     'args',
     [
-        {'at': '2099-01-02 12:04', 'note': 'x'},
+        {'at': '2099-01-02 12:04 +0900', 'note': 'x'},
         {'at': 'tomorrow', 'note': 'x'},
-        {'at': '2099-01-02 12:04 +0900', 'note': 'x', 'cancel': 1},
+        {'at': '2099-01-02 12:04', 'note': 'x', 'cancel': 1},
     ],
 )
-async def test_a_task_needs_a_time_with_its_offset_and_no_cancel(args: dict):
+async def test_a_task_needs_a_time_in_its_form_and_no_cancel(args: dict):
     planner = FakePlanner()
     is_error, _ = await call(planner, args)
     assert is_error
@@ -77,7 +77,7 @@ async def test_a_task_without_a_time_falls_due_now():
     assert note == 'x'
 
 
-@pytest.mark.parametrize('args', [{'at': '2099-01-02 12:04 +0900'}, {'note': ' '}])
+@pytest.mark.parametrize('args', [{'at': '2099-01-02 12:04'}, {'note': ' '}])
 async def test_a_task_may_have_no_note(args: dict):
     planner = FakePlanner()
     assert await call(planner, args) == (False, 'Set task 1.')
