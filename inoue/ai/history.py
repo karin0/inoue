@@ -55,6 +55,7 @@ from .chat_tools import (
     AgentKey,
     ChatArgs,
     Fields,
+    Person,
     Ref,
     Tool,
     ToolResult,
@@ -141,9 +142,6 @@ def _seconds(f: Attachment) -> float | None:
         case _:
             # `PTB_TIMEDELTA` makes every duration a `timedelta`.
             return cast('timedelta', f.duration).total_seconds()
-
-
-type Person = tuple[str | None, str | None, int | None]
 
 
 def _sender(m: Message) -> Person:

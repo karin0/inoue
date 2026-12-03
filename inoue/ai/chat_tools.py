@@ -270,6 +270,9 @@ def stamp(t: datetime) -> str:
     return f'{t.astimezone():%Y-%m-%d %H:%M}'
 
 
+type Person = tuple[str | None, str | None, int | None]
+
+
 def named(name: str | None, username: str | None, id: int | None) -> Fields:
     fields: Fields = {'name': visible(name or '?')}
     if username:

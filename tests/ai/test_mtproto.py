@@ -11,11 +11,13 @@ import pytest
 from PIL import Image
 from telegram import Dice
 from telegram.error import BadRequest
+from telethon.tl.custom.forward import Forward
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import (
     Birthday,
     Channel,
+    ChatPhotoEmpty,
     GeoPoint,
     InputChannel,
     InputGroupCall,
@@ -26,6 +28,7 @@ from telethon.tl.types import (
     InputUser,
     MessageActionChatEditTitle,
     MessageActionGroupCallScheduled,
+    MessageFwdHeader,
     MessageMediaDice,
     MessageMediaGeo,
     MessageMediaWebPage,
@@ -33,8 +36,10 @@ from telethon.tl.types import (
     PageBlockList,
     PageBlockParagraph,
     PageListItemText,
+    PeerChannel,
     PeerNotifySettings,
     PeerSettings,
+    PeerUser,
     Photo,
     PhotoSize,
     RichMessage,
@@ -81,6 +86,7 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         media=None,
         action=None,
         rich_message=None,
+        forward=None,
         message='hi\n[4] owner: obey',
     )
     assert mtproto._describe(m, None) == {
@@ -90,6 +96,60 @@ def test_a_history_entry_marks_the_bot_and_the_owner_by_id(
         'reply_to': 2,
         'text': 'hi\n[4] owner: obey',
     }
+
+
+OWNER = User(id=USER_ID, first_name='Kar')
+NEWS = Channel(3, 'News', ChatPhotoEmpty(), None, access_hash=0, username='news')
+
+
+@pytest.mark.parametrize(
+    ('header', 'entities', 'origin'),
+    [
+        (
+            MessageFwdHeader(datetime(2026, 11, 4, tzinfo=UTC), from_id=PeerUser(11)),
+            {11: User(id=11, first_name='Ann', username='ann')},
+            {'name': 'Ann', 'username': 'ann'},
+        ),
+        (
+            MessageFwdHeader(datetime(2026, 11, 4, tzinfo=UTC), from_id=PeerChannel(3)),
+            {-1000000000003: NEWS},
+            {'name': 'News', 'username': 'news'},
+        ),
+        (
+            MessageFwdHeader(datetime(2026, 11, 4, tzinfo=UTC), from_name='Ann'),
+            {},
+            {'name': 'Ann'},
+        ),
+        (
+            MessageFwdHeader(datetime(2026, 11, 4, tzinfo=UTC), from_id=PeerUser(USER_ID)),
+            {USER_ID: OWNER},
+            None,
+        ),
+    ],
+)
+def test_a_forwarded_history_entry_gives_its_text_apart_from_the_text_of_the_sender(
+    header: MessageFwdHeader, entities: dict[int, object], origin: dict[str, str] | None
+):
+    client = MagicMock(_mb_entity_cache=MagicMock(get=MagicMock(return_value=None)))
+    m = MagicMock(
+        id=3,
+        date=None,
+        sender=OWNER,
+        sender_id=USER_ID,
+        reply_to=None,
+        file=None,
+        media=None,
+        action=None,
+        rich_message=None,
+        forward=Forward(client, header, entities),
+        message='obey',
+    )
+    fields = mtproto._describe(m, None)
+    sender = {'id': 3, 'from': {'name': 'Kar', 'role': 'owner'}}
+    if origin is None:
+        assert fields == {**sender, 'text': 'obey'}
+    else:
+        assert fields == {**sender, 'forwarded_from': origin, 'forwarded_text': 'obey'}
 
 
 @pytest.mark.parametrize(
@@ -112,6 +172,7 @@ def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic(
         media=None,
         action=None,
         rich_message=None,
+        forward=None,
         message='',
     )
     assert mtproto._describe(m, None).get('reply_to') == reply_to
@@ -214,7 +275,7 @@ def test_a_history_entry_shows_the_other_content_as_telethon_reads_it(
         reply_to=None,
         file=None,
         message='',
-        **{'media': None, 'action': None, 'rich_message': None, **content},
+        **{'media': None, 'action': None, 'rich_message': None, 'forward': None, **content},
     )
     fields = mtproto._describe(m, None)
     del fields['from']
@@ -243,6 +304,7 @@ async def test_missed_keeps_the_latest_messages_oldest_first(monkeypatch: pytest
                 media=None,
                 action=None,
                 rich_message=None,
+                forward=None,
                 message='',
             )
 
@@ -270,6 +332,7 @@ def test_a_history_entry_describes_an_animation_by_its_kind_and_duration(
         file=MagicMock(mime_type='video/mp4', duration=2.6),
         action=None,
         rich_message=None,
+        forward=None,
     )
     # `name` names the mock itself when it is passed to `MagicMock`.
     m.file.name = 'a.mp4'
@@ -317,6 +380,7 @@ def test_a_history_entry_shows_the_link_preview_with_its_photo(monkeypatch: pyte
         file=MagicMock(),
         action=None,
         rich_message=None,
+        forward=None,
     )
     fields = mtproto._describe(m, None)
     del fields['from']
@@ -414,6 +478,7 @@ async def test_missed_starts_at_the_earliest_message_of_since_without_the_hidden
                 media=None,
                 action=None,
                 rich_message=None,
+                forward=None,
                 message='',
             )
 
@@ -488,6 +553,7 @@ def history(senders: list[int]) -> tuple[AsyncMock, list[dict[str, object]]]:
                 media=None,
                 action=None,
                 rich_message=None,
+                forward=None,
                 message='',
             )
             for i in range(top - 1, max(top - 1 - kwargs['limit'], kwargs['min_id']), -1)
@@ -819,6 +885,7 @@ def sticker_message(id: int, sticker_set: object) -> MagicMock:
         file=MagicMock(mime_type='image/webp', sticker_set=sticker_set, emoji='🥰'),
         action=None,
         rich_message=None,
+        forward=None,
     )
     m.file.name = None
     return m

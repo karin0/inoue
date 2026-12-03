@@ -50,6 +50,7 @@ from .chat_tools import (
     Fields,
     MediaArgs,
     MessageArgs,
+    Person,
     Tool,
     ToolResult,
     alone,
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
     from telegram import Sticker
     from telegram import StickerSet as BotStickerSet
     from telethon.hints import EntityLike
+    from telethon.tl.custom.forward import Forward
     from telethon.tl.patched import Message
     from telethon.tl.types import TypeInputChannel
     from telethon.tl.types.messages import StickerSet, WebPagePreview
@@ -160,15 +162,26 @@ def topic_of(m: Message) -> int | None:
             return None
 
 
+def _person(entity: object, id: int | None) -> Person:
+    username = entity.username if isinstance(entity, User | Channel) else None
+    return get_display_name(entity), username, id
+
+
+def _origin(f: Forward) -> Person:
+    if (id := f.sender_id or f.chat_id) is None:
+        return f.original_fwd.from_name, None, None
+    return _person(f.sender or f.chat, id)
+
+
 def _describe(m: Message, place: Fields | None, *, topics: bool = False) -> Fields:
     '''`m`, whose sticker lies at `place` in its pack, with its forum topic when
     `topics` holds.'''
-    sender = m.sender
-    username = sender.username if isinstance(sender, User | Channel) else None
-    fields: Fields = {
-        'id': m.id,
-        'from': named(get_display_name(sender), username, m.sender_id),
-    }
+    sender = _person(m.sender, m.sender_id)
+    fields: Fields = {'id': m.id, 'from': named(*sender)}
+    key = 'text'
+    if (forward := m.forward) is not None and (origin := _origin(forward)) != sender:
+        fields['forwarded_from'] = named(*origin)
+        key = 'forwarded_text'
     if m.date is not None:
         fields['date'] = stamp(m.date)
     if topics and (t := topic_of(m)) is not None:
@@ -197,7 +210,7 @@ def _describe(m: Message, place: Fields | None, *, topics: bool = False) -> Fiel
     if m.rich_message is not None:
         fields['rich'] = raw(m.rich_message.to_dict())
     if m.message:
-        fields['text'] = visible(m.message)
+        fields[key] = visible(m.message)
     if preview is not None:
         fields['preview'] = preview
     return fields
