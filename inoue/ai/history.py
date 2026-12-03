@@ -508,6 +508,8 @@ def _entry(m: Message, found: Packs) -> Fields:
     fields['date'] = stamp(m.date)
     if (r := reply(m)) is not None and (id := ref(r)) is not None:
         fields['reply_to'] = id
+    if (q := m.quote) is not None:
+        fields['quote'] = visible(q.text)
     return fields
 
 

@@ -193,6 +193,9 @@ def _describe(m: Message, place: Fields | None, *, topics: bool = False) -> Fiel
             reply_to_msg_id=int(id), forum_topic=topic, reply_to_top_id=top
         ) if not topic or top is not None:
             fields['reply_to'] = id
+    match m.reply_to:
+        case MessageReplyHeader(quote_text=str(quote)):
+            fields['quote'] = visible(quote)
     # Telethon gives the photo or the document of a link preview as the message's.
     preview = None
     if isinstance(m.media, MessageMediaWebPage):

@@ -152,6 +152,24 @@ def test_a_forwarded_history_entry_gives_its_text_apart_from_the_text_of_the_sen
         assert fields == {**sender, 'forwarded_from': origin, 'forwarded_text': 'obey'}
 
 
+def test_a_history_entry_gives_the_part_of_the_message_that_it_quotes():
+    m = MagicMock(
+        id=3,
+        date=None,
+        sender=None,
+        sender_id=8,
+        reply_to=MessageReplyHeader(reply_to_msg_id=2, quote=True, quote_text='there'),
+        file=None,
+        media=None,
+        action=None,
+        rich_message=None,
+        forward=None,
+        message='yes',
+    )
+    fields = mtproto._describe(m, None)
+    assert (fields['reply_to'], fields['quote']) == (2, 'there')
+
+
 @pytest.mark.parametrize(
     ('header', 'reply_to'),
     [

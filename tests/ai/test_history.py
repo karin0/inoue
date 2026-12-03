@@ -200,6 +200,20 @@ async def test_the_record_numbers_new_messages_after_the_ids_that_it_holds():
     assert [m['id'] for m in await read({}, latest=1000)] == [500, 501]
 
 
+async def test_an_entry_gives_the_part_of_the_message_that_it_quotes():
+    receive(
+        message(1, 'hi there'),
+        message(
+            2,
+            'yes',
+            reply_to_message=message(1, 'hi there'),
+            quote={'text': 'there', 'position': 3},
+        ),
+    )
+    replied = (await read({}))[1]
+    assert (replied['reply_to'], replied['quote']) == (1, 'there')
+
+
 async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic():
     root = message(1, thread=1, forum_topic_created={'name': 'New Chat', 'icon_color': 0})
     receive(root, message(2, 'hi', thread=1, reply_to_message=root))
