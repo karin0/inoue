@@ -1,7 +1,10 @@
 import asyncio
 import sys
 
+import pytest
+
 from bot import rich_text
+from bot.rich import rich_content
 
 RICH = {
     'blocks': [
@@ -86,3 +89,33 @@ async def test_an_edit_through_do_api_request_raises_no_warning():
         sys.executable, '-W', 'error::UserWarning', '-c', EDIT
     )
     assert await asyncio.wait_for(child.wait(), 60) == 0
+
+
+@pytest.mark.parametrize(
+    ('markdown', 'sent'),
+    [
+        ('所以\n| | A |\n|---|---|\n| x | 1 |', '所以\n\n| | A |\n|---|---|\n| x | 1 |'),
+        ('> So:\n> | A |\n> |---|', '> So:\n>\n> | A |\n> |---|'),
+        ('- **So:**\n  | A |\n  |---|', '- **So:**\n\n  | A |\n  |---|'),
+        ('```a``` b\nSo:\n| A |\n|---|', '```a``` b\nSo:\n\n| A |\n|---|'),
+        ('So:\n\n| A |\n| :-: |', 'So:\n\n| A |\n| :-: |'),
+        ('# So\n| A |\n|---|', '# So\n\n| A |\n|---|'),
+        ('- So\n- | A |\n  |---|', '- So\n- | A |\n  |---|'),
+        ('So:\n| A | B |\n|---|', 'So:\n| A | B |\n|---|'),
+        ('- ```\n  So:\n  | A |\n  |---|\n  ```', '- ```\n  So:\n  | A |\n  |---|\n  ```'),
+    ],
+    ids=[
+        'after-text',
+        'in-quote',
+        'in-item',
+        'after-code-span',
+        'apart',
+        'after-heading',
+        'own-item',
+        'unequal-cells',
+        'in-code-block',
+    ],
+)
+def test_a_table_that_interrupts_a_paragraph_goes_out_apart_from_it(markdown: str, sent: str):
+    rich = rich_content(markdown).api_kwargs['rich_message']
+    assert rich == {'markdown': sent}

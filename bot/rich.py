@@ -2,6 +2,7 @@ import warnings
 
 from typing import TYPE_CHECKING
 
+from pyromark import Options, events_with_range
 from telegram import InlineKeyboardMarkup, InputMessageContent, Message, ReplyParameters
 from telegram.warnings import PTBUserWarning
 
@@ -39,9 +40,38 @@ def rich_text(rich: object) -> str:
 type RichBlocks = Sequence[Mapping[str, object]]
 
 
+_OPTIONS = Options.ENABLE_TABLES | Options.ENABLE_STRIKETHROUGH | Options.ENABLE_TASKLISTS
+
+
+def _for_telegram(markdown: str) -> str:
+    '''`markdown` changed where Telegram reads it differently from GFM. GFM lets
+    a table interrupt a paragraph, but Telegram joins the table to the
+    paragraph as text, so a blank line goes before each table right below a
+    line that is not blank.'''
+    source = markdown.encode()
+    inserts: list[tuple[int, bytes]] = []
+    for event, span in events_with_range(markdown, options=_OPTIONS):
+        match event:
+            case {'Start': {'Table': _}}:
+                line = source.rfind(b'\n', 0, span['start']) + 1
+                prefix = source[line : span['start']]
+                above = source[source.rfind(b'\n', 0, line - 1) + 1 : line - 1]
+                # A table on the line of a list marker starts its item.
+                if line and above.strip(b' \t>') and not prefix.strip(b' \t>'):
+                    # The blank line keeps the `>` of the quotations that hold the table.
+                    inserts.append((line, prefix.rstrip() + b'\n'))
+    pieces: list[bytes] = []
+    copied = 0
+    for at, text in inserts:
+        pieces += (source[copied:at], text)
+        copied = at
+    pieces.append(source[copied:])
+    return b''.join(pieces).decode()
+
+
 def _body(content: str | RichBlocks, html: bool) -> dict[str, object]:
     if isinstance(content, str):
-        return {'html' if html else 'markdown': content}
+        return {'html': content} if html else {'markdown': _for_telegram(content)}
     return {'blocks': content}
 
 
