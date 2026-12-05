@@ -39,7 +39,7 @@ from telegram import (
 )
 from telegram.constants import ChatType, MessageType
 
-from bot import RICH_SOURCES, StickerPayload, bot, download
+from bot import RICH_SOURCES, StickerPayload, bot, download, rich_text
 from bot.payload import ALL_PAYLOAD
 from inoue.db import db
 from inoue.env import USER_ID
@@ -80,7 +80,7 @@ if TYPE_CHECKING:
     from datetime import timedelta
     from typing import Concatenate
 
-    from telegram import Animation, Audio, StickerSet, Video
+    from telegram import Animation, Audio, StickerSet, TextQuote, Video
     from telethon.hints import EntityLike
 
     from bot import MediaPayload, Responder
@@ -509,8 +509,15 @@ def _entry(m: Message, found: Packs) -> Fields:
     if (r := reply(m)) is not None and (id := ref(r)) is not None:
         fields['reply_to'] = id
     if (q := m.quote) is not None:
-        fields['quote'] = visible(q.text)
+        fields['quote'] = quoted(q)
     return fields
+
+
+def quoted(q: TextQuote) -> str:
+    '''The part of a message that `q` quotes.'''
+    # The quote of a rich message has an empty `text` and a rich text for each
+    # quoted block in `rich_texts`, which python-telegram-bot lacks.
+    return visible(q.text or '\n'.join(map(rich_text, q.api_kwargs.get('rich_texts', ()))))
 
 
 def since(chat_id: int, thread_id: int, first: Ref) -> list[tuple[Ref, Message]]:

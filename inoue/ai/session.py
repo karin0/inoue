@@ -121,6 +121,7 @@ from .history import (
     link,
     located,
     packs_of,
+    quoted,
     recorded,
     recorded_at,
     ref,
@@ -3609,7 +3610,7 @@ async def _prompt(
     if r is not None:
         prompt['reply_to'] = rest[-1]
     if (q := msg.quote) is not None:
-        prompt['quote'] = visible(q.text)
+        prompt['quote'] = quoted(q)
     return prompt
 
 

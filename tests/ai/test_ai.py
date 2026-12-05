@@ -50,6 +50,7 @@ from telegram import (
     ReactionTypeEmoji,
     Sticker,
     StickerSet,
+    TextQuote,
     User,
 )
 from telegram import Message as TgMessage
@@ -2093,10 +2094,20 @@ async def test_clear_without_a_session_says_so(clients: list[FakeClient]):
     assert rs.replies == [('No session to clear.', None, None)]
 
 
-async def test_the_prompt_carries_the_quoted_part_of_the_reply(clients: list[FakeClient]):
+@pytest.mark.parametrize(
+    'quote',
+    [
+        TextQuote('two\u200b', 4),
+        TextQuote('', 4, api_kwargs={'rich_texts': [['t', {'type': 'bold', 'text': 'wo'}]]}),
+    ],
+    ids=['plain', 'rich'],
+)
+async def test_the_prompt_carries_the_quoted_part_of_the_reply(
+    clients: list[FakeClient], quote: TextQuote
+):
     rs, msg = guest('why')
     _, msg.reply_to_message = guest('one two three')
-    msg.quote = MagicMock(text='two\u200b')
+    msg.quote = quote
     await handle_ai(rs, msg, 'why')
     assert json.loads(clients[0].prompts[0])['quote'] == 'two'
 

@@ -200,18 +200,31 @@ async def test_the_record_numbers_new_messages_after_the_ids_that_it_holds():
     assert [m['id'] for m in await read({}, latest=1000)] == [500, 501]
 
 
-async def test_an_entry_gives_the_part_of_the_message_that_it_quotes():
+@pytest.mark.parametrize(
+    ('quote', 'text'),
+    [
+        ({'text': 'there', 'position': 3}, 'there'),
+        (
+            {
+                'text': '',
+                'position': 3,
+                'is_manual': True,
+                'rich_texts': [['the', {'type': 'bold', 'text': 're'}], ['and']],
+            },
+            'there\nand',
+        ),
+    ],
+    ids=['plain', 'rich'],
+)
+async def test_an_entry_gives_the_part_of_the_message_that_it_quotes(
+    quote: dict[str, object], text: str
+):
     receive(
         message(1, 'hi there'),
-        message(
-            2,
-            'yes',
-            reply_to_message=message(1, 'hi there'),
-            quote={'text': 'there', 'position': 3},
-        ),
+        message(2, 'yes', reply_to_message=message(1, 'hi there'), quote=quote),
     )
     replied = (await read({}))[1]
-    assert (replied['reply_to'], replied['quote']) == (1, 'there')
+    assert (replied['reply_to'], replied['quote']) == (1, text)
 
 
 async def test_a_message_in_a_topic_replies_to_no_first_message_of_the_topic():
