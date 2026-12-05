@@ -119,3 +119,33 @@ async def test_an_edit_through_do_api_request_raises_no_warning():
 def test_a_table_that_interrupts_a_paragraph_goes_out_apart_from_it(markdown: str, sent: str):
     rich = rich_content(markdown).api_kwargs['rich_message']
     assert rich == {'markdown': sent}
+
+
+@pytest.mark.parametrize(
+    ('markdown', 'sent'),
+    [
+        ('#35 works', '\\#35 works'),
+        ('So\n#35 works', 'So\n\\#35 works'),
+        ('- #35 works', '- \\#35 works'),
+        ('| #35 |\n|---|', '| \\#35 |\n|---|'),
+        ('\\#35 works', '\\#35 works'),
+        ('# Works', '# Works'),
+        ('So #35 works', 'So #35 works'),
+        ('`#35` works', '`#35` works'),
+        ('```\n#35\n```', '```\n#35\n```'),
+    ],
+    ids=[
+        'first',
+        'after-break',
+        'in-item',
+        'in-cell',
+        'escaped',
+        'heading',
+        'inside-line',
+        'in-code-span',
+        'in-code-block',
+    ],
+)
+def test_a_hash_that_starts_a_line_of_text_opens_no_heading(markdown: str, sent: str):
+    rich = rich_content(markdown).api_kwargs['rich_message']
+    assert rich == {'markdown': sent}

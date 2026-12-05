@@ -11,6 +11,8 @@ from .app import bot
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from pyromark.event import Event
+
 # Telegram keeps about this many bytes of the markdown of a rich message, and
 # drops the rest without an error.
 RICH_BYTES = 35000
@@ -43,13 +45,23 @@ type RichBlocks = Sequence[Mapping[str, object]]
 _OPTIONS = Options.ENABLE_TABLES | Options.ENABLE_STRIKETHROUGH | Options.ENABLE_TASKLISTS
 
 
+def _starts_line(event: Event | None) -> bool:
+    match event:
+        case 'SoftBreak' | 'HardBreak' | {'Start': 'Paragraph' | 'Item' | 'TableCell'}:
+            return True
+        case _:
+            return False
+
+
 def _for_telegram(markdown: str) -> str:
     '''`markdown` changed where Telegram reads it differently from GFM. GFM lets
     a table interrupt a paragraph, but Telegram joins the table to the
     paragraph as text, so a blank line goes before each table right below a
-    line that is not blank.'''
+    line that is not blank. Telegram opens a heading at a `#` that starts a
+    line even without a space after it, so such a `#` in text is escaped.'''
     source = markdown.encode()
     inserts: list[tuple[int, bytes]] = []
+    last = None
     for event, span in events_with_range(markdown, options=_OPTIONS):
         match event:
             case {'Start': {'Table': _}}:
@@ -60,6 +72,13 @@ def _for_telegram(markdown: str) -> str:
                 if line and above.strip(b' \t>') and not prefix.strip(b' \t>'):
                     # The blank line keeps the `>` of the quotations that hold the table.
                     inserts.append((line, prefix.rstrip() + b'\n'))
+            case {'Text': _} if (
+                _starts_line(last)
+                and source.startswith(b'#', span['start'])
+                and not source.endswith(b'\\', 0, span['start'])
+            ):
+                inserts.append((span['start'], b'\\'))
+        last = event
     pieces: list[bytes] = []
     copied = 0
     for at, text in inserts:
