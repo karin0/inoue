@@ -10,7 +10,7 @@ from claude_agent_sdk import SessionMessage, get_session_messages, project_key_f
 
 from bot.text import rich_escape
 
-from .chat_tools import Ref
+from .chat_tools import SEND_TOOL, Ref
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -186,6 +186,9 @@ class Known:
     # The fields of the latest note at each `<pack>/<number>` of a sticker,
     # which are empty when the sticker appeared without one.
     notes: Mapping[str, Fields] = field(default_factory=dict)
+    # The data of the widget of each message that the send tool sent, by its
+    # id, which is None for a message without a widget.
+    sends: Mapping[int, object] = field(default_factory=dict)
 
     @classmethod
     def read(cls, session_id: str, cwd: str) -> Known:
@@ -207,7 +210,8 @@ class Known:
             if isinstance(id := prompt.get('id'), int) and set(prompt) != {'id'}:
                 messages[id] = _content(prompt)
 
-        for m in read(session_id, cwd):
+        entries = read(session_id, cwd)
+        for m in entries:
             content = m.message['content']
             if m.type == 'assistant':
                 if any(_said(b) for b in content):
@@ -224,7 +228,8 @@ class Known:
                             hold(p, prompt)
                 for id, text, media, widget in _messages(o):
                     messages[id] = (text, media, widget)
-        return cls(answers, messages, context, sender, recent, notes=notes)
+        sends = {id: data for _, id, data in _sends(entries)}
+        return cls(answers, messages, context, sender, recent, notes=notes, sends=sends)
 
     def trim(self, prompt: Fields) -> Fields:
         '''`prompt` without the `chat`, `bot`, sender and note of its sticker
@@ -266,7 +271,9 @@ class Known:
         note of its sticker that the context holds, such as a message without
         an id, which the record lacks.'''
         if (id := m.get('id')) is not None and (
-            id in self.sent or self.messages.get(cast('int', id)) == _content(m)
+            id in self.sent
+            or self.messages.get(cast('int', id)) == _content(m)
+            or self.sends.get(cast('int', id), _ABSENT) == _data(m)
         ):
             return {'id': id}
         return self._unnoted(m)
@@ -275,9 +282,13 @@ class Known:
         '''`fields` of the sticker at `address` with its note as `true` when it
         is the latest note at `address` that the context holds.'''
         note = {k: fields[k] for k in _NOTE if k in fields}
-        if not note or self.notes.get(address) != note:
+        if not note or not self.holds_note(address, note):
             return fields
         return {k: v for k, v in fields.items() if k not in _NOTE} | {'note': True}
+
+    def holds_note(self, address: str, note: Mapping[str, object]) -> bool:
+        '''Whether `note` is the latest note at `address` that the context holds.'''
+        return self.notes.get(address) == note
 
     def _unnoted(self, m: Fields) -> Fields:
         match m:
@@ -286,17 +297,10 @@ class Known:
             case _:
                 return m
 
-    def is_own(self, m: Fields, agent: str | None) -> bool:
-        '''Whether `m` is an answer of the session or a message that it sent,
-        which the context holds since the send tool described it. A message
-        that the bot posted for an agent, the agent `agent` of the session or
-        another, has the id of that agent.'''
-        if m['id'] in self.sent:
-            return True
-        if m['id'] not in self.messages:
-            return False
-        sender = cast('Fields', m['from'])
-        return sender.get('role') == 'bot' and sender.get('agent') in (None, agent)
+    def is_own(self, m: Fields) -> bool:
+        '''Whether `m` is an answer of the session or a message that it sent
+        with the send tool.'''
+        return m['id'] in self.sent or m['id'] in self.sends
 
 
 def _objects(content: str | list[dict]) -> Iterator[tuple[object, bool]]:
@@ -376,6 +380,42 @@ def _content(m: Mapping[str, object]) -> tuple[object, object, object]:
     return text, m.get('media'), m.get('widget')
 
 
+def _data(fields: Mapping[str, object]) -> object:
+    '''The data of the widget of a message or of a call of the send tool.'''
+    match fields:
+        case {'widget': {'data': data}}:
+            return data
+        case _:
+            return None
+
+
+def _sends(entries: Sequence[SessionMessage]) -> Iterator[tuple[int, int, object]]:
+    '''The index of each entry with the result of a call of the send tool that
+    sent a message, with the id of the message and the data of its widget.'''
+    calls: dict[str, object] = {}
+    for i, m in enumerate(entries):
+        if isinstance(content := m.message['content'], str):
+            continue
+        for b in content:
+            match b:
+                case {'type': 'tool_use', 'id': str(call), 'name': name, 'input': args} if (
+                    name == SEND_TOOL
+                ):
+                    calls[call] = _data(args)
+                case {
+                    'type': 'tool_result',
+                    'tool_use_id': str(call),
+                    'content': [{'type': 'text', 'text': str(text)}],
+                } if call in calls:
+                    try:
+                        result = json.loads(text)
+                    # The result of a failed call, or of a call that left no message.
+                    except ValueError:
+                        continue
+                    if isinstance(id := result.get('id'), int):
+                        yield i, id, calls[call]
+
+
 def _messages(o: object) -> Iterator[tuple[int, object, object, object]]:
     '''The id, the text, the media and the widget of each message that `o`
     describes in full, which names its sender.'''
@@ -399,20 +439,23 @@ def _holds(
     them, and the message before which the summary of the last compaction may
     hold any message. A turn holds a message of `gone`, which maps each to its
     text, as its prompt, as one that joined it, as one that it gives in full
-    with that text, or as an answer of a message of Claude whose id from the
-    API `answers` maps it to. `answered` is the latest message that the session
-    answered.
+    with that text, as one that it sent with the send tool, or as an answer of
+    a message of Claude whose id from the API `answers` maps it to. `answered`
+    is the latest message that the session answered.
 
     The transcript keeps no turn from before the last compaction, whose summary
     may hold a message from before the first turn after it.'''
     by_answer: dict[str, set[int]] = {}
     for id, api_id in answers.items():
         by_answer.setdefault(api_id, set()).add(id)
+    sent: dict[int, set[int]] = {}
+    for i, id, _ in _sends(entries):
+        sent.setdefault(i, set()).add(id)
     turns: list[int] = []
     prompts: list[int] = []
     hits: list[tuple[int, set[int]]] = []
     for i, m in enumerate(entries):
-        held: set[int] = set()
+        held = sent.get(i, set()) & gone.keys()
         if m.type == 'assistant':
             held |= by_answer.get(m.message['id'], set())
         else:

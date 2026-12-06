@@ -21,7 +21,7 @@ from inoue.log import log
 
 from . import packs, shell
 from .chat_tools import AgentKey, Ref, ToolResult, error
-from .history import describe, packs_of
+from .history import ref
 from .tool_socket import COMMAND, DOCS
 
 if TYPE_CHECKING:
@@ -31,7 +31,8 @@ if TYPE_CHECKING:
     from claude_agent_sdk import SdkMcpTool
     from telegram import Message
 
-    from .chat_tools import History
+    from .chat_tools import Fields, History
+    from .known import Known
 
 
 class ReactArgs(TypedDict):
@@ -109,9 +110,11 @@ def send_tool(
     deliver: Deliver,
     dice: DiceSender,
     agent: AgentSends | None,
+    known: Callable[[], Awaitable[Known]],
 ) -> SdkMcpTool[AgentSendArgs]:
     '''The send tool, which also sends what `agent` sends unless it is None.'''
     who = f'send: {chat_id}'
+    reader = None if agent is None else agent.agent
 
     def media(name: str) -> MediaPayload:
         path = shell.host_file(cwd, name, who, allowed=allowed())
@@ -164,6 +167,7 @@ def send_tool(
             assert agent is not None
             return await agent.forward(args, to, DiceEmoji(emoji), None)
 
+        noted: Fields = {}
         match args:
             case {'text': str(text)} if not given and to is not None and agent is not None:
                 if not text.strip():
@@ -182,7 +186,9 @@ def send_tool(
             case {'message_id': int()} if given == 1 and caption is None:
                 return error('This chat has no history to read.')
             case {'sticker': str(address)} if given == 1 and caption is None:
-                sent = await out(await packs.sticker(address), None)
+                s = await packs.sticker(address)
+                sent = await out(s, None)
+                noted = await packs.unheld_note(address, s.content, reader, known)
             case {'dice': str(emoji)} if given == 1 and caption is None:
                 if emoji not in DiceEmoji:
                     return error(f'Telegram rolls only these emoji: {" ".join(DiceEmoji)}')
@@ -208,15 +214,18 @@ def send_tool(
                 return error(f'Give one of {forms}.')
         log.info('send: %d: %s', chat_id, args)
         # Only an edit of an inline message, which the Bot API answers with no
-        # message, and a text for an agent of another bot leave none to
-        # describe.
+        # message, and a text for an agent of another bot leave no message.
         if sent is None:
             done = 'Edited into the inline message.' if to is None else f'Sent to {to}.'
             return {'content': [{'type': 'text', 'text': done}]}
-        # The sender, the text and the media let a later prompt refer to the
-        # message by its id.
-        found = await packs_of((sent,), None if agent is None else agent.agent)
-        fields = describe(sent, sent.text or sent.caption or '', found)
+        # The call holds the rest of the message, so Claude lacks only the id
+        # that a later prompt refers to it by, the value that Telegram rolled
+        # and a note on the sticker that its context lacks, such as after a
+        # compaction.
+        fields: Fields = {} if (id := ref(sent)) is None else {'id': id}
+        if (d := sent.dice) is not None:
+            fields['dice'] = d.to_dict()
+        fields |= noted
         return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 
     return send

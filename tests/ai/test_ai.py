@@ -92,7 +92,7 @@ from inoue.driver import DriverImpl
 from inoue.env import LOG_THREAD_ID, ME_LOWER, USER_ID
 from inoue.log import notify
 from inoue.text import tilde
-from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, settle, transcript
+from tests.fakes import COMPACT, FakeEditHandle, FakeResponder, blank, send_call, settle, transcript
 
 from .conftest import agent_at
 
@@ -119,8 +119,6 @@ OPTIONS = ai._options
 OWNER = {'name': 'Host', 'username': 'host', 'role': 'owner'}
 CHAT = {'type': 'private', 'peer': {'name': 'Alice', 'username': 'alice'}}
 BOT = {'name': 'Bot', 'username': 'the_bot'}
-# The sender of a post of the agent of the general topic.
-SIGNED = {'name': 'Bot', 'role': 'bot', 'agent': 'topic-0'}
 DATE = '2026-11-04 13:10'
 SUMMARY = '<analysis>\nA\n</analysis>\n\n<summary>\nS\n</summary>'
 DATE_OF_ORIGIN = datetime(2026, 11, 1, tzinfo=UTC)
@@ -1039,29 +1037,23 @@ async def test_a_turn_refers_to_what_the_context_holds_and_misses_none_of_its_ow
     first = clients[0].prompts[0]
     missed = {'id': a.message_id + 1, 'from': {'name': 'Alice'}, 'text': 'hi'}
     me = {'name': 'Bot', 'role': 'bot'}
-    sticker = {'id': a.message_id + 4, 'from': me, 'media': {'kind': 'sticker', 'note': 'x'}}
-
-    def result(o: object) -> tuple[str, list[dict]]:
-        text = {'type': 'text', 'text': json.dumps(o)}
-        return 'user', [{'type': 'tool_result', 'content': [text]}]
-
+    text = {'type': 'text', 'text': json.dumps([missed])}
     transcript(
         tmp_path,
         first_cwd(),
         sid,
         ('user', first),
-        result([missed]),
-        result(sticker),
+        ('user', [{'type': 'tool_result', 'tool_use_id': 'r', 'content': [text]}]),
+        *send_call('s', {'sticker': 'cats_by_bot/1'}, a.message_id + 4),
         ('assistant', {'id': API_ID, 'content': [{'type': 'text', 'text': 'answer to a'}]}),
     )
     # The texts of one message of Claude went out as two messages.
     for id in (a.message_id + 2, a.message_id + 3):
         db.add_ai_answer(CHAT_ID, id, API_ID)
     answer = {'id': a.message_id + 3, 'from': me, 'text': 'answer to a'}
-    # The note of a sticker may change after the send tool described it.
-    noted = sticker | {'media': {'kind': 'sticker', 'note': 'y'}}
+    sticker = {'id': a.message_id + 4, 'from': me, 'media': {'kind': 'sticker', 'note': 'y'}}
     monkeypatch.setattr(
-        FakeMtproto, 'missed', AsyncMock(return_value=([missed, answer, noted], False))
+        FakeMtproto, 'missed', AsyncMock(return_value=([missed, answer, sticker], False))
     )
     rs, msg = guest('b')
     _, msg.reply_to_message = guest('answer to a')
@@ -4427,6 +4419,7 @@ def private_tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, SdkMcpTool]:
             deliver=cast('Deliver', args['send']),
             dice=cast('DiceSender', args['dice']),
             agent=cast('AgentSends | None', args['sends']),
+            known=cast('Callable[[], Awaitable[Known]]', args['known']),
         )
         return ClaudeAgentOptions(cwd=cast('str', args['cwd']))
 
@@ -4599,9 +4592,8 @@ async def test_a_text_sent_to_another_agent_goes_to_its_topic_and_runs_a_turn_th
     monkeypatch.setattr(FakeClient, 'hook', hook)
     before = int(time.time())
     await owner('a')
-    # The result describes the post, whose button names the sender, and which
-    # the record numbers after `a`.
-    assert answers(results) == [(False, json.dumps({'id': 2, 'from': SIGNED, 'note': 'hi'}))]
+    # The record numbers the post after `a`.
+    assert answers(results) == [(False, json.dumps({'id': 2}))]
     await spin()
     await asyncio.gather(*fired)
     [prompt] = [json.loads(p) for p in clients[1].prompts]
@@ -4659,7 +4651,7 @@ async def test_a_media_sent_to_another_agent_carries_its_caption_under_the_butto
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await owner('a')
     sent_text, *refused = answers(results)
-    assert json.loads(cast('tuple[bool, str]', sent_text)[1])['note'] == 'look'
+    assert sent_text == (False, json.dumps({'id': 2}))
     assert refused == [
         (
             True,
@@ -4739,7 +4731,7 @@ async def test_a_text_sent_to_an_agent_without_a_message_takes_a_turn(
     await owner('a')
     await settle()
     assert answers(results) == [
-        (False, json.dumps({'id': 2, 'from': SIGNED, 'note': 'hi'})),
+        (False, json.dumps({'id': 2})),
         (True, 'No unattended turn is left.'),
     ]
 
@@ -5684,8 +5676,7 @@ async def test_an_on_request_calls_the_tools_of_its_agent_while_no_turn_runs(
             True,
             'This turn answers no message, so give a `message_id`.',
         )
-        failed, sent = await command(directory, 'send', told)
-        assert (failed, json.loads(cast('str', sent))['note']) == (False, 'hi')
+        assert await command(directory, 'send', told) == (False, json.dumps({'id': 2}))
         # The calls count as those of a turn without a message of the owner.
         assert await command(directory, 'send', told) == (
             True,
@@ -6717,10 +6708,12 @@ async def ask_in(thread: int, text: str, id: int):
 async def test_a_turn_misses_the_messages_of_its_topic_and_its_channels_but_its_own_messages(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], posts: AsyncMock
 ):
-    # The context of each agent holds the message 12 of claw, which the send
-    # tool described, and which the record numbers as 4.
-    held = Known((), {4: ('by claw', None, None)}, {}, None)
-    monkeypatch.setattr(ai.Session, 'known', AsyncMock(return_value=held))
+    # Claw sent its message 12, which the record numbers as 4, with the send
+    # tool.
+    async def known(self: ai.Session) -> Known:
+        return Known((), {}, {}, None, sends={4: None} if self._key == (USER_ID, 5) else {})
+
+    monkeypatch.setattr(ai.Session, 'known', known)
     await ask_in(5, 'x', 9)
     await ask_in(3, 'a', 10)
     for m in (
@@ -6738,7 +6731,7 @@ async def test_a_turn_misses_the_messages_of_its_topic_and_its_channels_but_its_
     # The record numbers the messages from 11 to 14 from 3 to 6.
     assert [(m['id'], m.get('channel')) for m in cast('list[dict]', b['missed'])] == [
         (3, '#1'),
-        (4, None),
+        (4, '#1'),
         (5, None),
         (6, '#1'),
     ]
@@ -6790,12 +6783,7 @@ async def test_send_to_a_channel_posts_under_the_button_and_starts_no_turn(
         (True, 'You are in no channel #2.'),
         (True, 'You are in no channel #x.'),
     ]
-    assert json.loads(sent['content'][0]['text']) == {
-        'id': 1,
-        'from': {'name': 'Bot', 'role': 'bot', 'agent': 'topic-3'},
-        'channel': '#1',
-        'note': 'hello',
-    }
+    assert json.loads(sent['content'][0]['text']) == {'id': 1}
     [channel] = posts.await_args_list[:1]
     assert (channel.args, channel.kwargs['message_thread_id']) == ((GROUP, 'hello'), CHANNEL)
     assert channel.kwargs['reply_markup'].to_dict() == agent_markup(agent_at(3)).to_dict()
@@ -6965,8 +6953,10 @@ async def test_name_gives_a_channel_the_id_that_its_agents_see(
     monkeypatch.setattr(FakeClient, 'hook', hook)
     await ai._load((USER_ID, 3)).wake()
     sent, refused = results
-    assert answers([refused]) == [(True, 'You are in no channel #1.')]
-    assert json.loads(sent['content'][0]['text'])['channel'] == '#dev'
+    assert answers([sent, refused]) == [
+        (False, json.dumps({'id': 1})),
+        (True, 'You are in no channel #1.'),
+    ]
 
 
 @pytest.mark.usefixtures('members')

@@ -71,7 +71,11 @@ context holds in every turn by reading the session's transcript through claude-a
 the CLI decides what a compaction keeps. The `AiAnswer` table records each
 message that an answer went out as with the id that the API gave the message of
 Claude that holds its text, so the context holds an answer while the transcript
-holds that message of Claude. A copy of a
+holds that message of Claude. A call of the send tool holds the message that
+it sends except its id, the value of a dice and the note on a sticker, so its
+result gives only those, the note only while the context lacks it, and the
+context holds that message while the transcript holds the call, unless the data
+of its widget has changed since. A copy of a
 transcript keeps these ids and gets new ids of its entries. Telegram strips and cuts the text of an answer and
 returns a rich answer as blocks, so the text of a message cannot tell whether it
 is an answer.

@@ -97,6 +97,7 @@ from .channels import channel_of, name_channel
 from .chat_tools import (
     IMAGE_LIMIT,
     MISSED_LIMIT,
+    SEND_TOOL,
     SERVER,
     TOOLS,
     AgentKey,
@@ -226,7 +227,6 @@ STATUS_SECS = 3
 USAGE_SECS = 5
 # The length of the arguments of a tool call in the status message.
 STATUS_ARGS = 200
-SEND_TOOL = f'mcp__{SERVER}__send'
 (SHELL_TOOL,) = shell.TOOLS
 SHELL_MARKS = ('!', '\N{FULLWIDTH EXCLAMATION MARK}')
 _QUOTE_HEAD = '[[reply_to:'
@@ -532,6 +532,7 @@ def _options(
                     deliver=send,
                     dice=dice,
                     agent=sends,
+                    known=known,
                 ),
                 stickers_tool(history, agent, known),
                 transcript_tool(session_id, cwd),
@@ -1338,11 +1339,6 @@ class _Inbox(Protocol):
     runs without a message.'''
 
     @property
-    def me(self) -> str | None:
-        '''The id of the agent of the session.'''
-        ...
-
-    @property
     def wakes(self) -> bool:
         '''Whether the session wakes when it idles.'''
         ...
@@ -1382,10 +1378,6 @@ class _ChatInbox:
     '''The inbox of a session of another chat, whose events live in memory.'''
 
     @property
-    def me(self) -> None:
-        return None
-
-    @property
     def wakes(self) -> bool:
         return False
 
@@ -1412,10 +1404,6 @@ class _AgentInbox:
     its messages and its tasks that fell due.'''
 
     agent: AgentKey
-
-    @property
-    def me(self) -> str:
-        return agent_id(self.agent)
 
     @property
     def wakes(self) -> bool:
@@ -2003,9 +1991,7 @@ class Session:
         missed, more = await self._history.missed(last, before)
         fields: Fields = {}
         if missed := [
-            known.fold(m)
-            for m in missed
-            if m['id'] not in shown and not known.is_own(m, self._inbox.me)
+            known.fold(m) for m in missed if m['id'] not in shown and not known.is_own(m)
         ]:
             fields['missed'] = missed
         if more:

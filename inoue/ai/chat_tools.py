@@ -47,6 +47,7 @@ TEXT_LIMIT = 100_000
 SAVE_DIR = 'media'
 
 SERVER = 'telegram'
+SEND_TOOL = f'mcp__{SERVER}__send'
 TOOLS = tuple(
     f'mcp__{SERVER}__{name}'
     for name in (

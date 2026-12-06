@@ -24,15 +24,15 @@ from bot.message_responder import MessageEditHandle
 from bot.request import Request
 from inoue.ai import chat_tools, frames, history, packs, remote, screenshot, tool_socket
 from inoue.ai.agents import agent_id, agent_name, given_name, name_tool
-from inoue.ai.chat_tools import AgentKey, Ref
+from inoue.ai.chat_tools import SEND_TOOL, AgentKey, Ref
 from inoue.ai.known import Known, _messages
 from inoue.ai.mtproto import Mtproto
-from inoue.ai.send import send_tool
+from inoue.ai.send import AgentSendArgs, send_tool
 from inoue.db import db
 from inoue.env import USER_ID
 from inoue.ffmpeg import capture_ffmpeg
 from inoue.text import tilde
-from tests.fakes import tgs
+from tests.fakes import tgs, transcript
 
 from .conftest import agent_at, agent_tools
 
@@ -46,6 +46,7 @@ BOT_ID = 7
 OWNER = {'id': USER_ID, 'is_bot': False, 'first_name': 'Host'}
 BOT = {'id': BOT_ID, 'is_bot': True, 'first_name': 'Bot', 'username': 'the_bot'}
 NOTHING = Known({}, {}, {}, None)
+SESSION = '9b2f7c4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f'
 NO_PACKS = history.Packs({}, {})
 STICKER = {
     'file_id': 's',
@@ -1079,7 +1080,9 @@ async def test_the_chat_tool_finds_the_text_of_a_rich_message_across_its_formatt
     assert await read({'query': 'bold'}) == []
 
 
-async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Path):
+async def test_the_history_refers_to_media_that_the_send_tool_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
     await respond(m := message(2, sender=BOT, sticker=STICKER))
     (tmp_path / 'a.webp').write_bytes(b'webp')
     deliver = AsyncMock(return_value=Message.de_json(m, None))
@@ -1091,10 +1094,15 @@ async def test_the_history_refers_to_media_that_the_send_tool_sent(tmp_path: Pat
         deliver=deliver,
         dice=AsyncMock(),
         agent=None,
+        known=AsyncMock(),
     )
-    result = await tool.handler({'path': 'a.webp'})
-    described = json.loads(result['content'][0]['text'])
-    assert await read({}, known=holding(described)) == [{'id': 1}]
+    args: AgentSendArgs = {'path': 'a.webp'}
+    result = await tool.handler(args)
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    use = {'type': 'tool_use', 'id': 's', 'name': SEND_TOOL, 'input': args}
+    done = {'type': 'tool_result', 'tool_use_id': 's', 'content': result['content']}
+    transcript(tmp_path, str(tmp_path), SESSION, ('assistant', [use]), ('user', [done]))
+    assert await read({}, known=Known.read(SESSION, str(tmp_path))) == [{'id': 1}]
 
 
 async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note():

@@ -90,6 +90,18 @@ def notes(file_unique_ids: Iterable[str], reader: AgentKey | None) -> dict[str, 
     }
 
 
+async def unheld_note(
+    address: str, s: Sticker, reader: AgentKey | None, known: Callable[[], Awaitable[Known]]
+) -> Fields:
+    '''The note of `reader` on the sticker `s` at `address`, beside the address,
+    unless the sticker has none or the context holds it last at `address`.'''
+    if (note := notes((s.file_unique_id,), reader).get(s.file_unique_id)) is None:
+        return {}
+    if not tool_socket.FROM_COMMAND.get() and (await known()).holds_note(address, note):
+        return {}
+    return {'sticker': address} | note
+
+
 def place(name: str, number: int | None, noted: Fields) -> Fields:
     '''The address of the sticker numbered `number` in the pack `name`, or the
     pack alone without the number, with the fields of `notes` for the sticker.'''

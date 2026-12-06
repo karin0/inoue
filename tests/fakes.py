@@ -14,6 +14,7 @@ from telegram import Message
 from telegram.constants import MessageAttachmentType, MessageType
 
 from bot import EditHandle, Responder, env
+from inoue.ai.chat_tools import SEND_TOOL
 from inoue.ctx import Sender, use_context
 from inoue.env import USER_ID
 from inoue.render_bridge import Bridge
@@ -22,6 +23,7 @@ from inoue.render_ctx import RenderContext
 from render_core import Value
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from bot import MediaPayload, RichBlocks
@@ -378,6 +380,17 @@ def transcript(config_dir: Path, cwd: str, session_id: str, *entries: tuple[str,
         )
         parent = u
     (project / f'{session_id}.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in lines))
+
+
+def send_call(
+    call: str, args: Mapping[str, object], id: int, **fields: object
+) -> tuple[tuple[str, object], ...]:
+    '''The entries of a transcript where a call `call` of the send tool with
+    `args` sent the message `id`, whose result gives `fields` beside the id.'''
+    use = {'type': 'tool_use', 'id': call, 'name': SEND_TOOL, 'input': args}
+    text = {'type': 'text', 'text': json.dumps({'id': id, **fields})}
+    result = {'type': 'tool_result', 'tool_use_id': call, 'content': [text]}
+    return ('assistant', [use]), ('user', [result])
 
 
 def tgs(*colors: str) -> bytes:

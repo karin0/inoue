@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from inoue.ai.chat_tools import Ref
+from inoue.ai.chat_tools import SEND_TOOL, Ref
 from inoue.ai.known import (
     SYNTHETIC,
     Known,
@@ -15,7 +15,7 @@ from inoue.ai.known import (
     rewind_point,
     transcript_path,
 )
-from tests.fakes import COMPACT, transcript
+from tests.fakes import COMPACT, send_call, transcript
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -92,12 +92,12 @@ def test_an_answer_of_the_bot_is_held_by_the_id_of_its_message(known: Known):
     rich = {'blocks': [{'type': 'heading', 'text': 'A', 'size': 1}]}
     assert known.fold({'id': 11, 'from': BOT, 'rich': rich}) == {'id': 11}
     assert known.fold({'id': 12, 'from': BOT, 'text': 'T'}) == {'id': 12}
-    assert known.is_own({'id': 11, 'from': BOT, 'rich': rich}, None)
+    assert known.is_own({'id': 11, 'from': BOT, 'rich': rich})
     assert list(known.answers) == ['m', 'b', 'a']
     # Another message of the bot with the text of an answer is no answer.
     m = {'id': 13, 'from': BOT, 'text': 'A'}
     assert known.fold(m) == m
-    assert not known.is_own(m, None)
+    assert not known.is_own(m)
 
 
 ERROR = 'API Error: 529 Overloaded'
@@ -125,14 +125,48 @@ def test_the_post_of_an_error_of_the_api_is_a_message_that_the_context_lacks(
     assert list(known.answers) == ['a']
     m = {'id': 3, 'from': BOT, 'text': ERROR}
     assert known.fold(m) == m
-    assert not known.is_own(m, None)
+    assert not known.is_own(m)
 
 
-def test_a_post_for_the_agent_of_the_session_is_its_own_and_one_for_another_is_not(known: Known):
-    post = {'id': 6, 'from': {**BOT, 'agent': 'claw'}, 'widget': WIDGET}
-    assert known.is_own(post, 'claw')
-    assert not known.is_own(post, 'lane')
-    assert not known.is_own(post, None)
+TEXT = {'type': 'text', 'text': 'Give one of `path`, `message_id`, `sticker` and `dice`.'}
+
+
+@pytest.fixture
+def sends(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'q'})),
+        *send_call('t', {'to': '#1', 'text': 'hi'}, 4),
+        *send_call('w', {'widget': {'path': 'w.html', 'data': '1'}}, 5),
+        *send_call('s', {'sticker': 'cats/1'}, 7, sticker='cats/1', noted_at='T', note='a cat'),
+        # The call failed.
+        ('assistant', [{'type': 'tool_use', 'id': 'f', 'name': SEND_TOOL, 'input': {}}]),
+        ('user', [{'type': 'tool_result', 'tool_use_id': 'f', 'content': [TEXT]}]),
+    )
+    return Known.read(SESSION, str(tmp_path))
+
+
+def test_a_message_that_the_send_tool_sent_is_own_and_appears_as_its_id(sends: Known):
+    post = {'id': 4, 'from': {**BOT, 'agent': 'claw'}, 'channel': '#1', 'note': 'hi'}
+    widget = {'id': 5, 'from': BOT, 'widget': WIDGET}
+    assert (sends.fold(post), sends.fold(widget)) == ({'id': 4}, {'id': 5})
+    assert sends.is_own(post)
+    assert sends.is_own(widget)
+    # The widget's data changed after the call sent it.
+    changed = {**widget, 'widget': {'data': '2'}}
+    assert sends.fold(changed) == changed
+    other = {'id': 6, 'from': {**BOT, 'agent': 'lane'}, 'note': 'hi'}
+    assert sends.fold(other) == other
+    assert not sends.is_own(other)
+
+
+def test_a_note_that_the_send_tool_gave_is_held(sends: Known):
+    assert sends.holds_note('cats/1', {'noted_at': 'T', 'note': 'a cat'})
+    m = {'id': 8, 'from': ALICE, 'media': sticker('cats/1', 'a cat')}
+    assert sends.fold(m) == m | {'media': sticker('cats/1', True)}
 
 
 @pytest.mark.parametrize(
@@ -417,7 +451,7 @@ def test_the_answers_after_the_latest_prompt_are_told_in_their_order(
     known = Known.read(SESSION, str(tmp_path)).posted([(6, 'x'), (2, 'a'), (5, 'x'), (3, 'w')])
     assert known.told == (3, 5, 6)
     assert known.fold({'id': 2, 'from': BOT, 'text': 'A'}) == {'id': 2}
-    assert known.is_own({'id': 3, 'from': BOT, 'text': 'W'}, None)
+    assert known.is_own({'id': 3, 'from': BOT, 'text': 'W'})
 
 
 def test_a_message_that_joined_a_turn_is_held_and_starts_the_answers_to_tell(
@@ -520,6 +554,23 @@ def test_a_rewind_drops_the_turn_whose_tool_result_held_a_message_it_removes(tur
     assert rewind_point(turns, 5, {5: 'hi'}, {}, 7) == turns[1].uuid
     # The message of another chat with the same id has another text.
     assert rewind_point(turns, 5, {5: 'other', 7: 'b'}, {}, 7) == turns[4].uuid
+
+
+def test_a_rewind_drops_the_turn_that_sent_a_message_it_removes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    ms = entries(
+        monkeypatch,
+        tmp_path,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'text': 'a'})),
+        ('assistant', answer('A')),
+        ('user', prompt(event='wake', date='d')),
+        *send_call('s', {'sticker': 'cats_by_bot/1'}, 3),
+        ('user', prompt(message={'id': 4, 'text': 'b'})),
+        ('assistant', answer('B')),
+    )
+    assert rewind_point(ms, 3, {3: None}, {}, 4) == ms[1].uuid
+    assert held(ms, {3: None, 9: None}, {}, 4) == {3}
 
 
 def test_a_rewind_drops_the_turn_that_a_message_it_removes_joined(
