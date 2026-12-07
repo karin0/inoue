@@ -45,8 +45,6 @@ REMOTE_AGENT_BOTS = tuple(n.removeprefix('@') for n in list_env('REMOTE_AGENT_BO
 # The key that signs the messages between these bots and this one.
 REMOTE_AGENT_KEY = os.environ['REMOTE_AGENT_KEY'].encode() if REMOTE_AGENT_BOTS else b''
 
-TRUSTED_IDS = frozenset((USER_ID, CHAN_ID, GROUP_ID, *load_ids('TRUSTED_IDS')))
-
 LOG_THREAD_ID = int(os.environ.get('LOG_THREAD_ID', 0)) or None
 
 DB_FILE = os.environ.get('DB_FILE', ME_LOWER + '.db')
@@ -56,6 +54,11 @@ MAX_TEXT_LENGTH = MessageLimit.MAX_TEXT_LENGTH
 
 MEDIA_STAGING_CHAT_ID = int(os.environ['MEDIA_STAGING_CHAT_ID'])
 MEDIA_STAGING_MESSAGE_THREAD_ID = int(os.environ.get('MEDIA_STAGING_MESSAGE_THREAD_ID', 0)) or None
+
+# The chats of `USER_ID`, who sees every message there.
+TRUSTED_IDS = frozenset(
+    (USER_ID, CHAN_ID, GROUP_ID, MEDIA_STAGING_CHAT_ID, *load_ids('TRUSTED_IDS'))
+)
 
 # PTB reads `PTB_TIMEDELTA` on every access to a duration, after `confine` runs.
 _KEPT = frozenset(

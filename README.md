@@ -230,7 +230,7 @@ reaches inoue some other way than its starting environment.
 | `VISITOR_USER_IDS`, `IGNORE_CHAT_IDS` | comma-separated id lists of visitors and of chats to ignore |
 | `REMOTE_AGENT_BOTS` | comma-separated usernames of the bots whose agents exchange texts with the agents of this one and share its channels. Every bot must list the same bots besides itself, since the bot with the smallest id among them lets the members of every bot answer in a channel one at a time |
 | `REMOTE_AGENT_KEY` | the secret that these bots share with this one to sign those texts, required with `REMOTE_AGENT_BOTS` |
-| `TRUSTED_IDS` | chats besides `USER_ID`, `CHAN_ID` and `GROUP_ID` whose command menu lists every command |
+| `TRUSTED_IDS` | comma-separated ids of the other chats of `USER_ID`. Their command menus list every command, as those of `USER_ID`, `GROUP_ID` and `MEDIA_STAGING_CHAT_ID` do, where a group shows the menu to its admins. Telegram refuses a command menu for a channel, so none of these chats may be a channel |
 | `ALLOWED_VISITOR_DOC_PREFIXES` | document name prefixes a visitor may expand |
 | `DOC_OVERRIDE_DIR`, `DOC_SEARCH_PATH` | file lookup for documents, the second colon-separated |
 | `RG_CWD`, `UPDATE_CWD` | working directories for `/rg` and `/update` |
