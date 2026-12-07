@@ -95,7 +95,8 @@ async def test_the_command_of_a_shell_refuses_an_unknown_topic():
     status, _, err = await _run(tool_socket.DOCS, 'absent')
     assert status == 2
     assert f'usage: {tool_socket.COMMAND} {tool_socket.DOCS}' in err
-    assert "choose from 'page', 'widget'" in err
+    assert "invalid choice: 'absent'" in err
+    assert '{page,widget}' in err
 
 
 async def test_the_help_of_the_command_tells_of_the_guides():
