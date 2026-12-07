@@ -10,7 +10,7 @@ from claude_agent_sdk import SessionMessage, get_session_messages, project_key_f
 
 from bot.text import rich_escape
 
-from .chat_tools import SEND_TOOL, Ref
+from .chat_tools import SEND_TOOL, STICKERS_TOOL, Ref
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -198,6 +198,9 @@ class Known:
         context: dict[str, object] = {}
         sender: object = None
         notes: dict[str, Fields] = {}
+        # The text of each note that a call of the stickers tool wrote, by the
+        # id of the call.
+        written: dict[str, str] = {}
 
         def hold(o: Mapping[str, object], prompt: Mapping[str, object]):
             '''Records the prompt `o` about the message `prompt`.'''
@@ -217,8 +220,9 @@ class Known:
                 if any(_said(b) for b in content):
                     answers.append(m.message['id'])
                     recent.append(m.message['id'])
+                written.update(_written(content))
                 continue
-            for o, prompted in _objects(content):
+            for o, prompted in _objects(content, written):
                 o = _resolved(o, notes)
                 if prompted and isinstance(o, dict):
                     recent.clear()
@@ -302,24 +306,47 @@ class Known:
         return m['id'] in self.sent or m['id'] in self.sends
 
 
-def _objects(content: str | list[dict]) -> Iterator[tuple[object, bool]]:
+def _objects(
+    content: str | list[dict], written: Mapping[str, str] | None = None
+) -> Iterator[tuple[object, bool]]:
     '''The JSON values that inoue wrote in a user message of the transcript,
     and whether each is a prompt, which starts a turn or joins one, or else a
-    tool result, which may hold any JSON.'''
+    tool result, which may hold any JSON. The result of a call that wrote a
+    note gives the note in full, with its text from `written` by the id of the
+    call, since Claude holds the text from its call.'''
+    texts: list[tuple[str, bool, str | None]]
     if isinstance(content, str):
-        texts = [(content, True)]
+        texts = [(content, True, None)]
     else:
-        texts = [(b['text'], True) for b in content if b['type'] == 'text']
+        texts = [(b['text'], True, None) for b in content if b['type'] == 'text']
         for b in content:
             if b['type'] == 'tool_result' and isinstance(c := b.get('content'), list):
-                texts += ((x['text'], False) for x in c if x['type'] == 'text')
-    for t, prompted in texts:
+                note = None if written is None else written.get(b['tool_use_id'])
+                texts += ((x['text'], False, note) for x in c if x['type'] == 'text')
+    for t, prompted, note in texts:
         try:
             o = json.loads(t)
         # The CLI's own texts, such as a summary of the context, are no JSON.
         except ValueError:
             continue
+        match o:
+            case {'sticker': str(), 'noted_at': str()} if note is not None:
+                o = o | {'note': note}
         yield o, prompted
+
+
+def _written(content: list[dict]) -> Iterator[tuple[str, str]]:
+    '''The id of each call of the stickers tool in the assistant message
+    `content` that writes a note, with the text of the note.'''
+    for b in content:
+        match b:
+            case {
+                'type': 'tool_use',
+                'id': str(call),
+                'name': name,
+                'input': {'note': str(text)},
+            } if name == STICKERS_TOOL and text:
+                yield call, text
 
 
 def _stickers(o: object, at: Callable[[Fields, str], Fields]) -> object:

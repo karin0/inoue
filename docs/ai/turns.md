@@ -63,9 +63,11 @@ A prompt likewise leaves out its chat, the bot and the sender `USER_ID` of its
 message while they equal the latest ones that the context holds. A prompt or a
 tool result gives a note on a sticker as `true` while it equals the latest note
 at the same `<pack>/<number>` that the context holds or that the prompt or the
-result gave in full before it. Only the latest note counts, since a pack may
-put another sticker at that number, and the stickers tool reads the note again
-with that `sticker` alone. Every other
+result gave in full before it. The context also holds each note that Claude
+wrote with the stickers tool, whose result gives only the address and the time
+of the note, since the call holds its text. Only the latest note counts, since
+a pack may put another sticker at that number, and the stickers tool reads the
+note again with that `sticker` alone. Every other
 sender appears in each prompt, so the `role` of a visitor stays in front of
 Claude in every turn about a message of the visitor. inoue finds what the
 context holds in every turn by reading the session's transcript through claude-agent-sdk, since

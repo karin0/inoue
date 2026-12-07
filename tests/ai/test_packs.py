@@ -223,8 +223,11 @@ def placed(reader: AgentKey | None) -> dict[str, Any]:
 
 async def test_a_note_finds_its_sticker_at_its_number_in_its_pack():
     tool = stickers_tool(cast('ChatHistory', History()), None)
-    assert text(await run(tool, {'note': 'Hugs', 'sticker': 'cats_by_bot/0'})) == 'Noted.'
-    assert text(await run(tool, {'note': 'crying hug', 'message_id': 1})) == 'Noted.'
+    # The result gives where and when the note appears, which the call lacks.
+    result = await run(tool, {'note': 'Hugs', 'sticker': 'Cats_By_Bot/00'})
+    assert json.loads(text(result)) == {'sticker': 'cats_by_bot/0', 'noted_at': AT}
+    result = await run(tool, {'note': 'crying hug', 'message_id': 1})
+    assert json.loads(text(result)) == {'sticker': 'cats_by_bot/2', 'noted_at': AT}
     await run(tool, {'note': 'a dog', 'sticker': 'dogs_by_bot/0'})
     assert json.loads(text(await run(tool, {'query': 'HUG'}))) == [
         {'sticker': 'cats_by_bot/0', 'emoji': '🥰', 'noted_at': AT, 'note': 'Hugs'},
@@ -246,7 +249,7 @@ async def test_each_session_writes_and_reads_only_the_notes_of_its_agent(telegra
             "VALUES ('u0', 'cats_by_bot', ?, 'old');",
             (agent_at(3),),
         )
-    assert text(await run(main, {'note': 'crying', 'sticker': 'cats_by_bot/2'})) == 'Noted.'
+    await run(main, {'note': 'crying', 'sticker': 'cats_by_bot/2'})
     await run(claw, {'note': 'sobbing', 'sticker': 'cats_by_bot/2'})
     await run(main, {'note': 'weeping', 'sticker': 'cats_by_bot/2'})
     await run(guest, {'note': 'tears', 'sticker': 'cats_by_bot/2'})
@@ -345,6 +348,16 @@ async def test_a_note_needs_a_sticker(args: StickersArgs, message: str):
     tool = stickers_tool(cast('ChatHistory', History()), None)
     with pytest.raises(ValueError, match=message):
         await run(tool, args)
+    assert db.ai_sticker_notes('', None) == []
+
+
+async def test_a_note_whose_pack_telegram_fails_to_give_is_not_written(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    tool = stickers_tool(cast('ChatHistory', History()), None)
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', AsyncMock(side_effect=BadRequest('down')))
+    with pytest.raises(BadRequest):
+        await run(tool, {'note': 'x', 'message_id': 1})
     assert db.ai_sticker_notes('', None) == []
 
 

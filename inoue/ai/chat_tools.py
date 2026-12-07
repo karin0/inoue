@@ -48,6 +48,7 @@ SAVE_DIR = 'media'
 
 SERVER = 'telegram'
 SEND_TOOL = f'mcp__{SERVER}__send'
+STICKERS_TOOL = f'mcp__{SERVER}__stickers'
 TOOLS = tuple(
     f'mcp__{SERVER}__{name}'
     for name in (

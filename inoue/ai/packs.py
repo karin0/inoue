@@ -78,8 +78,12 @@ async def fetch(names: Iterable[str]) -> dict[str, StickerSet | None]:
 def _note(at: int | None, text: str) -> Fields:
     note: Fields = {'note': text}
     if at is not None:
-        note['noted_at'] = stamp(datetime.fromtimestamp(at))
+        note['noted_at'] = _noted_at(at)
     return note
+
+
+def _noted_at(at: int) -> str:
+    return stamp(datetime.fromtimestamp(at))
 
 
 def notes(file_unique_ids: Iterable[str], reader: AgentKey | None) -> dict[str, Fields]:
@@ -231,15 +235,31 @@ def stickers_tool(
             case _:
                 raise ValueError(f'Message {message_id} has no sticker.')
 
-    async def note(s: Sticker, text: str) -> ToolResult:
-        if s.set_name is None:
+    async def note(s: Sticker, text: str, address: str | None) -> ToolResult:
+        '''Writes the note `text` on `s`, the sticker at `address`, or at the
+        place in its pack that Telegram gives when `address` is None.'''
+        if (name := s.set_name) is None:
             raise ValueError('The sticker belongs to no pack.')
         if not text:
             if not db.delete_ai_sticker_note(s.file_unique_id, agent):
                 return error('You have no note on the sticker.')
             return {'content': [{'type': 'text', 'text': 'Deleted your note.'}]}
-        db.set_ai_sticker_note(s.file_unique_id, s.set_name, agent, int(time.time()), text)
-        return {'content': [{'type': 'text', 'text': 'Noted.'}]}
+        if address is None:
+            stickers = (await bot.get_sticker_set(name)).stickers
+            number = next(
+                (i for i, x in enumerate(stickers) if x.file_unique_id == s.file_unique_id), None
+            )
+        else:
+            # Telegram takes the name of a pack in any case and the number with
+            # leading zeros, which a prompt writes as neither.
+            number = int(address.rpartition('/')[2])
+        placed = place(name, number, {})
+        at = int(time.time())
+        db.set_ai_sticker_note(s.file_unique_id, name, agent, at, text)
+        # The call holds the text, so the result adds only the address and the
+        # time that the note appears with.
+        written = placed | {'noted_at': _noted_at(at)}
+        return {'content': [{'type': 'text', 'text': json.dumps(written, ensure_ascii=False)}]}
 
     async def read(address: str) -> ToolResult:
         s = (await sticker(address)).content
@@ -264,9 +284,9 @@ def stickers_tool(
     async def stickers(args: StickersArgs) -> ToolResult:
         match args:
             case {'note': str(text), 'sticker': str(address)} if len(args) == 2:
-                return await note((await sticker(address)).content, text)
+                return await note((await sticker(address)).content, text, address)
             case {'note': str(text), 'message_id': int(id)} if len(args) == 2:
-                return await note(await of_message(id), text)
+                return await note(await of_message(id), text, None)
             case {'sticker': str(address)} if len(args) == 1:
                 return await read(address)
             case {'query': str(query)} if len(args) == 1:

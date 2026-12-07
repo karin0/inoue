@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from inoue.ai.chat_tools import SEND_TOOL, Ref
+from inoue.ai.chat_tools import SEND_TOOL, STICKERS_TOOL, Ref
 from inoue.ai.known import (
     SYNTHETIC,
     Known,
@@ -379,6 +379,30 @@ def test_a_note_appears_in_full_only_the_first_time_that_a_prompt_gives_it(
     transcript(tmp_path, str(tmp_path), SESSION, ('user', prompt(**unnoted)))
     known = Known.read(SESSION, str(tmp_path))
     assert [known.fold(m) for m in prompt_fields['missed']] == [{'id': 7}]
+
+
+def test_a_note_that_the_stickers_tool_wrote_is_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+
+    def call(id: str, args: Mapping[str, object], result: object) -> tuple[tuple[str, object], ...]:
+        use = {'type': 'tool_use', 'id': id, 'name': STICKERS_TOOL, 'input': args}
+        text = {'type': 'text', 'text': json.dumps(result)}
+        return ('assistant', [use]), (
+            'user',
+            [{'type': 'tool_result', 'tool_use_id': id, 'content': [text]}],
+        )
+
+    transcript(
+        tmp_path,
+        str(tmp_path),
+        SESSION,
+        ('user', prompt(message={'id': 1, 'from': OWNER, 'media': sticker('cats/1', 'a cat')})),
+        *call('a', {'note': 'a fox', 'message_id': 1}, {'sticker': 'cats/1', 'noted_at': 'U'}),
+    )
+    known = Known.read(SESSION, str(tmp_path))
+    assert known.holds_note('cats/1', {'noted_at': 'U', 'note': 'a fox'})
 
 
 CHAT = {'type': 'private', 'peer': OWNER}
