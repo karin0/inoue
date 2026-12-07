@@ -153,7 +153,7 @@ async def dispatch(update: Update, rs: Responder | None, sender: Sender | None, 
         return rs
 
     if (msg := update.message) is not None and (bot_id := agent_bot(msg)) is not None:
-        log.info('%s: agent bot %s', src, shorten(msg.text))
+        log.info('%s: agent bot %s', src, msg.text)
         await handle_remote(msg, bot_id)
     elif (msg := update.message or update.edited_message) is not None and (
         channel := bot_channel(msg)
