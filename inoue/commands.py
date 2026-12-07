@@ -28,7 +28,9 @@ from .text import pre_block, pre_block_raw
 
 try:
     from conf import handle_help  # pyright: ignore[reportMissingImports]
-except ImportError as e:
+except ModuleNotFoundError as e:
+    if e.name != 'conf':
+        raise
     log.info('Using default handle_help: %s', e)
 
     @command(public=True)

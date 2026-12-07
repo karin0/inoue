@@ -246,8 +246,9 @@ reaches inoue some other way than its starting environment.
 | `LOCAL_SERVER`, `LOCAL_MODE` | a self-hosted Bot API server and its `--local` mode, which raises the upload limit from 50 MB to 2000 MB |
 | `DEBUG`, `TRACE`, `TRACE_QUIET` | the first two take `1` and raise the logging of inoue's own code and of claude-agent-sdk to that level, while the other dependencies log from WARNING up, `TRACE` also traces the engine, and `TRACE_QUIET=1` trims that trace |
 
-A module named `conf` on the import path may define `handle_help`, which then
-replaces the default `/help`.
+A module named `conf` on the import path must define `handle_help`, which
+replaces the default `/help`. inoue imports it at startup, and an error in the
+import stops inoue from starting.
 
 ## External programs
 
