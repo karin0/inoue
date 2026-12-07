@@ -57,7 +57,8 @@ feature shares the process and the dependencies of inoue.
 `.github/workflows/ci.yml` runs ruff check, ruff format, pyright and pytest over
 the tree. `render_core/test_render.py` covers the language and `tests/` covers
 the bot. The BPM detection tests and the tests of the frames that the media tool
-shows call `ffmpeg`, and the tests of the screenshots of widgets call Chromium.
+shows call `ffmpeg`, the test of animated stickers calls `gifski`, and the tests
+of the screenshots of widgets call Chromium.
 
 ## The Telegram layer
 

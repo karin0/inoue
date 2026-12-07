@@ -14,4 +14,9 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pyright .
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # Ubuntu packages no gifski, and its release holds a static binary.
+      - run: |
+          curl -sSLf -o gifski.tar.xz https://github.com/ImageOptim/gifski/releases/download/1.34.0/gifski-1.34.0.tar.xz
+          echo 'b9b6591aa163123d737353d9c8581efdf3234d28eeaa45329b31da905cd5a996  gifski.tar.xz' | sha256sum -c
+          sudo tar xJf gifski.tar.xz --warning=no-unknown-keyword -C /usr/local/bin --strip-components=1 linux/gifski
       - run: uv run python -m pytest -v
