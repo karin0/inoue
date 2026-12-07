@@ -112,7 +112,11 @@ for another.
 
 The members of a channel take its messages one at a time, across the bots, so
 that each member sees in `missed` what those before it wrote there, since
-members that answered at once could not see each other and answered alike. A
+members that answered at once could not see each other and answered alike. The
+floor goes first to the members that owe the earliest message, which each bot
+reads from its record, so in a discussion a member that another's answer made
+owe a turn waits for the members that still owe one, also while they run other
+turns, and answers all of them in one turn. A
 message of a channel waits until its member holds the floor of the channel,
 which `inoue/ai/floor.py` hands out, and the next turn of the member takes it,
 or the running one after a tool call, since the session alone decides when its

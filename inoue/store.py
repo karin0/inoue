@@ -791,11 +791,11 @@ class DataStore:
             (agent,),
         ).fetchall()
 
-    def ai_channel_inbox(self, channel: int) -> list[tuple[int, int]]:
+    def ai_channel_inbox(self, channel: int) -> list[tuple[int, int, int]]:
         '''Each agent that a message of the channel waits for, with the id of
-        the message.'''
+        the message and the id that Telegram gave it.'''
         return self.conn.execute(
-            '''SELECT i.agent, i.message FROM AiInbox i
+            '''SELECT i.agent, i.message, m.message_id FROM AiInbox i
                JOIN Message m ON m.id = i.message
                JOIN AiChannel c ON c.chat_id = m.chat_id AND c.thread_id = m.thread_id
                WHERE c.id = ?;''',

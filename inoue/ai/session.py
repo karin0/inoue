@@ -3100,13 +3100,14 @@ def _keeper_bot() -> int:
     return min((bot.bot.id, *remote.bots))
 
 
-async def _ask_floor(key: floor.Key, members: Sequence[int]) -> bool:
+async def _ask_floor(key: floor.Key, members: Sequence[floor.Owing]) -> bool:
     if (keeper := _keeper_bot()) == bot.bot.id:
         _keeper.ask(keeper, key, members)
         return True
+    owing = [{'agent': m, 'since': since} for m, since in members]
     try:
         await remote.call(
-            keeper, 'floor', {'chat': key[0], 'thread': key[1], 'members': [*members]}, by=None
+            keeper, 'floor', {'chat': key[0], 'thread': key[1], 'members': owing}, by=None
         )
     except ValueError as e:
         log.warning('ai: floor %d/%d: %s', *key, e)
@@ -3138,18 +3139,18 @@ _keeper = floor.Keeper(_grant_floor, LEASE_SECS)
 _seekers = floor.Seekers(_ask_floor, _release_floor)
 
 
-def _ready(channel: int) -> list[AgentKey]:
+def _ready(channel: int) -> list[floor.Owing]:
     '''The members that a message of the channel waits for and that run no
-    turn, since a member that runs one seeks the floor again once it ends.'''
-    owing = {
-        AgentKey(agent)
-        for agent, id in db.ai_channel_inbox(channel)
-        if ('inbox', agent, id) not in _taken
-    }
+    turn, since a member that runs one seeks the floor again once it ends, with
+    the earliest of those messages.'''
+    owing: dict[int, int] = {}
+    for agent, id, message_id in db.ai_channel_inbox(channel):
+        if ('inbox', agent, id) not in _taken:
+            owing[agent] = min(owing.get(agent, message_id), message_id)
     return [
-        agent
-        for agent in sorted(owing)
-        if (s := sessions.get(place_of(agent))) is None or not s.busy
+        (agent, since)
+        for agent, since in sorted(owing.items())
+        if (s := sessions.get(place_of(AgentKey(agent)))) is None or not s.busy
     ]
 
 
@@ -3304,8 +3305,14 @@ class _ChannelArgs(TypedDict):
 
 
 @with_config(extra='forbid')
+class _Owing(TypedDict):
+    agent: int
+    since: int
+
+
+@with_config(extra='forbid')
 class _FloorArgs(_ChannelArgs):
-    members: list[int]
+    members: list[_Owing]
 
 
 @with_config(extra='forbid')
@@ -3323,7 +3330,8 @@ async def _floor(_: Message, bot_id: int, args: _FloorArgs) -> None:
     '''Lets the `members` of the bot wait for the floor of the channel of
     `chat` and `thread`, in place of those that waited before.'''
     _keeps()
-    _keeper.ask(bot_id, (args['chat'], args['thread']), args['members'])
+    members = [(m['agent'], m['since']) for m in args['members']]
+    _keeper.ask(bot_id, (args['chat'], args['thread']), members)
 
 
 @_bot_method('release', _ChannelArgs)

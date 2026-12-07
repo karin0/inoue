@@ -5,10 +5,12 @@ member sees the answers of those before it.
 The bot with the smallest id among them keeps the floor of every channel, which
 it knows by the chat and the topic of the channel, the same on every bot. A bot
 whose members owe turns in a channel asks the keeper for the floor with those
-members, the keeper grants it to one of the members that wait, at random, before
-the member that held it last, so that each member has the same chance whichever
-bot runs it, the bot gives it to that member, and it gives the floor back once
-the turn of the member ends.
+members and the earliest message that each owes there, the keeper grants it to
+one of the members that owe the earliest message, at random, before the member
+that held it last, so that a member that owes a turn again waits for those that
+still owe one, and each member has the same chance whichever bot runs it, the
+bot gives it to that member, and it gives the floor back once the turn of the
+member ends.
 Each grant waits `GATHER_SECS`, so that the bots that a message reached alike
 all ask before the first grant, and the message of a member reaches every bot
 before the next member starts.'''
@@ -24,12 +26,15 @@ from typing import TYPE_CHECKING
 from inoue.log import log
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
 # The chat and the topic of a channel.
 type Key = tuple[int, int]
 # A member of a channel: its bot and its agent there.
 type Member = tuple[int, int]
+# An agent of a bot that owes a turn in a channel, with the id that Telegram gave
+# the earliest message of the channel that it owes, which every bot sees alike.
+type Owing = tuple[int, int]
 
 # How long a grant waits.
 GATHER_SECS = 2
@@ -51,8 +56,9 @@ class _Floor:
     # The member that holds the floor, and the one that held it last.
     holder: Member | None = None
     last: Member | None = None
-    # The members that wait for the floor.
-    waiting: set[Member] = field(default_factory=set)
+    # The members that wait for the floor, each with the earliest message that
+    # it owes.
+    waiting: dict[Member, int] = field(default_factory=dict)
     # The grant that waits for the bots to ask, or the one that the keeper
     # hands out.
     handing: asyncio.Handle | asyncio.Task[None] | None = None
@@ -84,14 +90,16 @@ class Keeper:
         self._choose = choose
         self._floors: dict[Key, _Floor] = {}
 
-    def ask(self, bot: int, key: Key, members: Sequence[int]):
+    def ask(self, bot: int, key: Key, members: Sequence[Owing]):
         '''Lets the `members` of `bot` wait for the floor of the channel `key`,
         in place of those of `bot` that waited before. A bot asks only while
         it holds no floor of the channel, and takes no grant while its ask is on
         its way, so the floor of a bot that asks goes back, such as after a
         restart that lost its release.'''
         f = self._floors.setdefault(key, _Floor())
-        f.waiting = {w for w in f.waiting if w[0] != bot} | {(bot, m) for m in members}
+        f.waiting = {w: n for w, n in f.waiting.items() if w[0] != bot} | {
+            (bot, m): since for m, since in members
+        }
         # A bot that held the floor before its grant came asks only after it
         # gave the floor back.
         if f.holder is not None and f.holder[0] == bot and f.lease is not None:
@@ -142,10 +150,9 @@ class Keeper:
         it to the member.'''
         try:
             while f.waiting:
-                # The other members go before the member that held the floor
-                # last.
-                member = self._choose(sorted(f.waiting - {f.last}) or [*f.waiting])
-                f.waiting.discard(member)
+                alike = _earliest(f.waiting.items())
+                member = self._choose([m for m in alike if m != f.last] or alike)
+                del f.waiting[member]
                 f.holder = member
                 f.released = False
                 taken = await self._granted(member, key)
@@ -181,10 +188,17 @@ class Keeper:
         self._free(key, f)
 
 
+def _earliest[T](owing: Iterable[tuple[T, int]]) -> list[T]:
+    '''The members that owe the earliest message, in order.'''
+    ordered = sorted(owing)
+    first = min(since for _, since in ordered)
+    return [m for m, since in ordered if since == first]
+
+
 # The keeper of the floors: lets the given members of this bot wait for the
 # floor of a channel, in place of those that waited before, and returns whether
 # it answered.
-type Ask = Callable[[Key, Sequence[int]], Awaitable[bool]]
+type Ask = Callable[[Key, Sequence[Owing]], Awaitable[bool]]
 # Releases the floor of a channel, and returns whether the keeper answered.
 type Release = Callable[[Key], Awaitable[bool]]
 
@@ -193,12 +207,13 @@ type Release = Callable[[Key], Awaitable[bool]]
 class Channel:
     '''How a bot reads and serves one of its channels: `key` is the chat and the
     topic of the channel, `ready` gives the members that owe a turn there and
-    run no other, and `hold` gives a member the floor, which its next turn, or
-    its running one after a tool call, takes with the messages of the channel,
-    and returns the future that the end of that turn resolves.'''
+    run no other, with the earliest message that each owes, and `hold` gives a
+    member the floor, which its next turn, or its running one after a tool call,
+    takes with the messages of the channel, and returns the future that the end
+    of that turn resolves.'''
 
     key: Key
-    ready: Callable[[], Sequence[int]]
+    ready: Callable[[], Sequence[Owing]]
     hold: Callable[[int], Awaitable[None]]
 
 
@@ -213,7 +228,7 @@ class _Seeking:
     grant: asyncio.Future[Awaitable[None]] | None = None
     # The members that the task asked the keeper with last, or None once the
     # keeper may have dropped one of them.
-    asked: tuple[int, ...] | None = None
+    asked: tuple[Owing, ...] | None = None
     # Whether the ask of the task is on its way to the keeper.
     asking: bool = False
     # Resolves once the members that owe a turn differ from `asked` while the
@@ -287,7 +302,7 @@ class Seekers:
             return False
         # The keeper would take an ask on its way after the answer to this grant
         # and take the floor back.
-        if s.asking or member not in s.channel.ready():
+        if s.asking or all(m != member for m, _ in s.channel.ready()):
             # The keeper dropped `member` from the members that wait.
             s.asked = None
             s.recheck()
@@ -324,7 +339,7 @@ class Seekers:
         try:
             while not self._stopped and (members := s.channel.ready()):
                 if time.time() < self._down:
-                    held = s.channel.hold(self._choose(members))
+                    held = s.channel.hold(self._choose(_earliest(members)))
                     holds = False
                 elif (held := await self._wait(s)) is None:
                     continue

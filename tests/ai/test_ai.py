@@ -7442,7 +7442,7 @@ async def test_a_method_of_bots_or_of_agents_refuses_the_other_caller(
 ):
     arguments: dict[str, object] = {'chat': GROUP, 'thread': CHANNEL}
     if fields['method'] == 'floor':
-        arguments['members'] = [3]
+        arguments['members'] = [{'agent': 3, 'since': 20}]
     elif fields['method'] == 'grant':
         arguments['member'] = 3
     await handle_remote(letter(40, {**fields, 'arguments': arguments, 'id': 'c1'}), 900)
@@ -7463,7 +7463,7 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
     asked = asyncio.Event()
     ask = ai._seekers._ask
 
-    async def asking(key: floor.Key, members: Sequence[int]) -> bool:
+    async def asking(key: floor.Key, members: Sequence[floor.Owing]) -> bool:
         answered = await ask(key, members)
         asked.set()
         return answered
@@ -7478,7 +7478,10 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
             'arguments': {
                 'chat': GROUP,
                 'thread': CHANNEL,
-                'members': [agent_at(3), agent_at(5)],
+                'members': [
+                    {'agent': agent_at(3), 'since': 20},
+                    {'agent': agent_at(5), 'since': 20},
+                ],
             },
         }
     ]
@@ -7496,8 +7499,47 @@ async def test_a_bot_asks_the_bot_with_the_smallest_id_for_the_floor_and_runs_it
     assert calls(posts)[-1]['arguments'] == {
         'chat': GROUP,
         'thread': CHANNEL,
-        'members': [agent_at(5)],
+        'members': [{'agent': agent_at(5), 'since': 20}],
     }
+    await ai._seekers.stop()
+
+
+@pytest.mark.usefixtures('members', 'other_bot')
+async def test_the_keeper_grants_the_floor_first_to_a_member_of_another_bot_that_owes_earlier(
+    monkeypatch: pytest.MonkeyPatch,
+    clients: list[FakeClient],
+    posts: AsyncMock,
+    answered: dict[str, dict[str, object]],
+    fired: list[asyncio.Task],
+):
+    monkeypatch.setattr(floor, 'GATHER_SECS', 0.05)
+    answered['grant'] = {'value': True}
+    await heard('hi all', 21)
+    owing = [{'agent': 50, 'since': 20}]
+    arguments = {'chat': GROUP, 'thread': CHANNEL, 'members': owing}
+    await handle_remote(letter(40, {'method': 'floor', 'arguments': arguments, 'id': 'f1'}), 900)
+    await asyncio.gather(*fired)
+    await asyncio.sleep(0.1)
+    assert calls(posts) == [
+        {'method': 'grant', 'arguments': {'chat': GROUP, 'thread': CHANNEL, 'member': 50}}
+    ]
+    assert clients == []
+    ai._keeper.stop()
+
+
+@pytest.mark.usefixtures('members', 'other_bot')
+async def test_a_member_waits_for_the_floor_with_the_earliest_message_that_it_owes(
+    monkeypatch: pytest.MonkeyPatch,
+    answered: dict[str, dict[str, object]],
+    fired: list[asyncio.Task],
+):
+    monkeypatch.setattr(ai.bot.bot, 'id', 1000)
+    answered['floor'] = SENT_OK
+    await heard('hi all', 20)
+    await heard('and you', 21)
+    await asyncio.gather(*fired)
+    await spin()
+    assert ai._ready(1) == [(agent_at(3), 20), (agent_at(5), 20)]
     await ai._seekers.stop()
 
 
@@ -7893,7 +7935,7 @@ async def test_a_member_whose_message_a_turn_of_its_cleared_session_took_owes_no
     await spin()
     await handle_clear(*owner_chat('/clear', 3), '')
     # The turn of the cleared session holds the message.
-    assert 3 not in ai._ready(1)
+    assert all(m != 3 for m, _ in ai._ready(1))
     FakeClient.gate.set()
     await served(fired)
 
