@@ -33,11 +33,11 @@ from inoue.log import log
 from inoue.text import tilde, visible
 
 from .agents import agent_id, agent_name, place_of
-from .chat_tools import HISTORY_LIMIT, AgentKey, Fields, Tool, ToolResult, stamp
+from .chat_tools import HISTORY_LIMIT, AgentKey, Fields, Tool, ToolResult, stamp, unnoted
 from .mtproto import CHUNK, mtproto, topic_of
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
     from datetime import datetime
 
     from telethon.hints import EntityLike
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from telethon.tl.types import Document
     from telethon.tl.types.messages import ChannelMessages, ForumTopics, Messages, MessagesSlice
 
+    from .known import Known
     from .mtproto import Mtproto
 
 # How long a tool call waits for `USER_ID` to press a button.
@@ -182,12 +183,15 @@ class Peers:
     '''The chats and topics that the agent of one session of the private chat
     of `USER_ID` reads and posts in.'''
 
-    __slots__ = ('_mtproto', '_cwd', '_agent')
+    __slots__ = ('_mtproto', '_cwd', '_agent', '_known')
 
-    def __init__(self, mtproto: Mtproto, cwd: str, agent: AgentKey):
+    def __init__(
+        self, mtproto: Mtproto, cwd: str, agent: AgentKey, known: Callable[[], Awaitable[Known]]
+    ):
         self._mtproto = mtproto
         self._cwd = cwd
         self._agent = agent
+        self._known = known
 
     def _describe(
         self, msgs: Iterable[patched.Message], *, topics: bool = False
@@ -388,6 +392,7 @@ class Peers:
                 entries = await self._describe(
                     reversed(cast('list[patched.Message]', msgs)), topics=topic is None
                 )
+            entries = await unnoted(entries, self._known)
             return {'content': [{'type': 'text', 'text': json.dumps(entries, ensure_ascii=False)}]}
 
         @tool(
@@ -449,6 +454,7 @@ class Peers:
             fields: Fields = {'sent': {'id': sent.id, 'date': stamp(cast('datetime', sent.date))}}
             if (wait := args.get('wait')) is not None:
                 fields |= await self._replies(peer, topic, sent.id, min(wait, WAIT_LIMIT))
+                fields = await unnoted(fields, self._known)
             return {'content': [{'type': 'text', 'text': json.dumps(fields, ensure_ascii=False)}]}
 
         return [read, post]

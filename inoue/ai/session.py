@@ -1641,7 +1641,7 @@ class Session:
         # other chats.
         if mtproto is not None and alone(key[0]):
             assert agent is not None
-            own += Peers(mtproto, cwd, agent).tools()
+            own += Peers(mtproto, cwd, agent, self.known).tools()
         prompt = system_prompt(key, cwd)
 
         def options(sid: str) -> ClaudeAgentOptions:

@@ -28,6 +28,7 @@ from telethon.tl.types import (
 from telethon.tl.types.messages import ForumTopics, Messages
 
 from inoue.ai import chat_tools, mtproto, peers
+from inoue.ai.known import Known
 from inoue.db import db
 from inoue.env import USER_ID
 from tests.fakes import FakeResponder
@@ -110,12 +111,20 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> Owner:
     return Owner(monkeypatch)
 
 
-def tools(client: MagicMock, agent: AgentKey | None = None) -> dict[str, SdkMcpTool[Any]]:
+def tools(
+    client: MagicMock, agent: AgentKey | None = None, known: Known | None = None
+) -> dict[str, SdkMcpTool[Any]]:
+    '''The tools of `agent`, whose context holds `known`.'''
+    held = Known((), {}, {}, None) if known is None else known
+
+    async def context() -> Known:
+        return held
+
     reader = object.__new__(mtproto.Mtproto)
     reader.client = client
     client.get_input_entity = AsyncMock(return_value=PEER)
     client.get_entity = AsyncMock(return_value=User(9, first_name='Over', username='over_bot'))
-    p = peers.Peers(reader, '/ai', fresh() if agent is None else agent)
+    p = peers.Peers(reader, '/ai', fresh() if agent is None else agent, context)
     return {t.name: t for t in cast('list[SdkMcpTool[Any]]', p.tools())}
 
 
@@ -248,6 +257,34 @@ async def test_a_read_outside_a_topic_shows_the_topic_of_each_message():
         (await read.handler({'chat': 'over_bot', 'topic': 5}))['content'][0]['text']
     )
     assert [e.get('topic') for e in entries] == [None] * 4
+
+
+async def test_a_read_gives_a_note_on_a_sticker_in_full_only_while_the_context_lacks_it(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    agent = fresh()
+    db.add_ai_grant(agent, 9, 0)
+
+    def media(address: str, note: str | bool) -> dict[str, object]:
+        noted: dict[str, object] = (
+            {'note': True} if note is True else {'noted_at': 'T', 'note': note}
+        )
+        return {'kind': 'sticker', 'sticker': address} | noted
+
+    shown = [
+        {'id': 1, 'media': media('cats/0', 'a cat')},
+        {'id': 2, 'media': media('cats/1', 'a dog')},
+        {'id': 3, 'media': media('cats/1', 'a dog')},
+    ]
+    monkeypatch.setattr(mtproto.Mtproto, 'describe', AsyncMock(return_value=shown))
+    known = Known((), {}, {}, None, notes={'cats/0': {'noted_at': 'T', 'note': 'a cat'}})
+    client = MagicMock(get_messages=AsyncMock(return_value=[]))
+    result = await tools(client, agent, known)['read'].handler({'chat': 'over_bot'})
+    assert json.loads(result['content'][0]['text']) == [
+        {'id': 1, 'media': media('cats/0', True)},
+        {'id': 2, 'media': media('cats/1', 'a dog')},
+        {'id': 3, 'media': media('cats/1', True)},
+    ]
 
 
 def forum_topic(id: int, title: str, top: int) -> ForumTopic:

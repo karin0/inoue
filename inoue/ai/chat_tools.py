@@ -202,6 +202,14 @@ async def listing(entries: Iterable[Fields], known: Callable[[], Awaitable[Known
     return full(entries)
 
 
+async def unnoted[T](o: T, known: Callable[[], Awaitable[Known]]) -> T:
+    '''`o`, a tool result, as `Known.unnoted` gives it to a turn, or whole to a
+    command of a shell, whose output the context may lack.'''
+    if tool_socket.FROM_COMMAND.get():
+        return o
+    return (await known()).unnoted(o)
+
+
 def full(entries: Iterable[Fields]) -> Fields:
     return {'type': 'text', 'text': json.dumps(list(entries), ensure_ascii=False)}
 

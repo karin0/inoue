@@ -21,7 +21,7 @@ from inoue.log import log
 from inoue.text import visible
 
 from . import tool_socket
-from .chat_tools import IMAGE_SIDE, AgentKey, Ref, ToolResult, error, image, stamp
+from .chat_tools import IMAGE_SIDE, AgentKey, Ref, ToolResult, error, image, stamp, unnoted
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -173,9 +173,7 @@ async def _show(
         {'number': i, 'emoji': x.emoji, **noted.get(x.file_unique_id, {})}
         for i, x in enumerate(s.stickers)
     ]
-    listing: Fields = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
-    if not tool_socket.FROM_COMMAND.get():
-        listing = (await known()).unnoted(listing)
+    listing = await unnoted({'pack': s.name, 'title': visible(s.title), 'stickers': entries}, known)
     content = [{'type': 'text', 'text': json.dumps(listing, ensure_ascii=False)}]
     if grid:
         content += image(await _grid_of(s), 'image/jpeg')['content']

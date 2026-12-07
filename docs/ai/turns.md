@@ -60,11 +60,11 @@ without learning the ids of its messages, so the next prompt lists them in
 A message that the session's context already holds appears again as only its
 id, while a message whose text, media or widget has changed since appears in full.
 A prompt likewise leaves out its chat, the bot and the sender `USER_ID` of its
-message while they equal the latest ones that the context holds. A prompt or a
-tool result gives a note on a sticker as `true` while it equals the latest note
-at the same `<pack>/<number>` that the context holds or that the prompt or the
-result gave in full before it. The context also holds each note that Claude
-wrote with the stickers tool, whose result gives only the address and the time
+message while they equal the latest ones that the context holds. A prompt, and
+a tool result that shows messages or a pack, gives a note on a sticker as `true`
+while it equals the latest note at the same `<pack>/<number>` that the context
+holds or that the prompt or the result gave in full before it. The context also
+holds each note that Claude wrote with the stickers tool, whose result gives only the address and the time
 of the note, since the call holds its text. Only the latest note counts, since
 a pack may put another sticker at that number, and the stickers tool reads the
 note again with that `sticker` alone. Every other
