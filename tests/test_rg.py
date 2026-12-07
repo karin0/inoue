@@ -183,7 +183,7 @@ async def test_a_search_stops_rg_at_the_match_limit(monkeypatch: pytest.MonkeyPa
             },
         }
     )
-    fake_rg(f"echo '{begin}'; echo '{found}'; echo '{found}'; exec sleep 10")
+    fake_rg(f"printf '%s\\n' '{begin}' '{found}' '{found}'; exec sleep 10")
     start = time.monotonic()
     query = await rg._run_rg('a', '.')
     assert time.monotonic() - start < 5
