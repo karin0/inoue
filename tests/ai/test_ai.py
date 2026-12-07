@@ -1026,6 +1026,36 @@ async def test_missed_leaves_out_the_message_that_reply_to_holds(
     assert 'missed' not in prompt
 
 
+async def test_a_prompt_gives_a_note_on_a_sticker_in_full_only_the_first_time(
+    monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient]
+):
+    s = Sticker('f', 'u', 512, 512, False, False, Sticker.REGULAR, emoji='🥰', set_name='cats')
+    get = AsyncMock(return_value=StickerSet('cats', 'Cats', (s,), Sticker.REGULAR))
+    monkeypatch.setattr(packs.bot, 'get_sticker_set', get)
+    db.set_ai_sticker_note('u', 'cats', None, 0, 'a cat')
+    media = {'kind': 'sticker', 'mime': 'image/webp', 'emoji': '🥰', 'sticker': 'cats/0'}
+    noted = media | packs.notes(('u',), None)['u']
+    monkeypatch.setattr(ai, 'mtproto', FakeMtproto())
+    a = await ask_message('a')
+    missed = {'id': a.message_id + 1, 'from': {'name': 'Alice'}, 'media': noted}
+    monkeypatch.setattr(FakeMtproto, 'missed', AsyncMock(return_value=([missed], False)))
+    rs, msg = guest('what is this')
+    replied = msg.reply_to_message = MagicMock(name='replied')
+    blank(replied)
+    replied.chat_id = replied.chat.id = msg.chat_id
+    replied.is_topic_message = False
+    replied.sticker = s
+    replied.message_id = a.message_id - 1
+    replied.from_user.full_name = 'Guest'
+    replied.from_user.username = None
+    replied.from_user.id = 5
+    replied.text = replied.forward_origin = replied.forum_topic_created = None
+    await handle_ai(rs, msg, 'what is this')
+    prompt = json.loads(clients[0].prompts[1])
+    assert prompt['reply_to']['media'] == noted
+    assert prompt['missed'] == [missed | {'media': media | {'note': True}}]
+
+
 async def test_a_turn_refers_to_what_the_context_holds_and_misses_none_of_its_own_messages(
     monkeypatch: pytest.MonkeyPatch, clients: list[FakeClient], tmp_path: Path
 ):

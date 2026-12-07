@@ -60,11 +60,12 @@ without learning the ids of its messages, so the next prompt lists them in
 A message that the session's context already holds appears again as only its
 id, while a message whose text, media or widget has changed since appears in full.
 A prompt likewise leaves out its chat, the bot and the sender `USER_ID` of its
-message while they equal the latest ones that the context holds, and a message
-or the listing of a pack gives a note on a sticker as `true` while it equals
-the latest note that the context holds at the same `<pack>/<number>`. Only the
-latest counts, since a pack may put another sticker at that number, and the
-stickers tool reads the note again with that `sticker` alone. Every other
+message while they equal the latest ones that the context holds. A prompt or a
+tool result gives a note on a sticker as `true` while it equals the latest note
+at the same `<pack>/<number>` that the context holds or that the prompt or the
+result gave in full before it. Only the latest note counts, since a pack may
+put another sticker at that number, and the stickers tool reads the note again
+with that `sticker` alone. Every other
 sender appears in each prompt, so the `role` of a visitor stays in front of
 Claude in every turn about a message of the visitor. inoue finds what the
 context holds in every turn by reading the session's transcript through claude-agent-sdk, since

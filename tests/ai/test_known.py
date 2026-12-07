@@ -166,7 +166,7 @@ def test_a_message_that_the_send_tool_sent_is_own_and_appears_as_its_id(sends: K
 def test_a_note_that_the_send_tool_gave_is_held(sends: Known):
     assert sends.holds_note('cats/1', {'noted_at': 'T', 'note': 'a cat'})
     m = {'id': 8, 'from': ALICE, 'media': sticker('cats/1', 'a cat')}
-    assert sends.fold(m) == m | {'media': sticker('cats/1', True)}
+    assert sends.unnoted(m) == m | {'media': sticker('cats/1', True)}
 
 
 @pytest.mark.parametrize(
@@ -322,15 +322,14 @@ def noted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Known:
 
 def test_a_note_that_the_context_holds_last_at_its_sticker_appears_as_true(noted: Known):
     m = {'id': 5, 'from': ALICE, 'media': sticker('cats/1', 'a cat')}
-    assert noted.fold(m) == m | {'media': sticker('cats/1', True)}
+    assert noted.unnoted(m) == m | {'media': sticker('cats/1', True)}
     m = {'id': 5, 'from': ALICE, 'media': sticker('cats/2', 'crying')}
-    assert noted.fold(m) == m | {'media': sticker('cats/2', True)}
-    message = {'id': 6, 'from': ALICE, 'media': sticker('cats/1', 'a cat')}
-    assert noted.trim({'message': message}) == {
-        'message': message | {'media': sticker('cats/1', True)}
-    }
+    assert noted.unnoted(m) == m | {'media': sticker('cats/2', True)}
     entry = {'number': 2, 'emoji': '😭', 'noted_at': 'T', 'note': 'crying'}
-    assert noted.unnoted(entry, 'cats/2') == {'number': 2, 'emoji': '😭', 'note': True}
+    assert noted.unnoted({'pack': 'cats', 'stickers': [entry]}) == {
+        'pack': 'cats',
+        'stickers': [{'number': 2, 'emoji': '😭', 'note': True}],
+    }
 
 
 @pytest.mark.parametrize(
@@ -350,7 +349,7 @@ def test_a_note_that_the_context_lacks_at_its_sticker_appears_in_full(
     noted: Known, media: dict[str, object]
 ):
     m = {'id': 5, 'from': ALICE, 'media': media}
-    assert noted.fold(m) == m
+    assert noted.unnoted(m) == m
 
 
 def test_a_message_whose_note_a_prompt_gave_as_true_is_held_with_its_note(noted: Known):
@@ -358,7 +357,28 @@ def test_a_message_whose_note_a_prompt_gave_as_true_is_held_with_its_note(noted:
     # A note that changed since the context held a message gives the message
     # again.
     m = {'id': 3, 'from': ALICE, 'media': sticker('cats/2', 'crying')}
-    assert noted.fold(m) == m | {'media': sticker('cats/2', True)}
+    assert noted.fold(m) == m
+
+
+def test_a_note_appears_in_full_only_the_first_time_that_a_prompt_gives_it(
+    noted: Known, tmp_path: Path
+):
+    fox = sticker('cats/5', 'a fox')
+    prompt_fields = {
+        'message': {'id': 5, 'from': ALICE, 'media': fox},
+        'joined': [{'message': {'id': 6, 'from': ALICE, 'media': fox}}],
+        'missed': [{'id': 7, 'from': ALICE, 'media': fox}],
+    }
+    unnoted = noted.unnoted(prompt_fields)
+    assert unnoted == {
+        'message': {'id': 5, 'from': ALICE, 'media': fox},
+        'joined': [{'message': {'id': 6, 'from': ALICE, 'media': sticker('cats/5', True)}}],
+        'missed': [{'id': 7, 'from': ALICE, 'media': sticker('cats/5', True)}],
+    }
+    # The context then holds each message with its note.
+    transcript(tmp_path, str(tmp_path), SESSION, ('user', prompt(**unnoted)))
+    known = Known.read(SESSION, str(tmp_path))
+    assert [known.fold(m) for m in prompt_fields['missed']] == [{'id': 7}]
 
 
 CHAT = {'type': 'private', 'peer': OWNER}

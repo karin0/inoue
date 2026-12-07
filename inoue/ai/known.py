@@ -13,7 +13,7 @@ from bot.text import rich_escape
 from .chat_tools import SEND_TOOL, Ref
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
     from .mtproto import Fields
 
@@ -232,12 +232,11 @@ class Known:
         return cls(answers, messages, context, sender, recent, notes=notes, sends=sends)
 
     def trim(self, prompt: Fields) -> Fields:
-        '''`prompt` without the `chat`, `bot`, sender and note of its sticker
-        that the context holds, where only the sender `USER_ID` is left out, so
-        that every other sender, such as a visitor, shows its `role` in each
-        prompt.'''
+        '''`prompt` without the `chat`, `bot` and sender that the context holds,
+        where only the sender `USER_ID` is left out, so that every other sender,
+        such as a visitor, shows its `role` in each prompt.'''
         fields = {k: v for k, v in prompt.items() if k not in self.context or self.context[k] != v}
-        message = self._unnoted(cast('Fields', prompt['message']))
+        message = cast('Fields', prompt['message'])
         # A message that the record lost has no sender.
         sender = message.get('from')
         if isinstance(sender, dict) and sender == self.sender and sender.get('role') == 'owner':
@@ -267,35 +266,35 @@ class Known:
         )
 
     def fold(self, m: Fields) -> Fields:
-        '''`m` by reference when the context holds it, or else `m` without the
-        note of its sticker that the context holds, such as a message without
-        an id, which the record lacks.'''
+        '''`m` by reference when the context holds it, or else `m`, such as a
+        message without an id, which the record lacks.'''
         if (id := m.get('id')) is not None and (
             id in self.sent
             or self.messages.get(cast('int', id)) == _content(m)
             or self.sends.get(cast('int', id), _ABSENT) == _data(m)
         ):
             return {'id': id}
-        return self._unnoted(m)
+        return m
 
-    def unnoted(self, fields: Fields, address: str) -> Fields:
-        '''`fields` of the sticker at `address` with its note as `true` when it
-        is the latest note at `address` that the context holds.'''
-        note = {k: fields[k] for k in _NOTE if k in fields}
-        if not note or not self.holds_note(address, note):
+    def unnoted[T](self, o: T) -> T:
+        '''`o`, a prompt or a tool result that Claude reads whole, with each note
+        on a sticker as `true` when it is the latest note at the same
+        `<pack>/<number>` that the context holds or that `o` gives in full
+        before it, which `_resolved` reverses.'''
+        notes = dict(self.notes)
+
+        def at(fields: Fields, address: str) -> Fields:
+            note = {k: fields[k] for k in _NOTE if k in fields}
+            if note and notes.get(address) == note:
+                return {k: v for k, v in fields.items() if k not in _NOTE} | {'note': True}
+            notes[address] = note
             return fields
-        return {k: v for k, v in fields.items() if k not in _NOTE} | {'note': True}
+
+        return cast('T', _stickers(o, at))
 
     def holds_note(self, address: str, note: Mapping[str, object]) -> bool:
         '''Whether `note` is the latest note at `address` that the context holds.'''
         return self.notes.get(address) == note
-
-    def _unnoted(self, m: Fields) -> Fields:
-        match m:
-            case {'media': {'sticker': str(address)} as media}:
-                return m | {'media': self.unnoted(cast('Fields', media), address)}
-            case _:
-                return m
 
     def is_own(self, m: Fields) -> bool:
         '''Whether `m` is an answer of the session or a message that it sent
@@ -323,35 +322,42 @@ def _objects(content: str | list[dict]) -> Iterator[tuple[object, bool]]:
         yield o, prompted
 
 
-def _resolved(o: object, notes: dict[str, Fields]) -> object:
-    '''`o` with each note on a sticker that it gives as `true` in full from
-    `notes`, which then holds the latest note at each `<pack>/<number>`.'''
+def _stickers(o: object, at: Callable[[Fields, str], Fields]) -> object:
+    '''`o` with the fields of each sticker in it, a media or an entry of the
+    listing of a pack, as `at` gives them with its `<pack>/<number>`, in the
+    order that Claude reads `o`.'''
     match o:
         case {'pack': str(pack), 'stickers': [*stickers]}:
             return cast('Fields', o) | {
                 'stickers': [
-                    _resolved_at(s, f'{pack}/{n}', notes)
+                    at(s, f'{pack}/{n}')
                     if isinstance(s, dict) and isinstance(n := s.get('number'), int)
                     else s
                     for s in stickers
                 ]
             }
         case {'sticker': str(address)}:
-            return _resolved_at(cast('Fields', o), address, notes)
+            return at(cast('Fields', o), address)
         case dict():
-            return {k: _resolved(v, notes) for k, v in o.items()}
+            return {k: _stickers(v, at) for k, v in o.items()}
         case list():
-            return [_resolved(v, notes) for v in o]
+            return [_stickers(v, at) for v in o]
         case _:
             return o
 
 
-def _resolved_at(fields: Fields, address: str, notes: dict[str, Fields]) -> Fields:
-    note = {k: fields[k] for k in _NOTE if k in fields}
-    if note.get('note') is True:
-        return {k: v for k, v in fields.items() if k not in _NOTE} | notes.get(address, {})
-    notes[address] = note
-    return fields
+def _resolved(o: object, notes: dict[str, Fields]) -> object:
+    '''`o` with each note on a sticker that it gives as `true` in full from
+    `notes`, which then holds the latest note at each `<pack>/<number>`.'''
+
+    def at(fields: Fields, address: str) -> Fields:
+        note = {k: fields[k] for k in _NOTE if k in fields}
+        if note.get('note') is True:
+            return {k: v for k, v in fields.items() if k not in _NOTE} | notes.get(address, {})
+        notes[address] = note
+        return fields
+
+    return _stickers(o, at)
 
 
 def _joined(o: object) -> list[dict]:

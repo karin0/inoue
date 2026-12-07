@@ -169,10 +169,9 @@ async def _show(
         {'number': i, 'emoji': x.emoji, **noted.get(x.file_unique_id, {})}
         for i, x in enumerate(s.stickers)
     ]
+    listing: Fields = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
     if not tool_socket.FROM_COMMAND.get():
-        held = await known()
-        entries = [held.unnoted(e, f'{s.name}/{i}') for i, e in enumerate(entries)]
-    listing = {'pack': s.name, 'title': visible(s.title), 'stickers': entries}
+        listing = (await known()).unnoted(listing)
     content = [{'type': 'text', 'text': json.dumps(listing, ensure_ascii=False)}]
     if grid:
         content += image(await _grid_of(s), 'image/jpeg')['content']

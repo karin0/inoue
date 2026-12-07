@@ -193,10 +193,11 @@ def _fit(data: bytes, mime: str) -> tuple[bytes, str]:
 
 async def listing(entries: Iterable[Fields], known: Callable[[], Awaitable[Known]]) -> Fields:
     '''`entries` as the chat tool returns them, where a turn gets by reference
-    each one that its context holds.'''
+    each one that its context holds, and a note on a sticker as `true` once
+    it holds the note.'''
     if not tool_socket.FROM_COMMAND.get():
         held = await known()
-        entries = [held.fold(m) for m in entries]
+        entries = held.unnoted([held.fold(m) for m in entries])
     return full(entries)
 
 

@@ -2053,7 +2053,9 @@ class Session:
         for e in events:
             if e.waiter is not None:
                 await e.waiter.join()
-        context = json.dumps({'joined': joined, **missed, **_sent(known)}, ensure_ascii=False)
+        context = json.dumps(
+            known.unnoted({'joined': joined, **missed, **_sent(known)}), ensure_ascii=False
+        )
         if input['hook_event_name'] == 'PostToolUseFailure':
             return {
                 'hookSpecificOutput': {
@@ -2139,6 +2141,7 @@ class Session:
             prompt['joined'] = await _read_in_order(known.seen(prompt), rest)
         if missed:
             prompt |= await self._missed(known, self._seen(), Ref(latest + 1), self._shown(events))
+        prompt = known.unnoted(prompt)
         answered = next((e for e in ordered if _replies(e, self._key) is not None), main)
         reply = _replies(answered, self._key) or Reply(*self._key, None)
         attended = any(e.attended for e in events)
