@@ -276,9 +276,30 @@ def saved(path: object, shown: ToolResult) -> ToolResult:
     }
 
 
+# `%a` follows the locale, which a library may set.
+_WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+
+
 def stamp(t: datetime) -> str:
     # The local zone is the owner's, and the CLI states today's date in it too.
-    return f'{t.astimezone():%Y-%m-%d %H:%M}'
+    # Claude often miscounts the weekday of a date.
+    t = t.astimezone()
+    return f'{t:%Y-%m-%d} {_WEEKDAYS[t.weekday()]} {t:%H:%M}'
+
+
+class WeekdayError(ValueError):
+    '''A weekday that the date of a `stamp` does not fall on, which leaves
+    open which of the two Claude meant.'''
+
+
+def parse_stamp(s: str) -> datetime:
+    '''The time of a `stamp`, whose weekday may be left out.'''
+    day, *weekday, time = s.split()
+    t = datetime.strptime(f'{day} {time}', '%Y-%m-%d %H:%M').astimezone()
+    actual = _WEEKDAYS[t.weekday()]
+    if weekday not in ([], [actual]):
+        raise WeekdayError(f'{day} falls on {actual}.')
+    return t
 
 
 type Person = tuple[str | None, str | None, int | None]

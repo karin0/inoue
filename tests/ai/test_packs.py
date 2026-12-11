@@ -76,7 +76,7 @@ PACKS = {
 FILES = {'t0': webp('red'), 'f1': webp('blue')}
 # The time of every note, 2026-11-09 13:46 in the zone of the tests.
 NOW = 1794199560
-AT = '2026-11-09 13:46'
+AT = '2026-11-09 Mon 13:46'
 
 
 @pytest.fixture(autouse=True)

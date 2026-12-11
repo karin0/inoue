@@ -16,7 +16,15 @@ from claude_agent_sdk import tool
 
 from inoue.log import log
 
-from .chat_tools import AgentKey, Fields, ToolResult, error, stamp
+from .chat_tools import (
+    AgentKey,
+    Fields,
+    ToolResult,
+    WeekdayError,
+    error,
+    parse_stamp,
+    stamp,
+)
 
 if TYPE_CHECKING:
     from claude_agent_sdk import RateLimitInfo, SdkMcpTool
@@ -112,7 +120,9 @@ def schedule_tool(planner: Planner) -> SdkMcpTool[ScheduleArgs]:
                     t = int(time.time())
                 else:
                     try:
-                        t = int(datetime.strptime(at, '%Y-%m-%d %H:%M').astimezone().timestamp())
+                        t = int(parse_stamp(at).timestamp())
+                    except WeekdayError as e:
+                        return error(str(e))
                     except ValueError:
                         return error(f'`at` takes a time like {stamp(datetime.now())}.')
                     if t <= time.time():

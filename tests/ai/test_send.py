@@ -342,7 +342,7 @@ async def test_send_gives_the_note_on_a_sticker_that_the_context_lacks(
     monkeypatch.setattr(packs.bot, 'get_sticker_set', AsyncMock(return_value=PACK))
     db.set_ai_sticker_note('u1', 'cats_by_bot', 3, 1794199560, 'a cat')
     db.set_ai_sticker_note('u0', 'cats_by_bot', None, 1794199560, 'not of the agent')
-    note: Fields = {'note': 'a cat', 'noted_at': '2026-11-09 13:46'}
+    note: Fields = {'note': 'a cat', 'noted_at': '2026-11-09 Mon 13:46'}
     held = Known((), {}, {}, None)
 
     async def known() -> Known:

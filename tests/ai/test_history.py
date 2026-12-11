@@ -160,13 +160,13 @@ async def test_the_record_keeps_what_the_owner_and_the_bot_send_in_their_private
             'id': 1,
             'from': {'name': 'Host', 'role': 'owner'},
             'text': 'hi',
-            'date': '2025-11-04 13:10',
+            'date': '2025-11-04 Tue 13:10',
         },
         {
             'id': 2,
             'from': {'name': 'Bot', 'role': 'bot'},
             'text': 'hello',
-            'date': '2025-11-04 13:10',
+            'date': '2025-11-04 Tue 13:10',
             'reply_to': 1,
         },
     ]
@@ -1114,7 +1114,7 @@ async def test_an_entry_shows_a_sticker_by_its_number_in_its_pack_with_its_note(
         'mime': 'image/webp',
         'emoji': '🥰',
         'sticker': 'cats_by_bot/1',
-        'noted_at': '2026-11-09 13:46',
+        'noted_at': '2026-11-09 Mon 13:46',
         'note': 'a cat',
     }
 
@@ -1131,7 +1131,7 @@ async def test_an_entry_shows_an_agent_only_its_own_note_on_a_sticker():
 
     assert await media() == sticker
     db.set_ai_sticker_note('s', 'cats_by_bot', agent_at(3), 1794199560, 'my cat')
-    assert await media() == {**sticker, 'noted_at': '2026-11-09 13:46', 'note': 'my cat'}
+    assert await media() == {**sticker, 'noted_at': '2026-11-09 Mon 13:46', 'note': 'my cat'}
 
 
 @pytest.mark.parametrize(

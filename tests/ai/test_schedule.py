@@ -41,10 +41,13 @@ async def call(planner: FakePlanner, args: dict) -> tuple[bool, str]:
     return r.get('is_error', False), r['content'][0]['text']
 
 
-async def test_a_task_falls_due_at_the_local_time_that_at_gives():
+@pytest.mark.parametrize('at', ['2099-01-02 Fri 12:04', '2099-01-02 12:04'])
+async def test_a_task_falls_due_at_the_local_time_that_at_gives_with_or_without_its_weekday(
+    at: str,
+):
     planner = FakePlanner()
     t = datetime(2099, 1, 2, 3, 4, tzinfo=UTC)
-    assert await call(planner, {'at': '2099-01-02 12:04', 'note': 'x'}) == (
+    assert await call(planner, {'at': at, 'note': 'x'}) == (
         False,
         'Set task 1.',
     )
@@ -58,6 +61,7 @@ async def test_a_task_falls_due_at_the_local_time_that_at_gives():
     [
         {'at': '2099-01-02 12:04 +0900', 'note': 'x'},
         {'at': 'tomorrow', 'note': 'x'},
+        {'at': '2099-01-02 Fri Sat 12:04', 'note': 'x'},
         {'at': '2099-01-02 12:04', 'note': 'x', 'cancel': 1},
     ],
 )
@@ -65,6 +69,13 @@ async def test_a_task_needs_a_time_in_its_form_and_no_cancel(args: dict):
     planner = FakePlanner()
     is_error, _ = await call(planner, args)
     assert is_error
+    assert planner.added == []
+
+
+async def test_a_time_with_a_weekday_that_its_date_does_not_fall_on_sets_no_task():
+    planner = FakePlanner()
+    at = {'at': '2099-01-02 Sat 12:04', 'note': 'x'}
+    assert await call(planner, at) == (True, '2099-01-02 falls on Fri.')
     assert planner.added == []
 
 
