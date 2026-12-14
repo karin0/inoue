@@ -202,13 +202,13 @@ could take an answer there for the state of its grant.
 
 `/name` in the chat of a guest message makes the session of the guest messages
 of that chat an agent, which declares the chat trusted: every turn of the agent
-allows the shell, as in the private chat, also the turn of a visitor who replies
-to an answer. An agent publishes pages, whose `on_request` runs outside the
-sandbox as the bot, so an agent with a page already reaches what the shell
-reaches, and one switch covers both. The text of a visitor stays data, since
-the visitors of `VISITOR_USER_IDS` would otherwise steer the shell, and the
-system prompt asks Claude to keep the turn of a visitor off the secrets, the
-system and the local network, which holds only while Claude obeys it.
+allows the shell, as in the private chat, also the turn of a visitor. An agent
+publishes pages, whose `on_request` runs outside the sandbox as the bot, so an
+agent with a page already reaches what the shell reaches, and one switch covers
+both. The text of a visitor stays data, since the visitors of `VISITOR_USER_IDS`
+would otherwise steer the shell, and the system prompt asks Claude to keep the
+turn of a visitor off the secrets, the system and the local network, which holds
+only while Claude obeys it.
 
 Everything that waits for an agent in its inbox, its tasks and its wakes ends in
 a post of the bot in the topic of the agent, and the bot is no member of the

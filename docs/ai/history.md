@@ -42,7 +42,7 @@ the guest answer to it as the message of the bot after it whose date falls
 within the call that answered, give or take the difference between the clocks,
 so that the session sees both with the ids of `USER_ID`. A lookup that finds no
 message or several fails with an error, since a guess would mix up the messages
-of the two accounts. A basic group also numbers its messages per account, and a reply
+of the two accounts. A basic group also numbers its messages per account, and a message
 of a visitor there starts no turn.
 
 Telegram returns a rich message as blocks alone, so the request layer adds the

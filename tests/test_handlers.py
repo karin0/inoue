@@ -21,7 +21,7 @@ from inoue.ytdlp import VideoRequest
 from .fakes import HOST, VISITOR, FakeResponder, blank
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
 URL = 'https://youtu.be/dQw4w9WgXcQ'
 
@@ -557,14 +557,30 @@ def as_visitor(edited: bool = False):
     return use_context(update, None, VISITOR)
 
 
-@pytest.mark.parametrize('text', ['why?', 'nc 10-', URL])
-async def test_visitor_reply_in_a_guest_chat_goes_to_claude_before_any_conversion(
-    convert: AsyncMock, run_ytdlp: AsyncMock, visitor_claude: AsyncMock, text: str
+# Only a text that asks for no conversion goes to Claude without a reply to an
+# answer.
+@pytest.mark.parametrize(
+    ('replied', 'text', 'asks'),
+    [
+        (_voice, 'why?', True),
+        (_voice, 'nc 10-', False),
+        (_voice, URL, False),
+        (lambda: None, 'nc 10-', True),
+        (lambda: None, URL, False),
+    ],
+)
+async def test_visitor_message_in_a_guest_chat_goes_to_claude_before_any_conversion(
+    convert: AsyncMock,
+    run_ytdlp: AsyncMock,
+    visitor_claude: AsyncMock,
+    text: str,
+    asks: bool,
+    replied: Callable[[], MagicMock | None],
 ):
-    rs = host_guest(text, _voice())
+    rs = host_guest(text, replied())
     with as_visitor():
         await handle_msg(rs, direct=False)
-    visitor_claude.assert_awaited_once_with(rs, rs.get_message(), text)
+    visitor_claude.assert_awaited_once_with(rs, rs.get_message(), text, asks=asks)
     convert.assert_not_called()
     run_ytdlp.assert_not_called()
 

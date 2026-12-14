@@ -17,11 +17,12 @@ messages in order up to the first that differs from it there. A message marked
 with `!` and one that is not thus never share a turn, and keep their order. A
 guest message takes a turn of its own, since it gets one inline answer.
 
-A visitor's reply to an answer runs in the session of `USER_ID` in that chat,
-since the visitor takes part in that conversation, which a session of the
-visitor's own would leave out. Only a reply to an answer starts a turn, since
-the answer shows that `USER_ID` has a session in the chat and reads the chat
-over MTProto, while a chat where a visitor mentions the bot may lack both. The
+A turn of a visitor runs in the session of `USER_ID` in that chat, since the
+visitor takes part in that conversation, which a session of the visitor's own
+would leave out. So a visitor starts a turn only where `USER_ID` has a session
+or turned AI mode on, which also shows that `USER_ID` reads the chat over
+MTProto, while a chat where a visitor mentions the bot may lack both. A reply to
+an answer shows the same, so it starts a turn even after the session ended. The
 turn of a visitor allows the shell only in the session of an agent, which allows
 it in every turn, so a `!` of a visitor allows nothing. The system prompt of an
 agent asks Claude to keep the turn about a message of a visitor off the secrets

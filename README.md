@@ -127,12 +127,15 @@ conversion with a bare mention, a URL alone or followed by `q`, `s` or `voice`, 
 parameters of a voice conversion, or the words `rembg` and `512` of `/sticker`. An edit of a message starts no
 turn.
 
-A user of `VISITOR_USER_IDS` starts a turn by replying to an answer with text or
-content, in a guest message of a private chat with `USER_ID` or of a supergroup,
-or in a supergroup or topic after `/ai`. The turn runs in the session that the
-answer came from, and allows what `!` allows below only in a chat that `/name`
-made an agent, where every turn allows it, even when its text does not start
-with `!`. In a private chat, such a reply starts a turn only when the
+A user of `VISITOR_USER_IDS` starts a turn in a guest message of a private chat
+with `USER_ID` or of a supergroup, or in a supergroup or topic after `/ai`, by
+replying to an answer with text or content, or with a text that asks for no
+conversion. Such a text that replies to no answer starts a turn in a guest
+message only while `USER_ID` has a session there, which the first answer to a
+guest message of `USER_ID` starts and `/clear` ends. The turn runs in the
+session of `USER_ID` there, and allows what `!` allows below only in a chat that
+`/name` made an agent, where every turn allows it, even when its text does not
+start with `!`. In a private chat, a visitor starts a turn only when the
 `TELETHON_*` variables are set.
 
 A message that arrives while a turn runs joins that turn after its next tool

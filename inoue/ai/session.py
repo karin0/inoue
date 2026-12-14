@@ -144,7 +144,7 @@ from .known import (
     rewind_point,
     transcript_path,
 )
-from .mtproto import mtproto, page
+from .mtproto import MtprotoChat, mtproto, page
 from .notify import Agent
 from .packs import stickers_tool
 from .pages import page_tool
@@ -3666,18 +3666,47 @@ async def handle_ai(rs: Responder, msg: Message, text: str):
         await _ask(rs, msg, s, text[1:].lstrip() if marked else text, album, allows_shell=marked)
 
 
-async def handle_visitor(rs: Responder, msg: Message, text: str) -> bool:
-    '''Answers `msg` of a visitor when it replies to an answer of Claude, and
-    returns whether it did. The turn runs in the session of `USER_ID` that the
-    answer came from, since the visitor joins that conversation, and allows the
-    shell only when the session has an agent.'''
-    if (seen := await _as_owner(msg)) is None or not is_answer(reply(seen[0])):
+async def handle_visitor(rs: Responder, msg: Message, text: str, *, asks: bool) -> bool:
+    '''Answers `msg` of a visitor when it replies to an answer of Claude, or when
+    `asks` holds, as its text asks for no conversion, in a chat where `USER_ID`
+    has a session or turned AI on, and returns whether it did. The turn runs in
+    the session of `USER_ID` there, since the visitor joins that conversation,
+    and allows the shell only when the session has an agent.'''
+    if (place := _owner_place(msg)) is None:
         return False
-    msg, answered = seen
-    s = _session(msg, create=True)
-    assert s is not None
-    await _ask(rs, msg, s, text, (), allows_shell=False, answered=answered)
+    k, peer = place
+    joins = asks and (k in sessions or _stored(k) is not None or db.is_ai_chat(*k))
+    if not (
+        joins
+        or (r := reply(msg)) is not None
+        and (u := r.from_user) is not None
+        and u.id == bot.bot.id
+    ):
+        return False
+    answered = None
+    if peer is not None:
+        msg, answered = await _numbered(msg, *peer)
+    if not (joins or is_answer(reply(msg))):
+        return False
+    await _ask(rs, msg, _load(k), text, (), allows_shell=False, answered=answered)
     return True
+
+
+def _owner_place(msg: Message) -> tuple[Key, tuple[User, MtprotoChat] | None] | None:
+    '''The session of `USER_ID` that `msg` of a visitor would join, in a chat
+    where both read the answers of Claude: a supergroup, whose members share the
+    ids of its messages, or a private chat with `USER_ID`, which MTProto reads
+    with the ids of `USER_ID`, given with the visitor and that chat.'''
+    guest = msg.guest_query_id is not None
+    match msg.chat.type, msg.from_user:
+        case ChatType.SUPERGROUP, _ if guest or db.is_ai_chat(msg.chat_id, thread(msg)):
+            return key(msg), None
+        case ChatType.PRIVATE, User() as sender if (
+            guest and msg.chat_id == USER_ID and mtproto is not None
+        ):
+            return (sender.id, GUEST_TOPIC), (sender, mtproto.chat(sender.id))
+        case _:
+            return None
 
 
 # Finds the id that a session sees of the guest answer that a call of the bot
@@ -3685,45 +3714,27 @@ async def handle_visitor(rs: Responder, msg: Message, text: str) -> bool:
 type _Answered = Callable[[float, float], Awaitable[int]]
 
 
-async def _as_owner(msg: Message) -> tuple[Message, _Answered | None] | None:
-    '''`msg` of a visitor as `USER_ID` sees it, when it replies to a message of
-    the bot in a chat where both read the answers of Claude: a supergroup, whose
-    members share the ids of its messages, or a private chat with `USER_ID`,
-    which MTProto reads with the ids of `USER_ID`. The second item finds the id
-    of the guest answer to `msg` there, which the responder gives in the
-    numbering of the visitor.'''
-    if (r := reply(msg)) is None or (u := r.from_user) is None or u.id != bot.bot.id:
-        return None
-    guest = msg.guest_query_id is not None
-    match msg.chat.type, msg.from_user:
-        case ChatType.SUPERGROUP, _ if guest or db.is_ai_chat(msg.chat_id, thread(msg)):
-            return msg, None
-        case ChatType.PRIVATE, User() as sender if (
-            guest and msg.chat_id == USER_ID and mtproto is not None
-        ):
-            chat = mtproto.chat(sender.id)
-            id, to = await chat.counterpart(sender.id, msg.date, msg.text or msg.caption or '')
-            if to is None:
-                raise LookupError(f'Message {id} of chat {sender.id} replies to none')
-            return _numbered(msg, sender, id, to), functools.partial(chat.sent_between, id)
-        case _:
-            return None
-
-
-def _numbered(msg: Message, sender: User, id: int, reply_to: int) -> Message:
-    '''`msg`, a guest message that `sender` sent in their private chat with
-    `USER_ID`, as `USER_ID` sees it: the message `id` of the chat with `sender`,
-    which replies to the message `reply_to`.'''
-    chat = Chat(
+async def _numbered(msg: Message, sender: User, chat: MtprotoChat) -> tuple[Message, _Answered]:
+    '''`msg`, a guest message that `sender` sent in their private `chat` with
+    `USER_ID`, as `USER_ID` sees it, with the ids that `chat` reads, and the
+    lookup of the id of the guest answer to `msg` there, which the responder
+    gives in the numbering of `sender`.'''
+    id, to = await chat.counterpart(sender.id, msg.date, msg.text or msg.caption or '')
+    peer = Chat(
         sender.id,
         ChatType.PRIVATE,
         username=sender.username,
         first_name=sender.first_name,
         last_name=sender.last_name,
     ).to_dict()
-    data = msg.to_dict() | {'message_id': id, 'chat': chat}
-    data['reply_to_message'] = data['reply_to_message'] | {'message_id': reply_to, 'chat': chat}
-    return Message.de_json(data, None)
+    data = msg.to_dict() | {'message_id': id, 'chat': peer}
+    # MTProto also gives a reply to a deleted message or to another chat, which
+    # the Bot API leaves out of `reply_to_message`.
+    if (replied := data.get('reply_to_message')) is not None:
+        if to is None:
+            raise LookupError(f'Message {id} of chat {sender.id} replies to none')
+        data['reply_to_message'] = replied | {'message_id': to, 'chat': peer}
+    return Message.de_json(data, None), functools.partial(chat.sent_between, id)
 
 
 async def handle_channel(rs: Responder, msg: Message, text: str, channel: int):

@@ -148,8 +148,9 @@ async def handle_msg(rs: Responder, direct: bool = True):
     # unless it asks for a conversion, and in a chat or topic in AI mode, where
     # only commands convert, every message with content goes to Claude. A reply
     # to an answer continues the conversation, so it goes to Claude as well,
-    # also from a visitor. An edit leaves the turn that answered the message as
-    # it was.
+    # also from a visitor, whose text that asks for no conversion goes to Claude
+    # too where the host has a session or AI mode. An edit leaves the turn that
+    # answered the message as it was.
     text = rs.get_text().strip()
     host = AI_CWD is not None and context.sender_is_host()
     guest = host and msg.guest_query_id is not None
@@ -172,7 +173,9 @@ async def handle_msg(rs: Responder, direct: bool = True):
         and context.sender_is_visitor()
         and context.update.edited_message is None
         and content
-        and await handle_visitor(rs, msg, text)
+        and await handle_visitor(
+            rs, msg, text, asks=bool(text) and classify(msg, text, chatting=True) is None
+        )
     ):
         return None
 

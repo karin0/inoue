@@ -1708,16 +1708,18 @@ VISITOR_DATE = 1_764_300_000
 
 class VisitorMtproto(FakeMtproto):
     '''Finds the guest message of the visitor as the message 510 of their chat
-    with the owner, which replies to the message 500, and the guest answer to
-    it as the message 511, and records the arguments of each lookup.'''
+    with the owner, which replies to the message `reply_to`, and the guest
+    answer to it as the message 511, and records the arguments of each
+    lookup.'''
 
     def __init__(self):
         super().__init__()
         self.lookups: list[tuple[object, ...]] = []
+        self.reply_to: int | None = 500
 
     async def counterpart(self, sender: int, date: datetime, text: str) -> tuple[int, int | None]:
         self.lookups.append((self.chat_id, sender, date, text))
-        return 510, 500
+        return 510, self.reply_to
 
     async def sent_between(self, after: int, start: float, end: float) -> int:
         self.lookups.append((self.chat_id, after))
@@ -1725,29 +1727,31 @@ class VisitorMtproto(FakeMtproto):
         return 511
 
 
-def visitor_guest(text: str, chat: dict[str, object] | None = None) -> TgMessage:
+def visitor_guest(
+    text: str, chat: dict[str, object] | None = None, *, replies: bool = True
+) -> TgMessage:
     '''A guest message of the visitor with `text` in `chat`, by default their
-    private chat with the owner, which replies to the message 90 of the bot,
-    each with the id that the account of the visitor numbers it with.'''
+    private chat with the owner, which replies to the message 90 of the bot when
+    `replies` holds, each with the id that the account of the visitor numbers it
+    with.'''
     chat = chat or {'id': USER_ID, 'type': 'private', 'first_name': 'Host'}
-    return TgMessage.de_json(
-        {
-            'message_id': 101,
-            'date': VISITOR_DATE,
+    data: dict[str, object] = {
+        'message_id': 101,
+        'date': VISITOR_DATE,
+        'chat': chat,
+        'from': {'id': VISITOR_ID, 'is_bot': False, 'first_name': 'Vis', 'username': 'vis'},
+        'text': text,
+        'guest_query_id': 'guest',
+    }
+    if replies:
+        data['reply_to_message'] = {
+            'message_id': 90,
+            'date': VISITOR_DATE - 60,
             'chat': chat,
-            'from': {'id': VISITOR_ID, 'is_bot': False, 'first_name': 'Vis', 'username': 'vis'},
-            'text': text,
-            'guest_query_id': 'guest',
-            'reply_to_message': {
-                'message_id': 90,
-                'date': VISITOR_DATE - 60,
-                'chat': chat,
-                'from': {'id': ai.bot.bot.id, 'is_bot': True, 'first_name': 'Bot'},
-                'text': 'an answer',
-            },
-        },
-        None,
-    )
+            'from': {'id': ai.bot.bot.id, 'is_bot': True, 'first_name': 'Bot'},
+            'text': 'an answer',
+        }
+    return TgMessage.de_json(data, None)
 
 
 @pytest.fixture
@@ -1768,7 +1772,7 @@ async def test_a_visitor_reply_to_an_answer_joins_the_session_of_the_owner_witho
     rs = FakeResponder(text)
     # The guest answer, as the account of the visitor numbers it.
     rs.handle.message = sent(95)
-    assert await ai.handle_visitor(rs, msg, text)
+    assert await ai.handle_visitor(rs, msg, text, asks=False)
     assert visitor.lookups == [
         (VISITOR_ID, VISITOR_ID, datetime.fromtimestamp(VISITOR_DATE, UTC), text),
         (VISITOR_ID, 510),
@@ -1794,7 +1798,7 @@ async def test_a_visitor_reply_to_an_agent_allows_the_shell(
     db.add_ai_answer(VISITOR_ID, 500, 'earlier')
     rs = FakeResponder('why?')
     rs.handle.message = sent(95)
-    assert await ai.handle_visitor(rs, visitor_guest('why?'), 'why?')
+    assert await ai.handle_visitor(rs, visitor_guest('why?'), 'why?', asks=False)
     assert allowed == [True]
     prompt = json.loads(clients[0].prompts[0])
     assert 'shell' not in prompt
@@ -1807,7 +1811,7 @@ async def test_a_visitor_answer_is_known_by_the_id_that_the_owner_sees(
     db.add_ai_answer(VISITOR_ID, 500, 'earlier')
     rs = FakeResponder('why?')
     rs.handle.message = sent(95)
-    assert await ai.handle_visitor(rs, visitor_guest('why?'), 'why?')
+    assert await ai.handle_visitor(rs, visitor_guest('why?'), 'why?', asks=False)
     assert db.ai_answer(VISITOR_ID, 511) == API_ID
     assert db.ai_answer(VISITOR_ID, 95) is None
 
@@ -1816,7 +1820,7 @@ async def test_a_visitor_reply_to_another_message_of_the_bot_starts_no_turn(
     clients: list[FakeClient], visitor: VisitorMtproto
 ):
     db.add_ai_answer(VISITOR_ID, 499, 'earlier')
-    assert not await ai.handle_visitor(FakeResponder('nc'), visitor_guest('nc'), 'nc')
+    assert not await ai.handle_visitor(FakeResponder('nc'), visitor_guest('nc'), 'nc', asks=False)
     assert clients == []
 
 
@@ -1834,7 +1838,9 @@ async def test_a_visitor_reply_in_a_chat_without_the_ids_of_the_owner_starts_no_
 ):
     chat = chat | {'id': chat_id}
     db.add_ai_answer(chat_id, 90, 'earlier')
-    assert not await ai.handle_visitor(FakeResponder('why'), visitor_guest('why', chat), 'why')
+    assert not await ai.handle_visitor(
+        FakeResponder('why'), visitor_guest('why', chat), 'why', asks=False
+    )
     assert visitor.lookups == []
     assert clients == []
 
@@ -1844,7 +1850,9 @@ async def test_a_visitor_reply_in_a_private_chat_needs_mtproto(
 ):
     monkeypatch.setattr(ai, 'mtproto', None)
     db.add_ai_answer(USER_ID, 90, 'earlier')
-    assert not await ai.handle_visitor(FakeResponder('why'), visitor_guest('why'), 'why')
+    assert not await ai.handle_visitor(
+        FakeResponder('why'), visitor_guest('why'), 'why', asks=False
+    )
     assert clients == []
 
 
@@ -1857,15 +1865,85 @@ async def test_a_visitor_reply_in_a_supergroup_keeps_its_ids(
     if not guest:
         msg = TgMessage.de_json(msg.to_dict() | {'guest_query_id': None}, None)
     db.add_ai_answer(-1001, 90, 'earlier')
-    started = await ai.handle_visitor(FakeResponder('why'), msg, 'why')
+    started = await ai.handle_visitor(FakeResponder('why'), msg, 'why', asks=False)
     # A message of a member takes a turn only in AI mode.
     assert started == guest
     if not guest:
         db.toggle_ai_chat(-1001, 0)
-        assert await ai.handle_visitor(FakeResponder('why'), msg, 'why')
+        assert await ai.handle_visitor(FakeResponder('why'), msg, 'why', asks=False)
     prompt = json.loads(clients[0].prompts[0])
     assert (prompt['message']['id'], prompt['reply_to']['id']) == (101, 90)
     assert visitor.lookups == []
+
+
+async def test_a_visitor_text_joins_the_session_that_the_owner_has_in_the_chat(
+    clients: list[FakeClient], visitor: VisitorMtproto
+):
+    db.add_ai_session(VISITOR_ID, ai.GUEST_TOPIC, 'earlier', ai.workdir(VISITOR_ID))
+    visitor.reply_to = None
+    rs = FakeResponder('why?')
+    rs.handle.message = sent(95)
+    assert await ai.handle_visitor(rs, visitor_guest('why?', replies=False), 'why?', asks=True)
+    prompt = json.loads(clients[0].prompts[0])
+    assert prompt['message']['id'] == 510
+    assert 'reply_to' not in prompt
+    assert ai.sessions.keys() == {(VISITOR_ID, ai.GUEST_TOPIC)}
+    assert db.ai_answer(VISITOR_ID, 511) == API_ID
+
+
+@pytest.mark.parametrize(
+    'chat', [None, {'id': -1001, 'type': 'supergroup', 'title': 'Room'}], ids=['private', 'group']
+)
+async def test_a_visitor_text_where_the_owner_has_no_session_starts_no_turn(
+    clients: list[FakeClient], visitor: VisitorMtproto, chat: dict[str, object] | None
+):
+    msg = visitor_guest('why?', chat, replies=False)
+    assert not await ai.handle_visitor(FakeResponder('why?'), msg, 'why?', asks=True)
+    assert visitor.lookups == []
+    assert clients == []
+    assert not ai.sessions
+
+
+async def test_a_visitor_text_that_asks_for_a_conversion_starts_no_turn(
+    clients: list[FakeClient], visitor: VisitorMtproto
+):
+    db.add_ai_session(VISITOR_ID, ai.GUEST_TOPIC, 'earlier', ai.workdir(VISITOR_ID))
+    msg = visitor_guest('nc 10-', replies=False)
+    assert not await ai.handle_visitor(FakeResponder('nc 10-'), msg, 'nc 10-', asks=False)
+    assert visitor.lookups == []
+    assert clients == []
+
+
+async def test_a_visitor_text_in_a_supergroup_in_ai_mode_starts_a_turn_before_any_session(
+    clients: list[FakeClient], visitor: VisitorMtproto
+):
+    chat = {'id': -1001, 'type': 'supergroup', 'title': 'Room'}
+    msg = visitor_guest('why?', chat, replies=False)
+    msg = TgMessage.de_json(msg.to_dict() | {'guest_query_id': None}, None)
+    assert not await ai.handle_visitor(FakeResponder('why?'), msg, 'why?', asks=True)
+    db.toggle_ai_chat(-1001, 0)
+    assert await ai.handle_visitor(FakeResponder('why?'), msg, 'why?', asks=True)
+    assert json.loads(clients[0].prompts[0])['message']['id'] == 101
+
+
+async def test_a_visitor_text_keeps_out_a_reply_that_only_mtproto_gives(
+    clients: list[FakeClient], visitor: VisitorMtproto
+):
+    db.add_ai_session(VISITOR_ID, ai.GUEST_TOPIC, 'earlier', ai.workdir(VISITOR_ID))
+    rs = FakeResponder('why?')
+    rs.handle.message = sent(95)
+    assert await ai.handle_visitor(rs, visitor_guest('why?', replies=False), 'why?', asks=True)
+    assert 'reply_to' not in json.loads(clients[0].prompts[0])
+
+
+async def test_a_visitor_text_whose_reply_mtproto_lacks_fails(
+    clients: list[FakeClient], visitor: VisitorMtproto
+):
+    db.add_ai_session(VISITOR_ID, ai.GUEST_TOPIC, 'earlier', ai.workdir(VISITOR_ID))
+    visitor.reply_to = None
+    with pytest.raises(LookupError, match='replies to none'):
+        await ai.handle_visitor(FakeResponder('why?'), visitor_guest('why?'), 'why?', asks=True)
+    assert clients == []
 
 
 async def test_an_answer_records_the_message_that_a_plain_text_went_out_as(

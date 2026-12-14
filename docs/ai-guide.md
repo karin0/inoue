@@ -76,7 +76,7 @@ fails while that bot is stopped.
 `/name <id> @<bot>` in a chat where the bot answers guest messages, such as a
 private chat of `USER_ID` with a user of `VISITOR_USER_IDS`, makes the session of those messages an
 agent, which trusts the whole chat: every turn there allows the shell, also the
-turn of a visitor who replies to an answer, and the agent reads what everyone
+turn of a visitor, and the agent reads what everyone
 there writes. The shell runs as the user of inoue with its environment, so such
 a visitor holds the same power over the host as `USER_ID`, including the
 environment of inoue and the Telethon session, which controls the Telegram
